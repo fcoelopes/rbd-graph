@@ -1,0 +1,61 @@
+# 1. Sobe o ambiente
+docker compose up -d
+
+# 2. Cria o sistema
+rbd system create "SYS_TESTE"
+
+# 3. Cria os blocos
+rbd block add "Motor"   -s "SYS_TESTE" --ttf 3200,2800,3500,2600,3100
+rbd block add "Bomba"   -s "SYS_TESTE" --ttf 4500,4100,5200,3900,4800
+rbd block add "Eixo"    -s "SYS_TESTE" --ttf 980,1253,1589,1785,1996,2357,2467,3013
+
+# 4. Modos de falha competitivos no Eixo
+rbd block mode-add "Eixo" -s "SYS_TESTE" --name "Quebra" --ttf 980,1253,1589,1785,1996,2357,2467,3013
+rbd block mode-add "Eixo" -s "SYS_TESTE" --name "Empenamento" --ttf 2345,2467,2789,2996,3025,3321
+rbd block mode-add "Eixo" -s "SYS_TESTE" --name "Desgaste" --ttf 3996,4345,4678,5213,5303
+
+# 5. Adiciona um novo tempo de falha em um modo de falha
+rbd block mode-append "Eixo" -s "SYS_TESTE" --name "Quebra" --ttf 1450,1680
+
+# 6. Adiciona um novo modo de falha
+rbd block mode-add "Bomba" -s "SYS_TESTE" --name "Cavitacao" --ttf 2100,1980,2340,2560
+rbd block mode-add "Bomba" -s "SYS_TESTE" --name "Desgaste_Impelidor" --ttf 4500,4100,5200
+
+rbd block mode-add "Motor" -s "SYS_TESTE" --name "Curto_Circuito"      --ttf 2800,3100,2600,3400,2900
+rbd block mode-add "Motor" -s "SYS_TESTE" --name "Falha_Rolamento"     --ttf 1800,2100,1600,2300,1900,2000
+rbd block mode-add "Motor" -s "SYS_TESTE" --name "Degradacao_Isolamento" --ttf 5200,4800,5600,5100,4900
+rbd block mode-add "Motor" -s "SYS_TESTE" --name "Sobrecarga_Termica"  --ttf 3500,3200,3800,3100,3600
+
+
+# 5. Cria o gate e conecta
+rbd gate add "G_SERIE" -s "SYS_TESTE" --type series
+
+rbd block connect "Motor" -s "SYS_TESTE" --gate "G_SERIE"
+rbd block connect "Bomba" -s "SYS_TESTE" --gate "G_SERIE"
+rbd block connect "Eixo"  -s "SYS_TESTE" --gate "G_SERIE"
+
+rbd gate connect "G_SERIE" -s "SYS_TESTE" --to "SYS_TESTE" --target-type system
+
+# 6. Calcula
+rbd calc "SYS_TESTE" --t 2000 --bx 10
+
+# 7. Exporta critérios para PROMETHEE II
+rbd criteria "SYS_TESTE" --t 2000 --bx 10
+
+
+# Query
+
+MATCH path = (n)-[:INPUT|MODE_OF*]->(s:System {name: 'SYS_TESTE'})
+RETURN path
+
+MATCH (b:Block {system: 'SYS_TESTE'})-[:HAS_SNAPSHOT]->(s:Snapshot)
+RETURN b.name AS componente, 
+       toString(s.timestamp) AS timestamp,
+       s.t AS t,
+       s.R_t AS R_componente,
+       s.R_equipamento AS R_equipamento,
+       s.R_sistema AS R_sistema,
+       s.mttf AS mttf,
+       s.birnbaum_importance AS IB,
+       s.criticality_importance AS CI
+ORDER BY b.name, s.timestamp

@@ -1,0 +1,625 @@
+"""
+tests/test_engine.py — Testes do engine com resultados analíticos verificáveis.
+
+Todos os casos têm solução fechada conhecida — sem tolerâncias arbitrárias.
+"""
+import math
+import pytest
+
+from rbd.engine import (
+    BlockNode, GateNode, RepairableBlockNode, FailureModeNode,
+    _birnbaum, _birnbaum_avail, _bx_life, _event_space,
+    _koon_binomial, _all_identical, _mttf, build_tree, calc,
+    fit_crow_amsaa,
+)
+from rbd.models import Distribution, CrowAMSAA
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# HELPERS — constroem nós sem fitting (parâmetros diretos)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def make_exp_block(name: str, lambda_: float, **kwargs) -> BlockNode:
+    b = BlockNode(name=name, ttf=[], **kwargs)
+    b.dist = Distribution("exponential", {"lambda_": lambda_}, aicc=0.0)
+    return b
+
+
+def make_weibull_block(name: str, beta: float, eta: float) -> BlockNode:
+    b = BlockNode(name=name, ttf=[])
+    b.dist = Distribution("weibull", {"beta": beta, "eta": eta}, aicc=0.0)
+    return b
+
+
+def make_gate(gate_type: str, children: list, k: int = 1) -> GateNode:
+    g = GateNode(name="G", gate_type=gate_type, k=k)
+    g.children = children
+    return g
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. DISTRIBUIÇÃO — R(t) analítico
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestDistribution:
+
+    def test_exponential_R(self):
+        """R(t) = e^{-λt}"""
+        d = Distribution("exponential", {"lambda_": 0.001}, aicc=0.0)
+        assert abs(d.R(1000) - math.exp(-1.0)) < 1e-10
+
+    def test_weibull_R(self):
+        """R(t) = e^{-(t/η)^β}"""
+        d = Distribution("weibull", {"beta": 2.0, "eta": 1000.0}, aicc=0.0)
+        t = 500.0
+        expected = math.exp(-((t / 1000.0) ** 2.0))
+        assert abs(d.R(t) - expected) < 1e-10
+
+    def test_R_at_zero_is_one(self):
+        d = Distribution("exponential", {"lambda_": 0.001}, aicc=0.0)
+        assert d.R(0) == 1.0
+
+    def test_R_decreasing(self):
+        """R(t) deve ser monotonicamente decrescente."""
+        d = Distribution("weibull", {"beta": 2.5, "eta": 5000.0}, aicc=0.0)
+        ts = [0, 100, 500, 1000, 5000, 10000]
+        rs = [d.R(t) for t in ts]
+        assert all(rs[i] >= rs[i+1] for i in range(len(rs)-1))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. SÉRIE — produto das confiabilidades
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestSeries:
+
+    def test_two_exponential_series(self):
+        """
+        R_sys = e^{-λ1·t} × e^{-λ2·t} = e^{-(λ1+λ2)·t}
+        """
+        λ1, λ2, t = 0.001, 0.002, 500.0
+        b1 = make_exp_block("B1", λ1)
+        b2 = make_exp_block("B2", λ2)
+        gate = make_gate("series", [b1, b2])
+
+        expected = math.exp(-(λ1 + λ2) * t)
+        assert abs(gate.R(t) - expected) < 1e-10
+
+    def test_three_exponential_series(self):
+        λs = [0.001, 0.0005, 0.002]
+        t  = 200.0
+        blocks = [make_exp_block(f"B{i}", l) for i, l in enumerate(λs)]
+        gate   = make_gate("series", blocks)
+
+        expected = math.exp(-sum(λs) * t)
+        assert abs(gate.R(t) - expected) < 1e-10
+
+    def test_series_lower_than_weakest(self):
+        """R_sys em série < R do componente mais fraco."""
+        b1 = make_exp_block("B1", 0.001)
+        b2 = make_exp_block("B2", 0.01)
+        gate = make_gate("series", [b1, b2])
+        t = 100.0
+        assert gate.R(t) < min(b1.R(t), b2.R(t))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. PARALELO — 1 - ∏(1 - Ri)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestParallel:
+
+    def test_two_exponential_parallel(self):
+        """
+        R_sys = 1 - (1 - e^{-λ1·t})(1 - e^{-λ2·t})
+        """
+        λ1, λ2, t = 0.001, 0.002, 500.0
+        b1 = make_exp_block("B1", λ1)
+        b2 = make_exp_block("B2", λ2)
+        gate = make_gate("parallel", [b1, b2])
+
+        r1 = math.exp(-λ1 * t)
+        r2 = math.exp(-λ2 * t)
+        expected = 1.0 - (1.0 - r1) * (1.0 - r2)
+        assert abs(gate.R(t) - expected) < 1e-10
+
+    def test_parallel_higher_than_best(self):
+        """R_sys em paralelo > R do componente mais confiável."""
+        b1 = make_exp_block("B1", 0.001)
+        b2 = make_exp_block("B2", 0.01)
+        gate = make_gate("parallel", [b1, b2])
+        t = 100.0
+        assert gate.R(t) > max(b1.R(t), b2.R(t))
+
+    def test_parallel_identical_components(self):
+        """
+        R_sys = 1 - (1-R)^n para componentes idênticos.
+        """
+        λ, t, n = 0.001, 500.0, 3
+        R_comp = math.exp(-λ * t)
+        expected = 1.0 - (1.0 - R_comp) ** n
+        blocks = [make_exp_block(f"B{i}", λ) for i in range(n)]
+        gate   = make_gate("parallel", blocks)
+        assert abs(gate.R(t) - expected) < 1e-10
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. k-OUT-OF-n — binomial vs Event Space
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestKoon:
+
+    def test_koon_binomial_2of3(self):
+        """
+        R_sys(2/3) = C(3,2)R²(1-R) + C(3,3)R³
+                   = 3R²(1-R) + R³
+        """
+        R = 0.90
+        expected = 3 * R**2 * (1-R) + R**3
+        assert abs(_koon_binomial(R, 2, 3) - expected) < 1e-10
+
+    def test_koon_binomial_equals_event_space_identical(self):
+        """Para componentes idênticos, binomial == Event Space."""
+        R, k, n = 0.85, 2, 4
+        rs = [R] * n
+        assert abs(_koon_binomial(R, k, n) - _event_space(rs, k)) < 1e-9
+
+    def test_koon_1ofn_equals_parallel(self):
+        """1-out-of-n é equivalente a paralelo simples."""
+        rs = [0.90, 0.85, 0.92]
+        r_koon    = _event_space(rs, k=1)
+        r_parallel = 1.0 - (1-0.90) * (1-0.85) * (1-0.92)
+        assert abs(r_koon - r_parallel) < 1e-10
+
+    def test_koon_nofn_equals_series(self):
+        """n-out-of-n é equivalente a série."""
+        rs = [0.90, 0.85, 0.92]
+        r_koon   = _event_space(rs, k=3)
+        r_series = 0.90 * 0.85 * 0.92
+        assert abs(r_koon - r_series) < 1e-10
+
+    def test_all_identical_detection(self):
+        assert _all_identical([0.9, 0.9, 0.9]) is True
+        assert _all_identical([0.9, 0.85, 0.9]) is False
+
+    def test_koon_2of4_numerical(self):
+        """Caso numérico do slide 19: 4 bombas R=0.90, 2/4."""
+        R = 0.90
+        expected = (
+            math.comb(4,2) * R**2 * (1-R)**2 +
+            math.comb(4,3) * R**3 * (1-R)**1 +
+            math.comb(4,4) * R**4 * (1-R)**0
+        )  # = 0.9963
+        assert abs(_koon_binomial(R, 2, 4) - expected) < 1e-10
+        assert abs(expected - 0.9963) < 1e-4
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. MTTF — integral analítica
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestMTTF:
+
+    def test_exponential_mttf(self):
+        """MTTF(Exponencial) = 1/λ"""
+        λ = 0.001
+        R_func = lambda t: math.exp(-λ * t)
+        mttf   = _mttf(R_func)
+        assert abs(mttf - 1.0/λ) / (1.0/λ) < 0.001  # erro < 0.1%
+
+    def test_weibull_mttf(self):
+        """MTTF(Weibull) = η × Γ(1 + 1/β)"""
+        beta, eta = 2.0, 1000.0
+        R_func = lambda t: math.exp(-((t/eta)**beta)) if t > 0 else 1.0
+        mttf   = _mttf(R_func)
+        expected = eta * math.gamma(1 + 1/beta)
+        assert abs(mttf - expected) / expected < 0.005  # erro < 0.5%
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. Bx LIFE
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestBxLife:
+
+    def test_b10_exponential(self):
+        """B10: R(t) = 0.90 → t = -ln(0.90)/λ"""
+        λ = 0.001
+        R_func  = lambda t: math.exp(-λ * t)
+        b10     = _bx_life(R_func, 10.0)
+        expected = -math.log(0.90) / λ
+        assert abs(b10 - expected) / expected < 0.001
+
+    def test_b50_exponential(self):
+        """B50 (mediana): t = ln(2)/λ"""
+        λ = 0.001
+        R_func  = lambda t: math.exp(-λ * t)
+        b50     = _bx_life(R_func, 50.0)
+        expected = math.log(2) / λ
+        assert abs(b50 - expected) / expected < 0.001
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 7. IMPORTÂNCIA DE BIRNBAUM
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestBirnbaum:
+
+    def test_series_birnbaum_formula(self):
+        """
+        Em série: IB_i = ∏_{j≠i} R_j
+        """
+        λs = [0.001, 0.002, 0.0015]
+        t  = 200.0
+        blocks = [make_exp_block(f"B{i}", l) for i, l in enumerate(λs)]
+        gate   = make_gate("series", blocks)
+
+        for i, b in enumerate(blocks):
+            ib = _birnbaum(gate, b, t)
+            expected = math.prod(
+                math.exp(-λs[j] * t) for j in range(len(λs)) if j != i
+            )
+            assert abs(ib - expected) < 1e-4
+
+    def test_birnbaum_override_reset_on_exception(self):
+        """
+        Garante que _override_r é sempre resetado mesmo se root.R() lançar.
+        """
+        b = make_exp_block("B", 0.001)
+        gate = make_gate("series", [b])
+
+        # Injeta falha temporária em R()
+        original_combine = gate._combine
+        gate._combine = lambda values: (_ for _ in ()).throw(RuntimeError("falha injetada"))
+
+        with pytest.raises(RuntimeError):
+            _birnbaum(gate, b, 100.0)
+
+        # _override_r deve estar None após a exceção
+        assert b._override_r is None
+
+        # Restaura e verifica que R() funciona normalmente
+        gate._combine = original_combine
+        assert gate.R(100.0) > 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 8. CROW-AMSAA
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestCrowAMSAA:
+
+    def test_homogeneous_poisson_beta_one(self):
+        """
+        Para um HPP (β=1), o MLE do Crow-AMSAA deve retornar β≈1.
+        TTFs de Exponencial são consistentes com HPP.
+        """
+        import random
+        random.seed(42)
+        λ = 0.01
+        tbf = [random.expovariate(λ) for _ in range(50)]
+        model = fit_crow_amsaa(tbf)
+        assert abs(model.beta - 1.0) < 0.2  # tolerância razoável para n=50
+
+    def test_intensity_increases_with_beta_gt_1(self):
+        """Com β>1, intensidade deve crescer com o tempo."""
+        model = CrowAMSAA(lambda_=1e-4, beta=2.0)
+        assert model.intensity(100) < model.intensity(500) < model.intensity(1000)
+
+    def test_intensity_decreases_with_beta_lt_1(self):
+        """Com β<1, intensidade deve decrescer com o tempo."""
+        model = CrowAMSAA(lambda_=1e-4, beta=0.5)
+        assert model.intensity(100) > model.intensity(500) > model.intensity(1000)
+
+    def test_trend_labels(self):
+        assert CrowAMSAA(lambda_=1e-4, beta=0.8).trend  == "melhoria"
+        assert CrowAMSAA(lambda_=1e-4, beta=1.0).trend  == "estável"
+        assert CrowAMSAA(lambda_=1e-4, beta=1.5).trend  == "deterioração"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. EXEMPLOS DAS AULAS — R_sys a partir de R dos blocos
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestExemplosAulas:
+    """
+    Casos retirados diretamente dos slides do curso de Consultor de
+    Confiabilidade. Passamos R conhecido de cada componente e verificamos
+    o R_sys calculado — exatamente como o engenheiro faz na prática.
+    """
+
+    def _gate_with_R(self, gate_type: str, reliabilities: list[float],
+                     k: int = 1) -> GateNode:
+        """Cria gate com blocos de R fixo (sem fitting)."""
+        blocks = []
+        for i, R in enumerate(reliabilities):
+            b = BlockNode(name=f"B{i+1}", ttf=[])
+            # λ=0 seria infinito; usamos t=1 e λ tal que e^{-λ}=R → λ=-ln(R)
+            # Mais simples: força _override_r diretamente via dist constante
+            b.dist = Distribution(
+                "exponential",
+                {"lambda_": -math.log(max(R, 1e-15))},
+                aicc=0.0,
+            )
+            blocks.append(b)
+        gate = GateNode(name="G", gate_type=gate_type, k=k)
+        gate.children = blocks
+        return gate
+
+    # ── Aula 2, slide 8 — Série: Moto Gerador ────────────────────────────────
+    def test_serie_moto_gerador(self):
+        """
+        Motor=99.7%, Acoplamento=97.5%, Gerador=99.9%
+        R_sys = 0.997 × 0.975 × 0.999 = 97.11%
+        """
+        gate = self._gate_with_R("series", [0.997, 0.975, 0.999])
+        expected = 0.997 * 0.975 * 0.999
+        assert abs(gate.R(1.0) - expected) < 1e-6
+
+    # ── Aula 2, slide 10 — Série: impacto do número de itens ─────────────────
+    def test_serie_10_itens_095(self):
+        """
+        10 itens em série, cada R=95%
+        R_sys = 0.95^10 = 59.87%
+        """
+        gate = self._gate_with_R("series", [0.95] * 10)
+        expected = 0.95 ** 10
+        assert abs(gate.R(1.0) - expected) < 1e-6
+
+    # ── Aula 2, slide 13 — Paralelo: Ar Comprimido ───────────────────────────
+    def test_paralelo_ar_comprimido(self):
+        """
+        C1=99.7%, C2=97.5%, C3=99.9%
+        R_sys = 1 - (1-0.997)(1-0.975)(1-0.999) = 99.9999993%
+        """
+        gate = self._gate_with_R("parallel", [0.997, 0.975, 0.999])
+        expected = 1 - (1-0.997) * (1-0.975) * (1-0.999)
+        assert abs(gate.R(1.0) - expected) < 1e-9
+
+    # ── Aula 2, slide 15 — Paralelo: impacto do número de itens ─────────────
+    def test_paralelo_10_itens_095(self):
+        """
+        10 itens em paralelo, cada R=95%
+        R_sys = 1 - 0.05^10 ≈ 99.9999999999%
+        """
+        gate = self._gate_with_R("parallel", [0.95] * 10)
+        expected = 1 - (0.05 ** 10)
+        assert abs(gate.R(1.0) - expected) < 1e-12
+
+    # ── Aula 2, slide 19 — k/n: 4 bombas 2 bons em 4 ────────────────────────
+    def test_koon_bombas_2de4(self):
+        """
+        4 bombas idênticas R=90%, configuração 2 bons em 4.
+        R_sys = C(4,2)×0.9²×0.1² + C(4,3)×0.9³×0.1 + C(4,4)×0.9⁴ = 99.63%
+        """
+        gate = self._gate_with_R("koon", [0.90] * 4, k=2)
+        expected = (
+            math.comb(4, 2) * 0.90**2 * 0.10**2 +
+            math.comb(4, 3) * 0.90**3 * 0.10**1 +
+            math.comb(4, 4) * 0.90**4 * 0.10**0
+        )  # = 0.9963
+        assert abs(gate.R(1.0) - expected) < 1e-6
+        assert abs(expected - 0.9963) < 1e-4
+
+    # ── Aula 2, slide 20 — k/n: impacto do k (10 itens R=95%) ───────────────
+    def test_koon_impacto_k(self):
+        """
+        10 itens R=95%, k=1 até k=10.
+        k=1  → equivale a paralelo  → R ≈ 99.9999999%
+        k=10 → equivale a série     → R = 0.95^10 ≈ 59.87%
+        """
+        rs = [0.95] * 10
+        R_k1  = _event_space(rs, k=1)
+        R_k10 = _event_space(rs, k=10)
+
+        # k=1: deve ser próximo de paralelo puro
+        expected_parallel = 1 - (0.05 ** 10)
+        assert abs(R_k1 - expected_parallel) < 1e-9
+
+        # k=10: deve ser igual a série pura
+        expected_series = 0.95 ** 10
+        assert abs(R_k10 - expected_series) < 1e-6
+
+        # Monotônico: R diminui conforme k aumenta
+        Rs = [_event_space(rs, k=k) for k in range(1, 11)]
+        assert all(Rs[i] >= Rs[i+1] for i in range(len(Rs)-1))
+
+    # ── Aula 2, slide 16 — Configuração mista ────────────────────────────────
+    def test_misto_serie_com_paralelo(self):
+        """
+        Sistema A → (B∥C) → série
+        Topologia: A em série com subsistema paralelo (B, C)
+        R_sys = R_A × [1 - (1-R_B)(1-R_C)]
+        """
+        R_A, R_B, R_C = 0.95, 0.90, 0.90
+
+        g_par = GateNode(name="G_PAR", gate_type="parallel")
+        b_b = BlockNode(name="B", ttf=[])
+        b_b.dist = Distribution("exponential", {"lambda_": -math.log(R_B)}, aicc=0.0)
+        b_c = BlockNode(name="C", ttf=[])
+        b_c.dist = Distribution("exponential", {"lambda_": -math.log(R_C)}, aicc=0.0)
+        g_par.children = [b_b, b_c]
+
+        b_a = BlockNode(name="A", ttf=[])
+        b_a.dist = Distribution("exponential", {"lambda_": -math.log(R_A)}, aicc=0.0)
+
+        g_serie = GateNode(name="G_SERIE", gate_type="series")
+        g_serie.children = [b_a, g_par]
+
+        R_par = 1 - (1 - R_B) * (1 - R_C)
+        expected = R_A * R_par
+        assert abs(g_serie.R(1.0) - expected) < 1e-9
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestMixedSystem:
+
+    def _make_raw(self, children_serie, children_paralelo):
+        """Helper: (serie1, serie2) em série com paralelo(par1, par2)."""
+        return {
+            "root_gate": {"name": "G_SERIE", "type": "series", "k": 1},
+            "gates": {
+                "G_SERIE": {
+                    "name": "G_SERIE", "type": "series", "k": 1,
+                    "children": children_serie + [{"kind": "gate", "name": "G_PAR"}],
+                },
+                "G_PAR": {
+                    "name": "G_PAR", "type": "parallel", "k": 1,
+                    "children": children_paralelo,
+                },
+            },
+        }
+
+    def test_mixed_series_parallel_analytical(self):
+        """
+        Sistema: B1 -série- (B2 ∥ B3)
+        R_sys = R1 × [1 - (1-R2)(1-R3)]
+        """
+        λ1, λ2, λ3, t = 0.001, 0.002, 0.002, 300.0
+        R1 = math.exp(-λ1 * t)
+        R2 = math.exp(-λ2 * t)
+        R3 = math.exp(-λ3 * t)
+        expected = R1 * (1 - (1-R2) * (1-R3))
+
+        raw = self._make_raw(
+            children_serie=[{
+                "kind": "block", "name": "B1",
+                "ttf": [1000, 900, 1100, 950, 1050],
+                "repairable": False, "repair_times": [],
+                "feasibility": 0.5, "r_max": 1.0,
+            }],
+            children_paralelo=[
+                {"kind": "block", "name": "B2",
+                 "ttf": [500, 450, 550, 480, 520],
+                 "repairable": False, "repair_times": [],
+                 "feasibility": 0.5, "r_max": 1.0},
+                {"kind": "block", "name": "B3",
+                 "ttf": [500, 450, 550, 480, 520],
+                 "repairable": False, "repair_times": [],
+                 "feasibility": 0.5, "r_max": 1.0},
+            ],
+        )
+
+        root = build_tree(raw)
+        # Ajusta os parâmetros diretamente para usar valores exatos
+        blocks = []
+        from rbd.engine import _collect_nodes
+        _collect_nodes(root, blocks, [])
+        for b in blocks:
+            λ = {"B1": λ1, "B2": λ2, "B3": λ3}[b.name]
+            b.dist = Distribution("exponential", {"lambda_": λ}, aicc=0.0)
+
+        assert abs(root.R(t) - expected) < 1e-10
+
+    def test_homogeneous_validation_repairable_nonrepairable_mix(self):
+        """Gate com mix reparável/não reparável deve lançar ValueError."""
+        raw = {
+            "root_gate": {"name": "G", "type": "series", "k": 1},
+            "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
+                {"kind": "block", "name": "A",
+                 "ttf": [100, 200], "repairable": False, "repair_times": [],
+                 "feasibility": 0.5, "r_max": 1.0},
+                {"kind": "block", "name": "B",
+                 "ttf": [100, 200], "repairable": True,
+                 "repair_times": [10, 12], "feasibility": 0.5, "r_max": 1.0},
+            ]}},
+        }
+        with pytest.raises(ValueError, match="mistura"):
+            build_tree(raw)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 11. MODOS DE FALHA — riscos competitivos
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestFailureModes:
+    """
+    Modos de falha independentes num mesmo bloco seguem o modelo de
+    riscos competitivos: R_bloco = ∏ R_modo_i  (série interna).
+    """
+
+    def _make_mode(self, name: str, lambda_: float) -> FailureModeNode:
+        fm = FailureModeNode(name=name, ttf=[])
+        fm.dist = Distribution("exponential", {"lambda_": lambda_}, aicc=0.0)
+        return fm
+
+    def test_competing_risks_two_modes(self):
+        """
+        Dois modos Exponenciais: R_bloco = e^{-λ1t} × e^{-λ2t} = e^{-(λ1+λ2)t}
+        """
+        λ1, λ2, t = 0.001, 0.002, 200.0
+        fm1 = self._make_mode("Fadiga",   λ1)
+        fm2 = self._make_mode("Desgaste", λ2)
+        b = BlockNode(name="Rolamento", ttf=[], failure_modes=[fm1, fm2])
+        b.dist = fm1.dist
+
+        expected = math.exp(-(λ1 + λ2) * t)
+        assert abs(b.R(t) - expected) < 1e-10
+
+    def test_competing_risks_three_modes(self):
+        """Três modos: R_bloco = e^{-(λ1+λ2+λ3)t}"""
+        λs = [0.001, 0.002, 0.0015]
+        t  = 300.0
+        fms = [self._make_mode(f"M{i}", l) for i, l in enumerate(λs)]
+        b   = BlockNode(name="B", ttf=[], failure_modes=fms)
+        b.dist = fms[0].dist
+
+        expected = math.exp(-sum(λs) * t)
+        assert abs(b.R(t) - expected) < 1e-10
+
+    def test_block_without_modes_unchanged(self):
+        """Bloco sem modos de falha: comportamento original preservado."""
+        λ, t = 0.001, 500.0
+        b = BlockNode(name="B", ttf=[])
+        b.dist = Distribution("exponential", {"lambda_": λ}, aicc=0.0)
+
+        expected = math.exp(-λ * t)
+        assert abs(b.R(t) - expected) < 1e-10
+        assert b.failure_modes == []
+
+    def test_competing_risks_lower_than_each_mode(self):
+        """R_bloco com modos < R de cada modo individual."""
+        λ1, λ2, t = 0.001, 0.002, 200.0
+        fm1 = self._make_mode("M1", λ1)
+        fm2 = self._make_mode("M2", λ2)
+        b   = BlockNode(name="B", ttf=[], failure_modes=[fm1, fm2])
+        b.dist = fm1.dist
+
+        assert b.R(t) < fm1.R(t)
+        assert b.R(t) < fm2.R(t)
+
+    def test_competing_risks_in_series_system(self):
+        """
+        Sistema série com bloco que tem modos de falha.
+        R_sys = R_bloco_com_modos × R_bloco_simples
+              = e^{-(λ1+λ2)t} × e^{-λ3t}
+        """
+        λ1, λ2, λ3, t = 0.001, 0.002, 0.0005, 200.0
+
+        fm1 = self._make_mode("M1", λ1)
+        fm2 = self._make_mode("M2", λ2)
+        b1  = BlockNode(name="B1", ttf=[], failure_modes=[fm1, fm2])
+        b1.dist = fm1.dist
+
+        b2 = BlockNode(name="B2", ttf=[])
+        b2.dist = Distribution("exponential", {"lambda_": λ3}, aicc=0.0)
+
+        gate = GateNode(name="G", gate_type="series")
+        gate.children = [b1, b2]
+
+        expected = math.exp(-(λ1 + λ2 + λ3) * t)
+        assert abs(gate.R(t) - expected) < 1e-10
+
+    def test_single_mode_equals_block_direct(self):
+        """
+        Um único modo de falha deve dar o mesmo R que o bloco direto.
+        """
+        λ, t = 0.001, 500.0
+        fm = self._make_mode("M1", λ)
+        b_com_modo = BlockNode(name="B1", ttf=[], failure_modes=[fm])
+        b_com_modo.dist = fm.dist
+
+        b_direto = BlockNode(name="B2", ttf=[])
+        b_direto.dist = Distribution("exponential", {"lambda_": λ}, aicc=0.0)
+
+        assert abs(b_com_modo.R(t) - b_direto.R(t)) < 1e-10
