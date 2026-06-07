@@ -1034,7 +1034,10 @@ def importance_curve(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
-    from rbd.models import BlockSummary, FailureModeSummary, GateSummary, SummaryResponse
+    from rbd.models import (
+        BlockSummary, FailureModeSummary, GateSummary, SummaryResponse,
+        infer_failure_process, infer_repair_process,
+    )
 
     root = build_tree_analytic(raw)
 
@@ -1056,6 +1059,14 @@ def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
                 blocks.append(BlockSummary(
                     name=child.name,
                     model_type=child.model_type,
+                    failure_process=infer_failure_process(
+                        model_type=child.model_type,
+                        failure_modes=child.failure_modes,
+                    ),
+                    repair_process=infer_repair_process(
+                        model_type=child.model_type,
+                        repairable=False,
+                    ),
                     R_t=child.R(t),
                     dist=str(child.dist) if not child.failure_modes else
                          f"Competing Failures ({len(child.failure_modes)} modos)",

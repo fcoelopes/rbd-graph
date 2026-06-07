@@ -566,9 +566,22 @@ class FailureModeSummary(BaseModel):
 class BlockSummary(BaseModel):
     name:          str
     model_type:    BlockModelType
+    failure_process: FailureProcess | None = None
+    repair_process:  RepairProcess | None = None
     R_t:           float
     dist:          str
     failure_modes: list[FailureModeSummary] = []
+
+    @model_validator(mode="after")
+    def fill_processes(self) -> "BlockSummary":
+        if self.failure_process is None:
+            self.failure_process = infer_failure_process(
+                model_type=self.model_type,
+                failure_modes=self.failure_modes,
+            )
+        if self.repair_process is None:
+            self.repair_process = infer_repair_process(model_type=self.model_type)
+        return self
 
 
 class GateSummary(BaseModel):

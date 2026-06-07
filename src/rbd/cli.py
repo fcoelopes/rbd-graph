@@ -566,7 +566,7 @@ def calc(
     # ── Sistema não reparável ─────────────────────────────────────────────
     if data.get("blocks_nr"):
         t_block = Table(
-            "Rank", "Bloco", "Modelo", "Distribuição",
+            "Rank", "Bloco", "Modelo", "Falha", "Reparo", "Distribuição",
             f"R(t={t})", "MTTF", f"B{bx:.0f} Life", f"λ(t={t})",
             "IB(t)", "CI(t)", "AICc ▲", "Barra",
             show_lines=True,
@@ -578,7 +578,11 @@ def calc(
             ic   = "red" if rank == 1 else "yellow" if rank == 2 else "white"
             t_block.add_row(
                 f"[{ic}]#{rank}[/{ic}]",
-                b["name"], b.get("model_type", "—"), b["dist"],
+                b["name"],
+                b.get("model_type", "—"),
+                str(b.get("failure_process", "—")).replace("_", " "),
+                str(b.get("repair_process", "—")).replace("_", " "),
+                b["dist"],
                 f"[{c}]{b['R_t']:.6f}[/{c}]",
                 f"{m['mttf']:.1f}",
                 f"{m['bx_life']:.1f}" if m["bx_life"] != float("inf") else "∞",
@@ -627,7 +631,7 @@ def calc(
     # ── Sistema reparável ─────────────────────────────────────────────────
     if data.get("blocks_r"):
         t_rga = Table(
-            "Rank", "Bloco", "Tipo", "Modelo",
+            "Rank", "Bloco", "Tipo", "Falha", "Reparo", "Modelo",
             "β", "Tendência", "MTTF(atual)", "ρ(t_op)",
             "MTTR", "A", "IB", "CI",
             show_lines=True,
@@ -640,7 +644,11 @@ def calc(
             tc = trend_color.get(m["trend"], "white")
             t_rga.add_row(
                 f"[{ic}]#{rank}[/{ic}]",
-                b["name"], b.get("model_type", "—"), b["model"],
+                b["name"],
+                b.get("model_type", "—"),
+                str(b.get("failure_process", "—")).replace("_", " "),
+                str(b.get("repair_process", "—")).replace("_", " "),
+                b["model"],
                 f"{m['beta']:.4f}",
                 f"[{tc}]{m['trend']}[/{tc}]",
                 f"{m['mttf_at_t']:.1f} h",
@@ -697,7 +705,13 @@ def summary(
 
         for b in node.get("blocks", []):
             cb = _color(b["R_t"])
-            console.print(f"{pad2}■ [bold]{b['name']}[/bold]  ({b.get('model_type', '—')})  R=[{cb}]{b['R_t']:.4f}[/{cb}]  {b['dist']}")
+            fp = str(b.get("failure_process", "—")).replace("_", " ")
+            rp = str(b.get("repair_process", "—")).replace("_", " ")
+            console.print(
+                f"{pad2}■ [bold]{b['name']}[/bold]  "
+                f"({b.get('model_type', '—')} | falha={fp} | reparo={rp})  "
+                f"R=[{cb}]{b['R_t']:.4f}[/{cb}]  {b['dist']}"
+            )
             for fm in b.get("failure_modes", []):
                 cf = _color(fm["R_t"])
                 console.print(f"{pad2}  ◦ {fm['name']:<22} R=[{cf}]{fm['R_t']:.4f}[/{cf}]  {fm['dist']}")
