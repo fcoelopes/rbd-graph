@@ -676,6 +676,8 @@ def test_simulate_ram_notes_mttr_fallback_when_repair_times_are_missing():
 
     assert "MTTR fallback de 1h" in result["method_note"]
     assert "Sem_TTR" in result["method_note"]
+    assert result["blocks"][0]["repair_process"] == "fallback_1h"
+    assert result["blocks"][0]["repair_source"] == "fallback_1h"
 
 
 def test_simulate_ram_does_not_repair_pure_nonrepairable_without_ttr():
@@ -711,6 +713,7 @@ def test_simulate_ram_does_not_repair_pure_nonrepairable_without_ttr():
     )
 
     assert result["A_mean_curve"][-1] < 0.3
+    assert result["blocks"][0]["repair_process"] == "none"
     assert "Nao_Reparavel" not in result["method_note"]
 
 

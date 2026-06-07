@@ -819,6 +819,7 @@ def simulate_ram(
 
     block_map_nr = {b.name: b for b in all_nr}
     block_map_r  = {b.name: b for b in all_r}
+    spec_map = {sp.name: sp for sp in specs}
 
     blocks_result = []
     for j, name in enumerate(block_names):
@@ -848,6 +849,9 @@ def simulate_ram(
 
         blocks_result.append({
             "name":            name,
+            "failure_process": spec_map[name].failure_process,
+            "repair_process":  spec_map[name].repair_process,
+            "repair_source":   spec_map[name].repair_source,
             "availability_mean": round(availability_mean, 6),
             "mttf_sim":        round(mttf_sim, 2) if mttf_sim is not None else None,
             "mttf_analytic":   round(mttf_analytic, 2),

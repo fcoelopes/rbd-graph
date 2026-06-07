@@ -381,7 +381,7 @@ def _arinc_table(arinc_data: dict, s: dict) -> Table:
 
 def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
     """Tabela de resultados de simulação por bloco."""
-    headers = ["Componente", "A sim", "MTTF sim (h)", "MTTF analítico (h)", "Δ%", "ENF", "Iter. c/ falha"]
+    headers = ["Componente", "Reparo", "A sim", "MTTF sim (h)", "MTTF analítico (h)", "Δ%", "ENF", "Iter. c/ falha"]
     rows = [headers]
 
     for b in sim_data.get("blocks", []):
@@ -397,6 +397,7 @@ def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
             a_s = f'<font color="{c_a.hexval()}">{float(a_sim)*100:.4f}%</font>'
         rows.append([
             Paragraph(b["name"].replace("_", " "), s["td_l"]),
+            Paragraph(str(b.get("repair_source") or b.get("repair_process") or "—").replace("_", " "), s["td"]),
             Paragraph(a_s, s["td"]),
             Paragraph(mttf_s, s["td"]),
             Paragraph(f"{b.get('mttf_analytic', 0):,.0f}", s["td"]),
@@ -405,7 +406,7 @@ def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
             Paragraph(f"{b.get('downtime_contrib_pct', 0):.1f}%", s["td"]),
         ])
 
-    col_w = [3.0*cm, 2.0*cm, 2.1*cm, 2.5*cm, 1.4*cm, 1.4*cm, 2.5*cm]
+    col_w = [2.8*cm, 2.0*cm, 1.8*cm, 1.9*cm, 2.2*cm, 1.2*cm, 1.2*cm, 2.2*cm]
     t_obj = Table(rows, colWidths=col_w, repeatRows=1)
     t_obj.setStyle(_TABLE_STYLE_BASE)
     return t_obj
