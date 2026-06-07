@@ -268,15 +268,58 @@ Permitir modelar equipamento reparável com modos de falha.
 - CLI exige declaração explícita da política de reparo.
 - Testes incluem caso com pelo menos dois modos reparáveis.
 
+## Spike — Benchmark Open-Source
+
+Antes de reescrever partes estruturais da RAM, avaliar ferramentas open-source que podem servir como referência, inspiração ou dependência parcial.
+
+### Objetivo
+
+Evitar reinventar algoritmos ou representações já resolvidas por bibliotecas maduras, mantendo o projeto focado no diferencial: uma ferramenta RAM/RBD auditável, com CLI/API, dados próprios, modos de falha, Crow-AMSAA e relatórios.
+
+### Ferramentas a Avaliar
+
+| Ferramenta | Possível uso | Perguntas de avaliação |
+| --- | --- | --- |
+| PyRBD++ | Avaliação eficiente de topologias RBD mais complexas | Suporta topologias além de série/paralelo/k-out-of-n? A API permite integração? A licença é compatível? |
+| pyrbd | Renderização de diagramas RBD em LaTeX/TikZ | Pode substituir ou inspirar o gerador visual atual? Gera diagramas legíveis para relatórios técnicos? |
+| fiabilipym/fiabilipy | Modelos clássicos de confiabilidade e simulação | Há funções úteis para validação cruzada dos cálculos atuais? Suporta Weibull/Monte Carlo de forma aproveitável? |
+| SimPy | Simulação RAM por eventos discretos | Vale substituir o loop próprio de eventos por uma engine DES madura? O ganho compensa a dependência? |
+| se-lib | Engenharia de sistemas, RBD/FTA/simulação | Há abstrações reutilizáveis para árvores, simulação ou análise sistêmica? |
+
+### Critérios de Avaliação
+
+- licença compatível;
+- maturidade do projeto;
+- facilidade de instalação;
+- cobertura por testes;
+- clareza da API;
+- suporte a topologias reais;
+- capacidade de operar sem interface gráfica;
+- integração com Python moderno;
+- ganho real frente ao código atual.
+
+### Entregáveis
+
+- Documento curto `docs/open-source-benchmark.md` com achados.
+- Um exemplo mínimo rodando para cada ferramenta promissora.
+- Decisão explícita: integrar, usar como inspiração ou descartar.
+
+### Prioridade
+
+Executar esta spike entre a Fase 1 e a Fase 2.
+
+Motivo: `model_type` é uma decisão interna necessária de qualquer forma. A escolha de reaproveitar bibliotecas externas pode influenciar principalmente o builder RAM, o simulador e a renderização.
+
 ## Sequência Recomendada
 
 1. Implementar `model_type` com inferência retrocompatível.
-2. Criar builder RAM separado.
-3. Reescrever `_build_block_specs()` para consumir `model_type`.
-4. Ajustar `simulate_ram` para aceitar mistura real.
-5. Atualizar CLI/API com `--model`.
-6. Revisar PDF/summary/diagramas.
-7. Só então partir para `repairable_failure_modes`.
+2. Executar spike de benchmark open-source.
+3. Criar builder RAM separado.
+4. Reescrever `_build_block_specs()` para consumir `model_type`.
+5. Ajustar `simulate_ram` para aceitar mistura real.
+6. Atualizar CLI/API com `--model`.
+7. Revisar PDF/summary/diagramas.
+8. Só então partir para `repairable_failure_modes`.
 
 ## Riscos
 
