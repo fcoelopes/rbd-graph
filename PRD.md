@@ -232,6 +232,20 @@ repair_process:
 - Fallback de MTTR é explícito em resposta e relatório.
 - TTR por bloco é usado corretamente em itens substituíveis.
 
+### Status
+
+Em andamento na branch `review-failure-repair-process`.
+
+Implementado:
+
+- `failure_process` e `repair_process` derivados para blocos.
+- Respostas de bloco expõem `failure_process` e `repair_process`.
+- Resultados de `calc`/RGA expõem os processos de falha e reparo.
+- Simulação RAM passa a decidir por `failure_process` e `repair_process`, não por `repairable` como regra principal.
+- Bloco `non_repairable` puro usa `repair_process=none` e não recebe reparo silencioso.
+- Item `replaceable` sem TTR explícito usa `repair_process=fallback_1h`.
+- Resposta de simulação, CLI e PDF mostram o processo/fonte de reparo por bloco.
+
 ## Fase 4 — Políticas de Reparo e Idade Virtual
 
 ### Objetivo
