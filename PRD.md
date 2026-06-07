@@ -1,0 +1,292 @@
+# PRD — Revisão do Modelo RAM/RBD
+
+## Objetivo
+
+Revisar a arquitetura do projeto para separar com clareza:
+
+- cálculo RBD analítico;
+- simulação RAM;
+- semântica de modelagem dos blocos;
+- relatórios e CLI coerentes com essa separação.
+
+O objetivo principal é permitir que a simulação RAM represente sistemas reais heterogêneos, com blocos reparáveis, substituíveis, não reparáveis e blocos com modos de falha, sem comprometer a simplicidade e a correção do cálculo analítico clássico.
+
+## Problema
+
+Hoje o projeto funciona bem para três casos principais:
+
+- bloco não reparável como caixa preta;
+- bloco não reparável com modos de falha competitivos;
+- bloco reparável via Crow-AMSAA.
+
+O problema é que a semântica do bloco ainda é inferida por flags e estrutura de dados, principalmente `repairable: bool`, `ttf`, `repair_times` e `failure_modes`.
+
+Isso cria ambiguidades:
+
+- um bloco não reparável pode ter `repair_times` para RAM, mas continuar não reparável no analítico;
+- a simulação RAM deveria aceitar misturas, mas ainda depende de partes do builder analítico;
+- o analítico exige homogeneidade, o que é correto para certas métricas, mas restritivo para RAM;
+- reparável com modos de falha ainda não existe;
+- relatórios podem misturar conceitos de confiabilidade e disponibilidade se a semântica do bloco não estiver explícita.
+
+## Princípios
+
+- O cálculo analítico deve continuar conservador e matematicamente limpo.
+- A simulação RAM deve aceitar sistemas heterogêneos.
+- A CLI deve pedir intenção de engenharia, não apenas flags soltas.
+- O modelo interno deve separar processo de falha e processo de reparo.
+- A compatibilidade com os comandos atuais deve ser preservada durante a transição.
+- Mudanças devem ser incrementais, testáveis e reversíveis.
+
+## Modelos de Bloco Desejados
+
+### `non_repairable`
+
+Bloco caixa preta com distribuição de vida ajustada por TTFs independentes.
+
+Uso analítico:
+
+- R(t), F(t), MTTF, Bx, hazard, importância.
+
+Uso RAM:
+
+- falha sorteada por distribuição de vida;
+- sem reparo se não houver política RAM;
+- pode ser tratado como indisponível definitivo no horizonte.
+
+### `replaceable`
+
+Item substituível. Analiticamente pode ser tratado como não reparável, mas na RAM retorna à operação após substituição/reparo.
+
+Uso RAM:
+
+- sorteia TTF;
+- falha;
+- sorteia TTR ou usa MTTR;
+- renova o item e sorteia novo TTF.
+
+### `failure_modes`
+
+Bloco não reparável com modos de falha competitivos.
+
+Uso analítico:
+
+- cada modo ajusta sua distribuição;
+- modos irmãos entram como censura competitiva;
+- R_bloco = produto das sobrevivências dos modos.
+
+Uso RAM:
+
+- sorteia próximo evento por modo competitivo;
+- registra modo causador;
+- aplica política de reparo/substituição do bloco ou do modo.
+
+### `repairable_crow`
+
+Bloco reparável com TBFs sequenciais e TTRs, modelado por Crow-AMSAA/NHPP.
+
+Uso analítico:
+
+- disponibilidade;
+- intensidade atual;
+- beta;
+- tendência;
+- MTTR.
+
+Uso RAM:
+
+- sorteia eventos NHPP;
+- após reparo, continua com tempo operacional acumulado.
+
+### `repairable_failure_modes` futuro
+
+Equipamento reparável com modos de falha próprios.
+
+Esta fase exige definição adicional:
+
+- Crow-AMSAA por modo ou processo competitivo global?
+- TTR por modo ou TTR do equipamento?
+- idade operacional global ou por modo?
+- manutenção perfeita, mínima ou imperfeita?
+
+## Roadmap por Esforço x Impacto
+
+| Fase | Tema | Impacto | Esforço | Prioridade |
+| --- | --- | --- | --- | --- |
+| 1 | Introduzir `model_type` explícito | Alto | Baixo/Médio | Alta |
+| 2 | Separar builder analítico e builder RAM | Alto | Médio | Alta |
+| 3 | Formalizar `failure_process` e `repair_process` | Alto | Médio/Alto | Alta |
+| 4 | Adequar CLI e API aos novos modelos | Médio/Alto | Médio | Média |
+| 5 | Revisar PDF/diagramas/summary por semântica | Médio | Médio | Média |
+| 6 | Implementar `repairable_failure_modes` | Alto | Alto | Baixa inicialmente |
+
+## Fase 1 — `model_type` Explícito
+
+### Objetivo
+
+Adicionar uma camada semântica explícita ao bloco, sem quebrar os comandos atuais.
+
+### Proposta
+
+Adicionar campo:
+
+```text
+model_type:
+- non_repairable
+- replaceable
+- failure_modes
+- repairable_crow
+```
+
+Durante a transição, inferir automaticamente:
+
+```text
+repairable=True                 -> repairable_crow
+failure_modes não vazio         -> failure_modes
+repair_times em bloco não rep.  -> replaceable
+senão                           -> non_repairable
+```
+
+### Critérios de Aceite
+
+- Blocos existentes continuam carregando.
+- `rbd block add` atual continua funcionando.
+- `summary`, `calc`, `simulate` e `report` mostram o `model_type`.
+- Testes cobrem inferência de `model_type`.
+
+## Fase 2 — Builder Analítico x Builder RAM
+
+### Objetivo
+
+Remover a dependência da simulação RAM em relação ao builder analítico homogêneo.
+
+### Proposta
+
+Criar:
+
+```python
+build_tree_analytic(raw)
+build_tree_ram(raw)
+```
+
+O analítico mantém validações de homogeneidade.
+
+A RAM aceita mistura de blocos, porque combina estados booleanos `up/down`.
+
+### Critérios de Aceite
+
+- `calc` continua rejeitando misturas inválidas para o analítico.
+- `simulate` aceita sistema misto com blocos reparáveis, substituíveis e não reparáveis.
+- Testes cobrem topologia mista.
+
+## Fase 3 — Processos de Falha e Reparo
+
+### Objetivo
+
+Separar o que causa falha do que restaura o bloco.
+
+### Proposta
+
+Representar internamente:
+
+```text
+failure_process:
+- fitted_lifetime
+- competing_modes
+- crow_amsaa
+
+repair_process:
+- none
+- replacement
+- fitted_ttr
+- fixed_mttr
+- fallback_1h
+```
+
+### Critérios de Aceite
+
+- Simulação RAM não depende mais de `repairable: bool` como decisão principal.
+- Fallback de MTTR é explícito em resposta e relatório.
+- TTR por bloco é usado corretamente em itens substituíveis.
+
+## Fase 4 — CLI/API
+
+### Objetivo
+
+Dar ao usuário uma forma clara de declarar a intenção de modelagem.
+
+### Proposta
+
+Manter compatibilidade:
+
+```bash
+rbd block add Motor --repairable --ttf ... --repair-times ...
+```
+
+Adicionar forma explícita:
+
+```bash
+rbd block add Motor -s SYS --model repairable-crow --tbf ... --ttr ...
+rbd block add Fonte -s SYS --model replaceable --ttf ... --ttr ...
+rbd block add Selo -s SYS --model failure-modes
+```
+
+### Critérios de Aceite
+
+- CLI atual segue válida.
+- Novos comandos documentam a semântica.
+- CLI alerta quando combinações ambíguas forem usadas.
+
+## Fase 5 — Relatórios
+
+### Objetivo
+
+Fazer PDF, summary e diagramas refletirem claramente se a análise é confiabilidade, disponibilidade ou RAM.
+
+### Critérios de Aceite
+
+- PDF não colore bloco RAM por R(t) quando a métrica central é A(t).
+- Relatório mostra `model_type`, processo de falha e processo de reparo.
+- Sistemas simulados sem TTR explícito destacam o fallback.
+
+## Fase 6 — Reparável com Modos de Falha
+
+### Objetivo
+
+Permitir modelar equipamento reparável com modos de falha.
+
+### Questões em Aberto
+
+- O processo reparável é por modo ou por equipamento?
+- A idade operacional reinicia após reparo?
+- O reparo é perfeito, mínimo ou imperfeito?
+- TTR é por modo ou global?
+
+### Critérios de Aceite
+
+- Modelo matemático documentado antes da implementação.
+- CLI exige declaração explícita da política de reparo.
+- Testes incluem caso com pelo menos dois modos reparáveis.
+
+## Sequência Recomendada
+
+1. Implementar `model_type` com inferência retrocompatível.
+2. Criar builder RAM separado.
+3. Reescrever `_build_block_specs()` para consumir `model_type`.
+4. Ajustar `simulate_ram` para aceitar mistura real.
+5. Atualizar CLI/API com `--model`.
+6. Revisar PDF/summary/diagramas.
+7. Só então partir para `repairable_failure_modes`.
+
+## Riscos
+
+- Quebrar compatibilidade com sistemas já criados no banco.
+- Misturar conceitos analíticos e RAM no relatório.
+- Criar CLI excessivamente complexa.
+- Implementar reparável com modos sem fechar a semântica matemática.
+
+## Decisão Técnica
+
+A revisão deve começar por semântica e arquitetura, não por mais flags de CLI.
+
+Adicionar parâmetros sem um `model_type` explícito tende a aumentar a ambiguidade. O primeiro passo deve ser tornar o comportamento do bloco declarativo e auditável.
