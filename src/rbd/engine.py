@@ -549,12 +549,23 @@ class GateNode:
 def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
     gates_raw = raw["gates"]
 
+    def _block_model_type(child: dict) -> str:
+        return infer_block_model_type(
+            model_type=child.get("model_type"),
+            repairable=bool(child.get("repairable")),
+            repair_times=child.get("repair_times") or [],
+            failure_modes=child.get("failure_modes") or [],
+        )
+
+    def _is_crow_repairable(child: dict) -> bool:
+        return _block_model_type(child) == "repairable_crow"
+
     def _get_raw_kinds(name: str) -> set:
         g = gates_raw[name]
         kinds = set()
         for child in g.get("children", []):
             if child["kind"] == "block":
-                kinds.add("r" if child.get("repairable") else "nr")
+                kinds.add("r" if _is_crow_repairable(child) else "nr")
             elif child["kind"] == "gate":
                 kinds |= _get_raw_kinds(child["name"])
         return kinds
@@ -567,7 +578,7 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
         kinds = set()
         for child in g.get("children", []):
             if child["kind"] == "block":
-                kinds.add("r" if child.get("repairable") else "nr")
+                kinds.add("r" if _is_crow_repairable(child) else "nr")
             elif child["kind"] == "gate":
                 _check_raw(child["name"], visited)
                 kinds |= _get_raw_kinds(child["name"])
@@ -590,16 +601,13 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
         cache[name] = node
         for child in g_raw.get("children", []):
             if child["kind"] == "block":
-                if child.get("repairable"):
+                model_type = _block_model_type(child)
+                if model_type == "repairable_crow":
                     b = RepairableBlockNode(
                         name=child["name"],
                         ttf=child["ttf"],
                         repair_times=child["repair_times"],
-                        model_type=infer_block_model_type(
-                            model_type=child.get("model_type"),
-                            repairable=True,
-                            repair_times=child.get("repair_times") or [],
-                        ),
+                        model_type=model_type,
                     )
                 else:
                     failure_modes = [
@@ -613,12 +621,7 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
                     ]
                     b = BlockNode(
                         name=child["name"],
-                        model_type=infer_block_model_type(
-                            model_type=child.get("model_type"),
-                            repairable=False,
-                            repair_times=child.get("repair_times") or [],
-                            failure_modes=failure_modes,
-                        ),
+                        model_type=model_type,
                         ttf=child["ttf"],
                         suspended=child.get("suspended") or [],
                         feasibility=float(child.get("feasibility") or 0.5),

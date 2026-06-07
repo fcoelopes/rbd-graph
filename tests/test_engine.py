@@ -570,6 +570,33 @@ class TestMixedSystem:
         assert [b.name for b in all_nr] == ["A"]
         assert [b.name for b in all_r] == ["B"]
 
+    def test_builder_uses_model_type_for_homogeneity(self):
+        """model_type explícito prevalece sobre flags legadas na classificação."""
+        raw = {
+            "root_gate": {"name": "G", "type": "series", "k": 1},
+            "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
+                {"kind": "block", "name": "A",
+                 "model_type": "replaceable", "repairable": False,
+                 "ttf": [100, 140, 180, 220, 260], "repair_times": [1, 1, 1],
+                 "feasibility": 0.5, "r_max": 1.0},
+                {"kind": "block", "name": "B",
+                 "model_type": "repairable_crow", "repairable": False,
+                 "ttf": [100, 140, 180, 220, 260], "repair_times": [10, 12, 11, 13],
+                 "feasibility": 0.5, "r_max": 1.0},
+            ]}},
+        }
+
+        with pytest.raises(ValueError, match="mistura"):
+            build_tree(raw)
+
+        root = build_tree_ram(raw)
+        all_nr, all_r = [], []
+        from rbd.engine import _collect_nodes
+        _collect_nodes(root, all_nr, all_r)
+
+        assert [(b.name, b.model_type) for b in all_nr] == [("A", "replaceable")]
+        assert [(b.name, b.model_type) for b in all_r] == [("B", "repairable_crow")]
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 11. MODOS DE FALHA — riscos competitivos
