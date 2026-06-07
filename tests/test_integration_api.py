@@ -459,6 +459,51 @@ def test_simulate_ram_parallel_workers_accept_nested_topology():
     assert all("availability_mean" in block for block in result["blocks"])
 
 
+def test_simulate_ram_accepts_repairable_nonrepairable_mix():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Sensor_NR",
+                        "repairable": False,
+                        "ttf": [900, 1000, 1100, 950, 1050],
+                        "repair_times": [2, 3, 2.5],
+                        "feasibility": 0.2,
+                        "r_max": 0.99,
+                    },
+                    {
+                        "kind": "block",
+                        "name": "Motor_R",
+                        "repairable": True,
+                        "ttf": [300, 350, 420, 500, 620],
+                        "repair_times": [8, 9, 10, 9],
+                        "feasibility": 0.4,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "MixedRAM",
+        raw,
+        T_missao=50.0,
+        n_sim=8,
+        n_points=2,
+        n_workers=1,
+        seed=321,
+    )
+
+    assert result["system"] == "MixedRAM"
+    assert [block["name"] for block in result["blocks"]] == ["Sensor_NR", "Motor_R"]
+    assert all(block["mttf_analytic"] > 0 for block in result["blocks"])
+
+
 def test_simulate_ram_uses_null_delta_when_block_has_no_simulated_failures():
     raw = {
         "root_gate": {"name": "G_ROOT"},

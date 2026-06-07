@@ -250,9 +250,9 @@ def validate_samplers(raw: dict, engine_module) -> dict[str, dict]:
         raw = db.load_graph("MEU_SISTEMA")
         report = engine_sim.validate_samplers(raw, engine)
     """
-    from rbd.engine import build_tree, _collect_nodes
+    from rbd.engine import build_tree_ram, _collect_nodes
 
-    root    = build_tree(raw)
+    root    = build_tree_ram(raw)
     all_nr, all_r = [], []
     _collect_nodes(root, all_nr, all_r)
 
@@ -384,9 +384,9 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
     (BlockNode não persiste repair_times — apenas RepairableBlockNode o faz).
     Isso garante que TTRs informados pelo usuário sejam usados na simulação.
     """
-    from rbd.engine import build_tree, _collect_nodes, fit_repair
+    from rbd.engine import build_tree_ram, _collect_nodes, fit_repair
 
-    root    = build_tree(raw)
+    root    = build_tree_ram(raw)
     all_nr, all_r = [], []
     _collect_nodes(root, all_nr, all_r)
 
@@ -782,9 +782,9 @@ def simulate_ram(
     MTTR_sim = float(np.mean(repair_arr)) if len(repair_arr) > 1 else 0.0
 
     # ── Métricas por bloco ───────────────────────────────────────────────────
-    from rbd.engine import build_tree, _collect_nodes, _mttf
+    from rbd.engine import build_tree_ram, _collect_nodes, _mttf
 
-    root    = build_tree(raw)
+    root    = build_tree_ram(raw)
     all_nr, all_r = [], []
     _collect_nodes(root, all_nr, all_r)
 
