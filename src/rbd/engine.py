@@ -753,6 +753,8 @@ def calc(
         rga_results.append(BlockRGAResult(
             name=b.name,
             model_type=b.model_type,
+            failure_process="crow_amsaa",
+            repair_process="fitted_ttr" if b.repair_dist else "fallback_1h",
             model=str(b.model),
             repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
             metrics=RGAMetrics(

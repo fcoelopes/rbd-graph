@@ -175,7 +175,11 @@ def test_repairable_block_recalculates_crow_amsaa_after_new_ttf():
         },
     }
 
-    before = engine.calc("S1", raw, t=1000.0).blocks_r[0].metrics.beta
+    before_result = engine.calc("S1", raw, t=1000.0)
+    before = before_result.blocks_r[0].metrics.beta
+
+    assert before_result.blocks_r[0].failure_process == "crow_amsaa"
+    assert before_result.blocks_r[0].repair_process == "fitted_ttr"
 
     raw["gates"]["G_ROOT"]["children"][0]["ttf"].append(1200.0)
     after = engine.calc("S1", raw, t=1000.0).blocks_r[0].metrics.beta
