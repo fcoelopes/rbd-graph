@@ -42,6 +42,8 @@ def test_list_blocks_route_returns_complete_block_response(monkeypatch):
     monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{
         "name": "B1",
         "model_type": "non_repairable",
+        "failure_process": "fitted_lifetime",
+        "repair_process": "none",
         "ttf": [10.0, 20.0],
         "suspended": [],
         "repairable": False,
@@ -60,6 +62,8 @@ def test_list_blocks_route_returns_complete_block_response(monkeypatch):
     assert response.json() == [{
         "name": "B1",
         "model_type": "non_repairable",
+        "failure_process": "fitted_lifetime",
+        "repair_process": "none",
         "ttf": [10.0, 20.0],
         "suspended": [],
         "repairable": False,
@@ -103,6 +107,8 @@ def test_append_block_ttf_route_returns_updated_block(monkeypatch):
     assert appended == {"system": "S1", "block": "B1", "ttf": [30.0, 40.0]}
     assert response.json()["ttf"] == [10.0, 20.0, 30.0, 40.0]
     assert response.json()["model_type"] == "repairable_crow"
+    assert response.json()["failure_process"] == "crow_amsaa"
+    assert response.json()["repair_process"] == "fitted_ttr"
 
 
 def test_create_block_infers_replaceable_model_type(monkeypatch):
@@ -124,6 +130,8 @@ def test_create_block_infers_replaceable_model_type(monkeypatch):
 
     assert response.status_code == 201
     assert response.json()["model_type"] == "replaceable"
+    assert response.json()["failure_process"] == "fitted_lifetime"
+    assert response.json()["repair_process"] == "fitted_ttr"
     assert captured["args"][-1] == "replaceable"
 
 

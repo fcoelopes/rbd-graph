@@ -11,6 +11,8 @@ from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
 from scipy.stats import norm as _norm
 
 BlockModelType = Literal["non_repairable", "replaceable", "failure_modes", "repairable_crow"]
+FailureProcess = Literal["fitted_lifetime", "competing_modes", "crow_amsaa"]
+RepairProcess = Literal["none", "replacement", "fitted_ttr", "fixed_mttr", "fallback_1h"]
 
 
 def infer_block_model_type(
@@ -31,6 +33,38 @@ def infer_block_model_type(
     if repair_times:
         return "replaceable"
     return "non_repairable"
+
+
+def infer_failure_process(
+    *,
+    model_type: str | None = None,
+    failure_modes: list | None = None,
+) -> FailureProcess:
+    """Infere o processo que causa falha do bloco."""
+    if model_type == "repairable_crow":
+        return "crow_amsaa"
+    if model_type == "failure_modes" or failure_modes:
+        return "competing_modes"
+    return "fitted_lifetime"
+
+
+def infer_repair_process(
+    *,
+    model_type: str | None = None,
+    repairable: bool = False,
+    repair_times: list[float] | None = None,
+) -> RepairProcess:
+    """Infere o processo que restaura o bloco após falha."""
+    repair_times = repair_times or []
+    if model_type == "non_repairable" and not repairable:
+        return "none"
+    if model_type in {"replaceable", "repairable_crow"} or repairable:
+        if len(repair_times) >= 2:
+            return "fitted_ttr"
+        if len(repair_times) == 1:
+            return "fixed_mttr"
+        return "fallback_1h"
+    return "none"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -249,6 +283,8 @@ class SystemResponse(BaseModel):
 class BlockResponse(BaseModel):
     name:         str
     model_type:   BlockModelType
+    failure_process: FailureProcess | None = None
+    repair_process:  RepairProcess | None = None
     ttf:          list[float]
     suspended:    list[float]
     repairable:   bool
@@ -258,6 +294,18 @@ class BlockResponse(BaseModel):
     custo_pmm:    float | None
     codigo_bom:   str | None
     system:       str
+
+    @model_validator(mode="after")
+    def fill_processes(self) -> "BlockResponse":
+        if self.failure_process is None:
+            self.failure_process = infer_failure_process(model_type=self.model_type)
+        if self.repair_process is None:
+            self.repair_process = infer_repair_process(
+                model_type=self.model_type,
+                repairable=self.repairable,
+                repair_times=self.repair_times,
+            )
+        return self
 
 
 
