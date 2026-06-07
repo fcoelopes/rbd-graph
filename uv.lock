@@ -1341,6 +1341,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "matplotlib" },
     { name = "neo4j" },
     { name = "psycopg2-binary" },
     { name = "python-dotenv" },
@@ -1362,6 +1363,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.111" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "matplotlib", specifier = ">=3.8" },
     { name = "neo4j", specifier = ">=5.0" },
     { name = "psycopg2-binary", specifier = ">=2.9" },
     { name = "python-dotenv", specifier = ">=1.0" },

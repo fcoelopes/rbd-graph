@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import io
 import math
+import os
+import tempfile
 from datetime import datetime
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -28,7 +30,6 @@ from reportlab.platypus import (
     BaseDocTemplate, Frame, HRFlowable, Image, NextPageTemplate,
     PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
 )
-from reportlab.platypus.flowables import Flowable
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PALETA E ESTILOS
@@ -56,69 +57,99 @@ def _color_for_r(r: float) -> Any:
     return RED
 
 
-class ReliabilityCurveChart(Flowable):
-    """Gráfico vetorial simples de R(t) para o PDF."""
+def _chart_image_from_matplotlib(fig, max_width: float, max_height: float):
+    """Renderiza figura matplotlib para Image flowable."""
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=180, bbox_inches="tight")
+    buf.seek(0)
+    img = Image(buf)
+    scale = min(max_width / img.imageWidth, max_height / img.imageHeight, 1.0)
+    img.drawWidth = img.imageWidth * scale
+    img.drawHeight = img.imageHeight * scale
+    return img
 
-    def __init__(self, points: list[tuple[float, float]], width: float, height: float = 6.0*cm):
-        super().__init__()
-        self.points = sorted((float(t), float(r)) for t, r in points if t is not None and r is not None)
-        self.width = width
-        self.height = height
 
-    def wrap(self, availWidth, availHeight):
-        return self.width, self.height
+def _reliability_curves_chart(curve_data: dict, max_width: float):
+    """Gera gráfico R(t) sistema + componentes."""
+    if not curve_data:
+        return None
+    t_points = curve_data.get("t_points") or []
+    system_values = curve_data.get("system") or []
+    components = curve_data.get("components") or []
+    if len(t_points) < 2 or len(system_values) != len(t_points):
+        return None
 
-    def draw(self):
-        if len(self.points) < 2:
-            return
+    try:
+        if not os.environ.get("MPLCONFIGDIR"):
+            os.environ["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="rbd-mpl-")
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
 
-        c = self.canv
-        x0, y0 = 1.2*cm, 0.8*cm
-        w, h = self.width - 1.8*cm, self.height - 1.4*cm
-        t_max = max(t for t, _ in self.points) or 1.0
+        fig, ax = plt.subplots(figsize=(7.2, 3.8))
+        ax.plot(t_points, system_values, color="#1e3a5f", linewidth=2.6, label="Sistema", zorder=5)
+        for comp in components:
+            vals = comp.get("values") or []
+            if len(vals) == len(t_points):
+                ax.plot(t_points, vals, linewidth=1.25, alpha=0.82, label=comp.get("name", "Componente"))
 
-        c.saveState()
-        c.setStrokeColor(colors.HexColor("#dbe5f0"))
-        c.setLineWidth(0.5)
-        c.rect(x0, y0, w, h, stroke=1, fill=0)
+        ax.set_title("Curvas de Confiabilidade R(t)", fontsize=11, fontweight="bold")
+        ax.set_xlabel("Tempo (h)", fontsize=9)
+        ax.set_ylabel("R(t)", fontsize=9)
+        ax.set_ylim(0, 1.02)
+        ax.grid(True, color="#e2e8f0", linewidth=0.8)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.legend(loc="upper right", fontsize=7, frameon=True, framealpha=0.92)
+        ax.tick_params(labelsize=8)
+        fig.tight_layout()
+        try:
+            return _chart_image_from_matplotlib(fig, max_width, 8.0*cm)
+        finally:
+            plt.close(fig)
+    except Exception:
+        return None
 
-        # Grade horizontal em R = 0, 0.25, 0.50, 0.75, 1.00
-        c.setFont("Helvetica", 6.5)
-        c.setFillColor(GRAY)
-        for frac in [0.0, 0.25, 0.50, 0.75, 1.0]:
-            y = y0 + frac * h
-            c.setStrokeColor(colors.HexColor("#edf2f7"))
-            c.line(x0, y, x0 + w, y)
-            c.drawRightString(x0 - 0.12*cm, y - 0.07*cm, f"{frac:.2f}")
 
-        c.drawString(x0, y0 - 0.35*cm, "0h")
-        c.drawRightString(x0 + w, y0 - 0.35*cm, f"{t_max:,.0f}h".replace(",", "."))
+def _system_hazard_chart(curve_data: dict, max_width: float):
+    """Gera gráfico da taxa de falha/hazard do sistema."""
+    if not curve_data:
+        return None
+    t_points = curve_data.get("hazard_t_points") or []
+    hazard_values = curve_data.get("system_hazard") or []
+    if len(t_points) < 2 or len(hazard_values) != len(t_points):
+        return None
 
-        def xy(point):
-            tx, rv = point
-            x = x0 + (tx / t_max) * w
-            y = y0 + max(0.0, min(1.0, rv)) * h
-            return x, y
+    try:
+        finite_points = [
+            (float(tp), float(hv))
+            for tp, hv in zip(t_points, hazard_values)
+            if math.isfinite(float(tp)) and math.isfinite(float(hv))
+        ]
+        if len(finite_points) < 2:
+            return None
+        t_points, hazard_values = zip(*finite_points)
 
-        path = c.beginPath()
-        first_x, first_y = xy(self.points[0])
-        path.moveTo(first_x, first_y)
-        for point in self.points[1:]:
-            x, y = xy(point)
-            path.lineTo(x, y)
+        if not os.environ.get("MPLCONFIGDIR"):
+            os.environ["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="rbd-mpl-")
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
 
-        c.setStrokeColor(NAVY)
-        c.setLineWidth(1.6)
-        c.drawPath(path, stroke=1, fill=0)
-
-        c.setFillColor(NAVY)
-        for point in self.points:
-            x, y = xy(point)
-            c.circle(x, y, 2.0, stroke=0, fill=1)
-
-        c.setFont("Helvetica-Bold", 8)
-        c.drawString(x0, y0 + h + 0.25*cm, "Curva R(t) do sistema")
-        c.restoreState()
+        fig, ax = plt.subplots(figsize=(7.2, 2.8))
+        ax.plot(t_points, hazard_values, color="#c0392b", linewidth=2.0)
+        ax.set_title("Taxa de Falha do Sistema λ(t)", fontsize=11, fontweight="bold")
+        ax.set_xlabel("Tempo (h)", fontsize=9)
+        ax.set_ylabel("λ(t)", fontsize=9)
+        ax.grid(True, color="#e2e8f0", linewidth=0.8)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.tick_params(labelsize=8)
+        fig.tight_layout()
+        try:
+            return _chart_image_from_matplotlib(fig, max_width, 6.0*cm)
+        finally:
+            plt.close(fig)
+    except Exception:
+        return None
 
 
 def _fmt_index(x: float | None) -> str:
@@ -506,7 +537,7 @@ def generate_report_pdf(
     R_sys:        float,
     arinc_data:   dict | None = None,
     sim_data:     dict | None = None,
-    reliability_curve: list[tuple[float, float]] | None = None,
+    reliability_chart_data: dict | None = None,
     analyst:      str = "",
     company:      str = "",
 ) -> bytes:
@@ -521,7 +552,7 @@ def generate_report_pdf(
         R_sys        : confiabilidade do sistema
         arinc_data   : resultado do arinc_ic_allocation (opcional)
         sim_data     : resultado do simulate_ram (opcional)
-        reliability_curve : pontos analíticos [(t, R(t))] para gráfico (opcional)
+        reliability_chart_data : séries analíticas para gráficos R(t) e λ(t) (opcional)
         analyst      : nome do analista (opcional)
         company      : nome da empresa (opcional)
 
@@ -714,8 +745,14 @@ def generate_report_pdf(
     ]))
     story.append(kpi_table)
     story.append(Spacer(1, 0.4*cm))
-    if reliability_curve:
-        story.append(ReliabilityCurveChart(reliability_curve, CONTENT_W))
+    reliability_chart = _reliability_curves_chart(reliability_chart_data or {}, CONTENT_W)
+    if reliability_chart:
+        story.append(reliability_chart)
+        story.append(Spacer(1, 0.35*cm))
+
+    hazard_chart = _system_hazard_chart(reliability_chart_data or {}, CONTENT_W)
+    if hazard_chart:
+        story.append(hazard_chart)
         story.append(Spacer(1, 0.35*cm))
     story.append(_metrics_table(metrics, t, s))
     story.append(Spacer(1, 0.3*cm))

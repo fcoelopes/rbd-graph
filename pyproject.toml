@@ -19,6 +19,7 @@ dependencies = [
     "psycopg2-binary>=2.9",
     "reportlab>=4.0",
     "svglib>=1.6.0",
+    "matplotlib>=3.8",
 ]
 
 [dependency-groups]

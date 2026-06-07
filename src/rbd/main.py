@@ -375,18 +375,41 @@ def report(
     try:
         from rbd.diagram import generate_rbd_svg, collect_diagram_metrics
         from rbd.report  import generate_report_pdf
-        from rbd.engine  import arinc_ic_allocation
+        from rbd.engine  import arinc_ic_allocation, build_tree, _collect_nodes, _hazard
         from rbd.engine_sim import simulate_ram
 
         metrics, R_sys = collect_diagram_metrics(raw, t)
         svg_str = generate_rbd_svg(system, raw, t, metrics, R_sys)
-        reliability_curve = None
+        reliability_chart_data = None
         if not (metrics and all(m.get("repairable") for m in metrics.values())):
-            curve_ts = [t * i / 10 for i in range(1, 11)]
             try:
-                reliability_curve = engine.calc(system, raw, t, curve_ts=curve_ts).curve
-            except RuntimeError:
-                reliability_curve = None
+                root = build_tree(raw)
+                blocks_nr = []
+                blocks_r = []
+                _collect_nodes(root, blocks_nr, blocks_r)
+                horizon = t * 10.0
+                n_points = 100
+                t_points = [horizon * i / (n_points - 1) for i in range(n_points)]
+                system_values = [root.R(ti) for ti in t_points]
+                selected_blocks = sorted(blocks_nr, key=lambda b: b.R(horizon))[:8]
+                reliability_chart_data = {
+                    "t_points": t_points,
+                    "system": system_values,
+                    "components": [
+                        {
+                            "name": b.name,
+                            "values": [b.R(ti) for ti in t_points],
+                        }
+                        for b in selected_blocks
+                    ],
+                    "hazard_t_points": t_points[1:],
+                    "system_hazard": [
+                        _hazard(lambda ti, _root=root: _root.R(ti), ti)
+                        for ti in t_points[1:]
+                    ],
+                }
+            except (RuntimeError, ValueError):
+                reliability_chart_data = None
 
         arinc_data = None
         if mtbf_target:
@@ -413,7 +436,7 @@ def report(
             R_sys       = R_sys,
             arinc_data  = arinc_data,
             sim_data    = sim_data,
-            reliability_curve = reliability_curve,
+            reliability_chart_data = reliability_chart_data,
             analyst     = analyst,
             company     = company,
         )

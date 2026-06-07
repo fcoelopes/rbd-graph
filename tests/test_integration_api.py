@@ -306,7 +306,15 @@ def test_report_pdf_includes_ram_analysis_when_sim_data_is_available():
             }
         },
         R_sys=0.97,
-        reliability_curve=[(0.0, 1.0), (500.0, 0.98), (1000.0, 0.97)],
+        reliability_chart_data={
+            "t_points": [0.0, 500.0, 1000.0],
+            "system": [1.0, 0.98, 0.97],
+            "components": [
+                {"name": "Bomba_A", "values": [1.0, 0.985, 0.97]},
+            ],
+            "hazard_t_points": [500.0, 1000.0],
+            "system_hazard": [1.0e-5, 1.2e-5],
+        },
         sim_data={
             "system": "VAL_RAM",
             "T_missao": 2000.0,
