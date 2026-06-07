@@ -344,6 +344,90 @@ def test_block_add_cli_rejects_duplicate_ttf_aliases(monkeypatch):
         )
 
 
+def test_block_add_cli_warns_repair_times_without_model(monkeypatch, capsys):
+    captured = {}
+
+    def fake_req(method, path, **kwargs):
+        captured.update({"json": kwargs["json"]})
+        return {"name": "B1"}
+
+    monkeypatch.setattr("rbd.cli._req", fake_req)
+
+    cli.block_add(
+        "B1",
+        system="S1",
+        model_type=None,
+        failure_process=None,
+        repair_process=None,
+        ttf="10,20",
+        tbf=None,
+        suspended=None,
+        repairable=False,
+        repair_times="1,2",
+        ttr=None,
+        repair_policy="perfect_repair",
+        repair_effectiveness_q=None,
+        feasibility=0.5,
+        r_max=1.0,
+        custo_pmm=None,
+        codigo_bom=None,
+    )
+
+    captured_out = capsys.readouterr()
+    assert "interpretado como --model replaceable" in captured_out.out
+    assert captured["json"]["repair_times"] == [1.0, 2.0]
+
+
+def test_block_add_cli_rejects_non_repairable_with_ttr(monkeypatch):
+    monkeypatch.setattr("rbd.cli._req", lambda *args, **kwargs: None)
+
+    with pytest.raises(cli.typer.Exit):
+        cli.block_add(
+            "B1",
+            system="S1",
+            model_type="non_repairable",
+            failure_process=None,
+            repair_process=None,
+            ttf="10,20",
+            tbf=None,
+            suspended=None,
+            repairable=False,
+            repair_times="1",
+            ttr=None,
+            repair_policy="perfect_repair",
+            repair_effectiveness_q=None,
+            feasibility=0.5,
+            r_max=1.0,
+            custo_pmm=None,
+            codigo_bom=None,
+        )
+
+
+def test_block_add_cli_rejects_repair_policy_without_repair(monkeypatch):
+    monkeypatch.setattr("rbd.cli._req", lambda *args, **kwargs: None)
+
+    with pytest.raises(cli.typer.Exit):
+        cli.block_add(
+            "B1",
+            system="S1",
+            model_type="non_repairable",
+            failure_process=None,
+            repair_process=None,
+            ttf="10,20",
+            tbf=None,
+            suspended=None,
+            repairable=False,
+            repair_times=None,
+            ttr=None,
+            repair_policy="minimal_repair",
+            repair_effectiveness_q=None,
+            feasibility=0.5,
+            r_max=1.0,
+            custo_pmm=None,
+            codigo_bom=None,
+        )
+
+
 def test_repairable_block_recalculates_crow_amsaa_after_new_ttf():
     raw = {
         "root_gate": {"name": "G_ROOT"},

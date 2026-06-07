@@ -153,6 +153,29 @@ def block_add(
     if model_type == "repairable_crow":
         repairable = True
 
+    if rt_list and model_type is None and not repairable:
+        console.print(
+            "[yellow]⚠  --repair-times sem --model será interpretado como --model replaceable.[/yellow]"
+        )
+
+    if rt_list and model_type == "non_repairable":
+        console.print("[red][ERROR] --model non_repairable não aceita --repair-times/--ttr.[/red]")
+        console.print("[red]Use --model replaceable para itens substituíveis com TTR.[/red]")
+        raise typer.Exit(1)
+
+    has_repair_semantics = (
+        repairable
+        or model_type in {"replaceable", "repairable_crow"}
+        or bool(rt_list)
+        or (repair_process not in {None, "none"})
+    )
+    if repair_policy != "perfect_repair" and not has_repair_semantics:
+        console.print("[red][ERROR] Política de reparo não perfeita exige bloco com processo de reparo.[/red]")
+        raise typer.Exit(1)
+    if repair_process == "none" and repair_policy != "perfect_repair":
+        console.print("[red][ERROR] repair_process=none exige --repair-policy perfect_repair.[/red]")
+        raise typer.Exit(1)
+
     # ── Camada 1: aviso semântico --repairable ──────────────────────────────
     if repairable and ttf_list:
         console.print()
