@@ -373,6 +373,7 @@ class _BlockSpec:
     repair_dist_type:   str | None = None
     repair_dist_params: dict | None = None
     repair_mean:        float = 1.0   # MTTR fallback se dist ausente
+    repair_source:      str = "fallback_1h"
 
 
 def _build_block_specs(raw: dict) -> list[_BlockSpec]:
@@ -413,16 +414,20 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
         # Tenta ajustar distribuição de reparo se repair_times disponíveis
         rts = repair_times_map.get(b.name, [])
         rd_type, rd_params, rd_mean = None, None, 1.0
+        repair_source = "fallback_1h"
         if len(rts) >= 2:
             try:
                 rd = fit_repair(rts)
                 rd_type   = rd.dist_type
                 rd_params = rd.params
                 rd_mean   = rd.mean
+                repair_source = "fitted"
             except Exception:
                 rd_mean = float(sum(rts) / len(rts))
+                repair_source = "mean_fallback"
         elif len(rts) == 1:
             rd_mean = float(rts[0])
+            repair_source = "single_observation"
 
         specs.append(_BlockSpec(
             name        = b.name,
@@ -432,6 +437,7 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
             repair_dist_type   = rd_type,
             repair_dist_params = rd_params,
             repair_mean        = rd_mean,
+            repair_source      = repair_source,
         ))
 
     for b in all_r:
@@ -451,6 +457,7 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
             repair_dist_type   = rd_type,
             repair_dist_params = rd_params,
             repair_mean        = rd_mean,
+            repair_source      = "fitted",
         ))
 
     return specs
@@ -533,6 +540,7 @@ def _run_chunk(args: tuple) -> dict:
         uptime_accum  = 0.0
         t_prev        = 0.0
         chk_idx       = 0
+        system_failed = False
 
         while t_sim < T_missao:
             # Próximo evento: falha ou reparo
@@ -547,7 +555,7 @@ def _run_chunk(args: tuple) -> dict:
                 # uptime até tc = uptime_accum + (tc - t_prev) se sistema up
                 up_at_chk = uptime_accum + (tc - t_prev) * (1.0 if system_fn(states) else 0.0)
                 avail_arr[i, chk_idx]    = up_at_chk / tc if tc > 0 else 1.0
-                sys_fail_arr[i, chk_idx] = not system_fn(states)
+                sys_fail_arr[i, chk_idx] = system_failed
                 chk_idx += 1
 
             if t_event >= T_missao:
@@ -571,6 +579,8 @@ def _run_chunk(args: tuple) -> dict:
                 states[block_names[j]] = False
                 enf_arr[i, j]  += 1
                 t_next_fail[j]  = np.inf
+                if not system_fn(states):
+                    system_failed = True
 
                 # Sorteia TTR
                 ttr = ttr_samplers[j](1, rng)[0]
@@ -599,7 +609,7 @@ def _run_chunk(args: tuple) -> dict:
         while chk_idx < n_points:
             tc = t_arr[chk_idx]
             avail_arr[i, chk_idx]    = min(uptime_accum / tc, 1.0) if tc > 0 else 1.0
-            sys_fail_arr[i, chk_idx] = not system_fn(states)
+            sys_fail_arr[i, chk_idx] = system_failed
             chk_idx += 1
 
         uptime_arr[i] = uptime_accum
@@ -807,6 +817,14 @@ def simulate_ram(
         f"Distribuições: ajustadas via MLE/Bayesiano dos TTFs do sistema. "
         f"Referência: Zio (2013); Brauning et al. (2025)."
     )
+    fallback_blocks = [sp.name for sp in specs if sp.repair_source == "fallback_1h"]
+    if fallback_blocks:
+        shown = ", ".join(fallback_blocks[:6])
+        more = f" (+{len(fallback_blocks) - 6})" if len(fallback_blocks) > 6 else ""
+        method_note += (
+            f" Atenção: sem repair_times, foi usado MTTR fallback de 1h em: "
+            f"{shown}{more}. Isso tende a deixar A(t) muito próxima de 100%."
+        )
 
     return {
         "system":          system_name,

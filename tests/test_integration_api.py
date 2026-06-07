@@ -460,6 +460,76 @@ def test_simulate_ram_uses_null_delta_when_block_has_no_simulated_failures():
     assert block["mttf_delta_pct"] is None
 
 
+def test_simulate_ram_reliability_latches_failures_between_checkpoints():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Falha_Rapida_Reparo_Curto",
+                        "repairable": False,
+                        "ttf": [0.8, 1.0, 1.2, 0.9, 1.1],
+                        "repair_times": [0.001, 0.0012, 0.0008],
+                        "feasibility": 0.1,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "LatchedReliability",
+        raw,
+        T_missao=10.0,
+        n_sim=200,
+        n_points=1,
+        n_workers=1,
+        seed=123,
+    )
+
+    assert result["R_mean"][-1] < 0.2
+    assert result["A_mean_curve"][-1] > 0.99
+
+
+def test_simulate_ram_notes_mttr_fallback_when_repair_times_are_missing():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Sem_TTR",
+                        "repairable": False,
+                        "ttf": [1000.0, 1200.0, 900.0],
+                        "repair_times": [],
+                        "feasibility": 0.1,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "MissingRepairTimes",
+        raw,
+        T_missao=100.0,
+        n_sim=10,
+        n_points=1,
+        n_workers=1,
+        seed=123,
+    )
+
+    assert "MTTR fallback de 1h" in result["method_note"]
+    assert "Sem_TTR" in result["method_note"]
+
+
 def test_cli_req_reports_non_json_error(monkeypatch, capsys):
     def fake_request(method, url, timeout=30, **kwargs):
         return httpx.Response(
