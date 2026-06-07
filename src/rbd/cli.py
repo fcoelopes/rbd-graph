@@ -100,10 +100,14 @@ def block_add(
     name:         str            = typer.Argument(..., help="Nome do bloco"),
     system:       str            = typer.Option(...,   "--system",       "-s"),
     model_type:   Optional[str]  = typer.Option(None,  "--model",              help="non_repairable | replaceable | failure_modes | repairable_crow"),
+    failure_process: Optional[str] = typer.Option(None, "--failure-process", help="fitted_lifetime | competing_modes | crow_amsaa"),
+    repair_process:  Optional[str] = typer.Option(None, "--repair-process",  help="none | replacement | fitted_ttr | fixed_mttr | fallback_1h"),
     ttf:          Optional[str]  = typer.Option(None,  "--ttf",          "-t", help="TTFs separados por vírgula (opcional se usar modos de falha)"),
+    tbf:          Optional[str]  = typer.Option(None,  "--tbf",                help="Alias semântico de --ttf para TBFs sequenciais"),
     suspended:    Optional[str]  = typer.Option(None,  "--suspended",         help="Tempos de suspensão right-censored separados por vírgula"),
     repairable:   bool           = typer.Option(False, "--repairable",         help="Componente reparável"),
     repair_times: Optional[str]  = typer.Option(None,  "--repair-times",       help="Tempos de reparo separados por vírgula"),
+    ttr:          Optional[str]  = typer.Option(None,  "--ttr",                help="Alias semântico de --repair-times"),
     repair_policy: str           = typer.Option("perfect_repair", "--repair-policy", help="perfect_repair | minimal_repair | imperfect_kijima_i | imperfect_kijima_ii"),
     repair_effectiveness_q: Optional[float] = typer.Option(None, "--repair-effectiveness-q", help="Efetividade q do reparo: 0=perfeito, 1=mínimo, 0<q<1=imperfeito"),
     feasibility:  float          = typer.Option(0.5,   "--feasibility",  "-f", help="Dificuldade de melhoria 0=fácil 0.99=quase impossível"),
@@ -112,6 +116,16 @@ def block_add(
     codigo_bom:   Optional[str]  = typer.Option(None,  "--codigo-bom",         help="Código no BOM do equipamento"),
 ):
     """Adiciona um bloco ao sistema."""
+    if ttf and tbf:
+        console.print("[red][ERROR] Use --ttf ou --tbf, não ambos.[/red]")
+        raise typer.Exit(1)
+    if repair_times and ttr:
+        console.print("[red][ERROR] Use --repair-times ou --ttr, não ambos.[/red]")
+        raise typer.Exit(1)
+
+    ttf = ttf or tbf
+    repair_times = repair_times or ttr
+
     ttf_list = []
     if ttf:
         try:
@@ -169,6 +183,7 @@ def block_add(
 
     _req("POST", f"/systems/{system}/blocks", json={
         "name": name, "model_type": model_type, "ttf": ttf_list, "suspended": suspended_list,
+        "failure_process": failure_process, "repair_process": repair_process,
         "repairable": repairable, "repair_times": rt_list,
         "repair_policy": repair_policy, "repair_effectiveness_q": repair_effectiveness_q,
         "feasibility": feasibility, "r_max": r_max,

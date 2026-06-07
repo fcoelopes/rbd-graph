@@ -280,6 +280,70 @@ def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):
     }
 
 
+def test_block_add_cli_accepts_explicit_processes_and_tbf_ttr_aliases(monkeypatch):
+    captured = {}
+
+    def fake_req(method, path, **kwargs):
+        captured.update({"method": method, "path": path, "json": kwargs["json"]})
+        return {"name": "B1"}
+
+    monkeypatch.setattr("rbd.cli._req", fake_req)
+    monkeypatch.setattr("rbd.cli.typer.confirm", lambda *args, **kwargs: True)
+
+    cli.block_add(
+        "B1",
+        system="S1",
+        model_type="repairable_crow",
+        failure_process="crow_amsaa",
+        repair_process="fitted_ttr",
+        ttf=None,
+        tbf="10,20,30",
+        suspended=None,
+        repairable=False,
+        repair_times=None,
+        ttr="1,2,3",
+        repair_policy="perfect_repair",
+        repair_effectiveness_q=None,
+        feasibility=0.5,
+        r_max=1.0,
+        custo_pmm=None,
+        codigo_bom=None,
+    )
+
+    assert captured["method"] == "POST"
+    assert captured["path"] == "/systems/S1/blocks"
+    assert captured["json"]["failure_process"] == "crow_amsaa"
+    assert captured["json"]["repair_process"] == "fitted_ttr"
+    assert captured["json"]["ttf"] == [10.0, 20.0, 30.0]
+    assert captured["json"]["repair_times"] == [1.0, 2.0, 3.0]
+    assert captured["json"]["repairable"] is True
+
+
+def test_block_add_cli_rejects_duplicate_ttf_aliases(monkeypatch):
+    monkeypatch.setattr("rbd.cli._req", lambda *args, **kwargs: None)
+
+    with pytest.raises(cli.typer.Exit):
+        cli.block_add(
+            "B1",
+            system="S1",
+            model_type=None,
+            failure_process=None,
+            repair_process=None,
+            ttf="10,20",
+            tbf="10,20",
+            suspended=None,
+            repairable=False,
+            repair_times=None,
+            ttr=None,
+            repair_policy="perfect_repair",
+            repair_effectiveness_q=None,
+            feasibility=0.5,
+            r_max=1.0,
+            custo_pmm=None,
+            codigo_bom=None,
+        )
+
+
 def test_repairable_block_recalculates_crow_amsaa_after_new_ttf():
     raw = {
         "root_gate": {"name": "G_ROOT"},
