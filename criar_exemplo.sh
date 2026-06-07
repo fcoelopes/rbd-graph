@@ -910,7 +910,7 @@ run_cenario_10() {
     rbd block connect "Modulo_4" -s "$SYS" --gate "G_KOON_2_DE_4"
 
     rbd block add "Controlador_Final" -s "$SYS" \
-        --ttf 22000,24000,20500,23000,25000,21500 \
+        --ttf 12000,14000,15500,16000,18000,21500 \
         --feasibility 0.30 \
         --r-max 0.995 \
         --custo-pmm 12500

@@ -99,3 +99,6 @@ build/
 
 # Wheel
 *.whl
+
+# Generated reports
+reports/
