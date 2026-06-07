@@ -193,6 +193,27 @@ class TestKoon:
         assert abs(_koon_binomial(R, 2, 4) - expected) < 1e-10
         assert abs(expected - 0.9963) < 1e-4
 
+    def test_koon_non_identical_matches_bruteforce(self):
+        """Poisson-binomial deve bater com enumeração exata em n pequeno."""
+        rs = [0.91, 0.73, 0.82, 0.66, 0.95]
+        k = 3
+        expected = 0.0
+        for mask in range(1 << len(rs)):
+            if bin(mask).count("1") >= k:
+                p = 1.0
+                for i, r in enumerate(rs):
+                    p *= r if (mask >> i) & 1 else (1.0 - r)
+                expected += p
+
+        assert abs(_event_space(rs, k) - expected) < 1e-12
+
+    def test_koon_non_identical_large_is_finite(self):
+        """Caso grande não idêntico deve usar DP, sem enumerar 2^n estados."""
+        rs = [0.50 + i * 0.01 for i in range(40)]
+        value = _event_space(rs, k=30)
+        assert 0.0 <= value <= 1.0
+        assert math.isfinite(value)
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 5. MTTF — integral analítica

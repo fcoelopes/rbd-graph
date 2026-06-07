@@ -1,0 +1,477 @@
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from rbd import engine
+from rbd import cli
+from rbd.main import app
+from rbd.engine_sim import simulate_ram
+from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
+from rbd.report import generate_report_pdf
+from rbd.snapshots import normalize_snapshot, require_snapshot
+
+
+def test_normalize_snapshot_accepts_legacy_aliases():
+    snap = normalize_snapshot({
+        "timestamp": "2026-01-01T00:00:00",
+        "name": "B1",
+        "t": 100.0,
+        "R_t": 0.9,
+        "R_equipamento": 0.8,
+        "R_sistema": 0.7,
+    })
+
+    assert snap["time"] == "2026-01-01T00:00:00"
+    assert snap["block"] == "B1"
+    assert snap["t_analise"] == 100.0
+    assert snap["R_componente"] == 0.9
+    assert abs(snap["F_t"] - 0.1) < 1e-12
+
+
+def test_require_snapshot_rejects_missing_required_fields():
+    try:
+        require_snapshot({"block": "B1", "t_analise": 10.0})
+    except ValueError as exc:
+        assert "R_componente" in str(exc)
+    else:
+        raise AssertionError("require_snapshot deveria rejeitar snapshot incompleto")
+
+
+def test_list_blocks_route_returns_complete_block_response(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{
+        "name": "B1",
+        "ttf": [10.0, 20.0],
+        "suspended": [],
+        "repairable": False,
+        "repair_times": [],
+        "feasibility": 0.5,
+        "r_max": 1.0,
+        "custo_pmm": None,
+        "codigo_bom": None,
+        "system": system,
+    }])
+
+    client = TestClient(app)
+    response = client.get("/systems/S1/blocks")
+
+    assert response.status_code == 200
+    assert response.json() == [{
+        "name": "B1",
+        "ttf": [10.0, 20.0],
+        "suspended": [],
+        "repairable": False,
+        "repair_times": [],
+        "feasibility": 0.5,
+        "r_max": 1.0,
+        "custo_pmm": None,
+        "codigo_bom": None,
+        "system": "S1",
+    }]
+
+
+def test_append_block_ttf_route_returns_updated_block(monkeypatch):
+    appended = {}
+
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+
+    def fake_append(system, block, ttf):
+        appended.update({"system": system, "block": block, "ttf": ttf})
+        return {
+            "name": block,
+            "ttf": [10.0, 20.0, *ttf],
+            "suspended": [],
+            "repairable": True,
+            "repair_times": [2.0, 3.0],
+            "feasibility": 0.5,
+            "r_max": 1.0,
+            "custo_pmm": None,
+            "codigo_bom": None,
+            "system": system,
+        }
+
+    monkeypatch.setattr("rbd.main.db.append_block_ttf", fake_append)
+
+    client = TestClient(app)
+    response = client.patch("/systems/S1/blocks/B1/ttf", json={"ttf": [30.0, 40.0]})
+
+    assert response.status_code == 200
+    assert appended == {"system": "S1", "block": "B1", "ttf": [30.0, 40.0]}
+    assert response.json()["ttf"] == [10.0, 20.0, 30.0, 40.0]
+
+
+def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):
+    captured = {}
+
+    def fake_req(method, path, **kwargs):
+        captured.update({"method": method, "path": path, "json": kwargs["json"]})
+        return {"ttf": [10.0, 20.0, 30.0], "repairable": True}
+
+    monkeypatch.setattr("rbd.cli._req", fake_req)
+
+    cli.block_append_ttf("B1", system="S1", ttf="20,30")
+
+    assert captured == {
+        "method": "PATCH",
+        "path": "/systems/S1/blocks/B1/ttf",
+        "json": {"ttf": [20.0, 30.0]},
+    }
+
+
+def test_repairable_block_recalculates_crow_amsaa_after_new_ttf():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Motor",
+                        "ttf": [3200.0, 2800.0, 2400.0],
+                        "suspended": [],
+                        "repairable": True,
+                        "repair_times": [12.0, 10.0, 14.0],
+                        "feasibility": 0.5,
+                        "r_max": 1.0,
+                    }
+                ],
+            }
+        },
+    }
+
+    before = engine.calc("S1", raw, t=1000.0).blocks_r[0].metrics.beta
+
+    raw["gates"]["G_ROOT"]["children"][0]["ttf"].append(1200.0)
+    after = engine.calc("S1", raw, t=1000.0).blocks_r[0].metrics.beta
+
+    assert after != before
+
+
+def test_block_history_fallback_returns_canonical_snapshot(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db_tsdb.load_series", lambda system, block, limit=100: None)
+    monkeypatch.setattr("rbd.main.db.list_snapshots", lambda system, block: [{
+        "time": "2026-01-01T00:00:00",
+        "block": block,
+        "t_analise": 100.0,
+        "bx": 10.0,
+        "R_componente": 0.9,
+        "R_equipamento": 0.8,
+        "R_sistema": 0.7,
+        "F_t": 0.1,
+        "mttf": 123.0,
+        "bx_life": 45.0,
+        "hazard_t": 0.01,
+        "birnbaum_importance": 0.2,
+        "criticality_importance": 0.3,
+        "beta_crow": None,
+        "dist": "Exponential",
+        "ad_warn": False,
+        "bayesian": False,
+    }])
+
+    client = TestClient(app)
+    response = client.get("/systems/S1/blocks/B1/history")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body[0]["block"] == "B1"
+    assert body[0]["R_componente"] == 0.9
+    assert body[0]["t_analise"] == 100.0
+
+
+def test_calc_route_persists_snapshots_and_prior_updates(monkeypatch):
+    saved_neo4j = []
+    saved_tsdb = []
+    saved_priors = []
+
+    result = CalcResponse(
+        system="S1",
+        t=100.0,
+        R=0.9,
+        F=0.1,
+        blocks_nr=[
+            BlockCalcResult(
+                name="B1",
+                dist="Exponential",
+                R_t=0.9,
+                aicc_table=[],
+                ad_warn=False,
+                metrics=BlockMetrics(
+                    mttf=1000.0,
+                    bx_life=100.0,
+                    bx=10.0,
+                    hazard_t=0.001,
+                    birnbaum_importance=1.0,
+                    criticality_importance=1.0,
+                    R_equipamento=0.9,
+                    R_sistema=0.9,
+                ),
+            )
+        ],
+        metrics=SystemMetrics(metric_type="reliability", value=0.9),
+    )
+    result._prior_updates = [{"block": "B1", "mode": "M1", "prior": {"dist_type": "exponential"}}]
+
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.load_graph", lambda system: {"mock": True})
+    monkeypatch.setattr("rbd.main.engine.calc", lambda *args, **kwargs: result)
+    monkeypatch.setattr("rbd.main.db.save_snapshots", lambda system, data: saved_neo4j.extend(data))
+    monkeypatch.setattr("rbd.main.db_tsdb.save_snapshots", lambda system, data: saved_tsdb.extend(data))
+    monkeypatch.setattr(
+        "rbd.main.db.save_prior",
+        lambda system, block, mode, prior: saved_priors.append((system, block, mode, prior)),
+    )
+
+    client = TestClient(app)
+    response = client.get("/systems/S1/calc", params={"t": 100.0})
+
+    assert response.status_code == 200
+    assert saved_neo4j[0]["block"] == "B1"
+    assert saved_neo4j[0]["R_componente"] == 0.9
+    assert saved_tsdb == saved_neo4j
+    assert saved_priors == [("S1", "B1", "M1", {"dist_type": "exponential"})]
+
+
+def test_report_pdf_allows_arinc_note_for_repairable_system():
+    pdf = generate_report_pdf(
+        system_name="VAL_C2_Motor",
+        t=1250.0,
+        svg_str="<svg width='10' height='10' xmlns='http://www.w3.org/2000/svg'></svg>",
+        metrics={
+            "Motor_15kW": {
+                "R_t": 0.99,
+                "mttf": 1000.0,
+                "dist_str": "NHPP β=1.20",
+                "repairable": True,
+                "availability": 0.99,
+                "ib": 1.0,
+                "ci": 1.0,
+            }
+        },
+        R_sys=0.99,
+        arinc_data={
+            "error": "ARINC-IC só disponível para sistemas não reparáveis.",
+            "mtbf_system_req": 800.0,
+            "feasibility_threshold": 0.75,
+        },
+    )
+
+    assert pdf.startswith(b"%PDF")
+
+
+def test_report_pdf_includes_ram_analysis_when_sim_data_is_available():
+    pdf = generate_report_pdf(
+        system_name="VAL_RAM",
+        t=1000.0,
+        svg_str="<svg width='10' height='10' xmlns='http://www.w3.org/2000/svg'></svg>",
+        metrics={
+            "Bomba_A": {
+                "R_t": 0.97,
+                "mttf": 10000.0,
+                "dist_str": "Exponential lambda=1e-4",
+                "repairable": False,
+                "ib": 1.0,
+                "ci": 0.03,
+                "feasibility": 0.2,
+            }
+        },
+        R_sys=0.97,
+        sim_data={
+            "system": "VAL_RAM",
+            "T_missao": 2000.0,
+            "n_sim": 100,
+            "n_workers": 1,
+            "elapsed_s": 0.1,
+            "confidence": 0.90,
+            "A_mean": 0.992,
+            "A_p_lo": 0.989,
+            "A_p_hi": 0.995,
+            "ENF_system": 1.2,
+            "enf_individual": 1.4,
+            "MTTR_sim": 8.5,
+            "t_points": [0.0, 500.0, 1000.0, 1500.0, 2000.0],
+            "R_mean": [1.0, 0.98, 0.95, 0.93, 0.90],
+            "R_p_lo": [1.0, 0.97, 0.94, 0.91, 0.88],
+            "R_p_hi": [1.0, 0.99, 0.96, 0.95, 0.92],
+            "A_mean_curve": [1.0, 0.996, 0.994, 0.993, 0.992],
+            "A_p_lo_curve": [1.0, 0.994, 0.992, 0.990, 0.989],
+            "A_p_hi_curve": [1.0, 0.998, 0.996, 0.996, 0.995],
+            "M_cdf_times": [1.0, 4.0, 8.0, 12.0],
+            "M_cdf_values": [0.25, 0.50, 0.80, 0.95],
+            "blocks": [
+                {
+                    "name": "Bomba_A",
+                    "mttf_sim": 9000.0,
+                    "mttf_analytic": 10000.0,
+                    "mttf_delta_pct": 10.0,
+                    "enf": 0.2,
+                    "downtime_contrib_pct": 4.0,
+                }
+            ],
+            "method_note": "MCS RAM Fase 1.",
+        },
+    )
+
+    assert pdf.startswith(b"%PDF")
+
+
+def test_report_route_does_not_fail_when_arinc_ic_is_not_applicable(monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.load_graph", lambda system: {"mock": True})
+    monkeypatch.setattr(
+        "rbd.diagram.collect_diagram_metrics",
+        lambda raw, t: (
+            {
+                "Motor_15kW": {
+                    "R_t": 0.99,
+                    "mttf": 1000.0,
+                    "dist_str": "NHPP β=1.20",
+                    "repairable": True,
+                    "availability": 0.99,
+                    "ib": 1.0,
+                    "ci": 1.0,
+                }
+            },
+            0.99,
+        ),
+    )
+    monkeypatch.setattr("rbd.diagram.generate_rbd_svg", lambda *args, **kwargs: "<svg></svg>")
+    monkeypatch.setattr(
+        "rbd.main.engine.arinc_ic_allocation",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            ValueError("ARINC-IC só disponível para sistemas não reparáveis.")
+        ),
+    )
+
+    def fake_pdf(**kwargs):
+        captured.update(kwargs)
+        return b"%PDF-1.4\n%%EOF"
+
+    monkeypatch.setattr("rbd.report.generate_report_pdf", fake_pdf)
+
+    client = TestClient(app)
+    response = client.get("/systems/VAL_C2_Motor/report", params={"t": 1250, "mtbf_target": 800})
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF")
+    assert captured["arinc_data"]["error"] == "ARINC-IC só disponível para sistemas não reparáveis."
+    assert captured["arinc_data"]["mtbf_system_req"] == 800.0
+
+
+def test_simulate_ram_parallel_workers_accept_nested_topology():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Filtro",
+                        "repairable": False,
+                        "ttf": [18000, 21000, 16500],
+                        "repair_times": [4, 6, 5],
+                        "feasibility": 0.15,
+                        "r_max": 0.99,
+                    },
+                    {"kind": "gate", "name": "G_BOMBAS"},
+                ],
+            },
+            "G_BOMBAS": {
+                "type": "parallel",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Bomba_A",
+                        "repairable": False,
+                        "ttf": [4200, 3800, 5100],
+                        "repair_times": [8, 12, 10],
+                        "feasibility": 0.55,
+                        "r_max": 0.99,
+                    },
+                    {
+                        "kind": "block",
+                        "name": "Bomba_B",
+                        "repairable": False,
+                        "ttf": [5500, 6200, 4900],
+                        "repair_times": [8, 12, 10],
+                        "feasibility": 0.55,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "SimParallel",
+        raw,
+        T_missao=100.0,
+        n_sim=4,
+        n_points=2,
+        n_workers=2,
+        seed=123,
+    )
+
+    assert result["system"] == "SimParallel"
+    assert result["n_workers"] == 2
+    assert len(result["blocks"]) == 3
+
+
+def test_simulate_ram_uses_null_delta_when_block_has_no_simulated_failures():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Muito_Confiavel",
+                        "repairable": False,
+                        "ttf": [1_000_000, 1_100_000, 900_000],
+                        "repair_times": [1, 1, 1],
+                        "feasibility": 0.1,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "NoFailures",
+        raw,
+        T_missao=1.0,
+        n_sim=4,
+        n_points=2,
+        n_workers=1,
+        seed=123,
+    )
+
+    block = result["blocks"][0]
+    assert block["mttf_sim"] is None
+    assert block["mttf_delta_pct"] is None
+
+
+def test_cli_req_reports_non_json_error(monkeypatch, capsys):
+    def fake_request(method, url, timeout=30, **kwargs):
+        return httpx.Response(
+            500,
+            text="Internal Server Error",
+            request=httpx.Request(method, url),
+        )
+
+    monkeypatch.setattr("rbd.cli.httpx.request", fake_request)
+
+    with pytest.raises(SystemExit):
+        cli._req("GET", "/boom")
+
+    captured = capsys.readouterr()
+    assert "Internal Server Error" in captured.out

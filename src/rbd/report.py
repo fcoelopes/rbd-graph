@@ -1,0 +1,766 @@
+"""
+report.py — Gerador de relatório PDF do estudo RBD
+
+Estrutura do relatório:
+  Página 1 — Capa com identificação do sistema
+  Página 2 — Diagrama RBD (SVG embutido)
+  Página 3 — Tabela de métricas analíticas por componente
+  Página 4 — Alocação ARINC-IC (se disponível)
+  Página 5 — Resultados de simulação RAM (se disponível)
+  Rodapé   — Sistema, data de geração, instante t
+
+Dependências: reportlab, svglib
+"""
+from __future__ import annotations
+
+import io
+import math
+from datetime import datetime
+from typing import Any
+from xml.sax.saxutils import escape as xml_escape
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import cm, mm
+from reportlab.platypus import (
+    BaseDocTemplate, Frame, HRFlowable, Image, NextPageTemplate,
+    PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
+)
+from reportlab.platypus.flowables import Flowable
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PALETA E ESTILOS
+# ─────────────────────────────────────────────────────────────────────────────
+
+NAVY    = colors.HexColor("#1e3a5f")
+GREEN   = colors.HexColor("#2d9e5f")
+YELLOW  = colors.HexColor("#d4920a")
+RED     = colors.HexColor("#c0392b")
+GRAY    = colors.HexColor("#6b7280")
+LGRAY   = colors.HexColor("#f1f5f9")
+DGRAY   = colors.HexColor("#374151")
+WHITE   = colors.white
+
+PAGE_W, PAGE_H = A4
+MARGIN        = 2.0 * cm
+CONTENT_W     = PAGE_W - 2 * MARGIN
+
+
+def _color_for_r(r: float) -> Any:
+    if r >= 0.90:
+        return GREEN
+    elif r >= 0.70:
+        return YELLOW
+    return RED
+
+
+def _fmt_index(x: float | None) -> str:
+    """Formata índices de importância sem esconder valores pequenos como 0.0000."""
+    if x is None:
+        return "—"
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return "—"
+    if x == 0:
+        return "0"
+    ax = abs(x)
+    if ax < 1e-4:
+        return f"{x:.2e}"
+    if ax < 1e-2:
+        return f"{x:.6f}"
+    return f"{x:.4f}"
+
+
+def _styles() -> dict:
+    base = getSampleStyleSheet()
+    return {
+        "title": ParagraphStyle(
+            "RBDTitle",
+            fontName="Helvetica-Bold",
+            fontSize=22,
+            textColor=NAVY,
+            spaceAfter=6,
+            leading=28,
+        ),
+        "subtitle": ParagraphStyle(
+            "RBDSubtitle",
+            fontName="Helvetica",
+            fontSize=12,
+            textColor=GRAY,
+            spaceAfter=4,
+        ),
+        "section": ParagraphStyle(
+            "RBDSection",
+            fontName="Helvetica-Bold",
+            fontSize=11,
+            textColor=NAVY,
+            spaceBefore=14,
+            spaceAfter=6,
+            borderPad=4,
+        ),
+        "body": ParagraphStyle(
+            "RBDBody",
+            fontName="Helvetica",
+            fontSize=9,
+            textColor=DGRAY,
+            leading=14,
+            spaceAfter=4,
+        ),
+        "small": ParagraphStyle(
+            "RBDSmall",
+            fontName="Helvetica",
+            fontSize=7.5,
+            textColor=GRAY,
+            leading=11,
+        ),
+        "mono": ParagraphStyle(
+            "RBDMono",
+            fontName="Courier",
+            fontSize=8,
+            textColor=DGRAY,
+            leading=12,
+        ),
+        "dist": ParagraphStyle(
+            "RBDDist",
+            fontName="Courier",
+            fontSize=7,
+            textColor=DGRAY,
+            leading=9,
+            alignment=TA_LEFT,
+            wordWrap="CJK",
+        ),
+        "th": ParagraphStyle(
+            "RBDTh",
+            fontName="Helvetica-Bold",
+            fontSize=8,
+            textColor=WHITE,
+            alignment=TA_CENTER,
+        ),
+        "td": ParagraphStyle(
+            "RBDTd",
+            fontName="Helvetica",
+            fontSize=8,
+            textColor=DGRAY,
+            alignment=TA_CENTER,
+        ),
+        "td_l": ParagraphStyle(
+            "RBDTdL",
+            fontName="Helvetica",
+            fontSize=8,
+            textColor=DGRAY,
+            alignment=TA_LEFT,
+        ),
+        "note": ParagraphStyle(
+            "RBDNote",
+            fontName="Helvetica-Oblique",
+            fontSize=7.5,
+            textColor=GRAY,
+            leading=11,
+            spaceBefore=6,
+        ),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SVG → Flowable
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _svg_to_image(svg_str: str, max_width: float, max_height: float):
+    """Converte string SVG para um Drawing do ReportLab.
+
+    Importante: o retorno de renderPDF.drawToFile(...) é um PDF em bytes,
+    não uma imagem raster. Portanto, não deve ser embrulhado em platypus.Image.
+    O objeto correto para entrar no story é o próprio Drawing retornado pelo svglib,
+    escalado proporcionalmente.
+    """
+    try:
+        from svglib.svglib import svg2rlg
+        import tempfile
+        import os
+        import re
+
+        # Evita que @import externo ou '&' de URL quebrem o parser XML do svglib.
+        svg_clean = re.sub(r"<defs>\s*<style>.*?</style>\s*</defs>", "", svg_str, flags=re.S)
+        svg_clean = svg_clean.replace("&display=swap", "&amp;display=swap")
+
+        with tempfile.NamedTemporaryFile(suffix=".svg", delete=False, mode="w", encoding="utf-8") as f:
+            f.write(svg_clean)
+            tmp = f.name
+
+        try:
+            drawing = svg2rlg(tmp)
+        finally:
+            os.unlink(tmp)
+
+        if drawing is None or not drawing.width or not drawing.height:
+            return None
+
+        # Escala proporcional para caber na área disponível do PDF.
+        scale = min(max_width / drawing.width, max_height / drawing.height, 1.0)
+        drawing.scale(scale, scale)
+        drawing.width *= scale
+        drawing.height *= scale
+
+        return drawing
+
+    except Exception as exc:
+        # Não falhar silenciosamente: o chamador pode mostrar a causa no PDF.
+        return f"SVG inválido ou não renderizável no PDF: {exc}"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TABELAS
+# ─────────────────────────────────────────────────────────────────────────────
+
+_TABLE_STYLE_BASE = TableStyle([
+    ("BACKGROUND",  (0, 0), (-1, 0),  NAVY),
+    ("TEXTCOLOR",   (0, 0), (-1, 0),  WHITE),
+    ("FONTNAME",    (0, 0), (-1, 0),  "Helvetica-Bold"),
+    ("FONTSIZE",    (0, 0), (-1, 0),  8),
+    ("ALIGN",       (0, 0), (-1, 0),  "CENTER"),
+    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, LGRAY]),
+    ("FONTNAME",    (0, 1), (-1, -1), "Helvetica"),
+    ("FONTSIZE",    (0, 1), (-1, -1), 8),
+    ("ALIGN",       (1, 1), (-1, -1), "CENTER"),
+    ("ALIGN",       (0, 1), (0, -1),  "LEFT"),
+    ("GRID",        (0, 0), (-1, -1), 0.3, colors.HexColor("#e2e8f0")),
+    ("TOPPADDING",  (0, 0), (-1, -1), 4),
+    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+    ("VALIGN",      (0, 0), (-1, -1), "MIDDLE"),
+])
+
+
+def _format_dist_for_table(dist: Any) -> str:
+    """Formata distribuição para a tabela sem truncar parâmetros."""
+    if dist is None or dist == "":
+        return "—"
+
+    txt = xml_escape(str(dist))
+
+    # Pontos naturais de quebra para parâmetros de distribuição.
+    # Ex.: Weibull β=1.80, η=15000 fica em duas linhas no PDF.
+    for sep in [", ", "; ", " | "]:
+        txt = txt.replace(sep, sep.strip() + "<br/>")
+
+    # Ajuda quando a distribuição vem sem espaços, como Weibull(beta=...,eta=...).
+    txt = txt.replace(",", ",<br/>") if "<br/>" not in txt and "," in txt else txt
+    return txt
+
+
+def _metrics_table(metrics: dict[str, dict], t: float, s: dict) -> Table:
+    """Tabela de métricas analíticas por componente."""
+    headers = ["Componente", "Distribuição", f"R(t={t:.0f}h) [%]", "MTTF (h)",
+               "B10 (h)", "IB", "CI", "Feasibility"]
+    rows = [headers]
+
+    for name, m in metrics.items():
+        r = m.get("R_t", 1.0)
+        c = _color_for_r(r)
+        dist = _format_dist_for_table(m.get("dist_str", "—"))
+        mttf = m.get("mttf", 0)
+        b10  = m.get("bx_life", None)
+        ib   = m.get("ib", 0)
+        ci   = m.get("ci", 0)
+        feas = m.get("feasibility", None)
+
+        rows.append([
+            Paragraph(name.replace("_", " "), s["td_l"]),
+            Paragraph(dist, s["dist"]),
+            Paragraph(f'<font color="{c.hexval()}">{r*100:.2f}%</font>', s["td"]),
+            Paragraph(f"{mttf:,.0f}" if mttf else "—", s["td"]),
+            Paragraph(f"{b10:,.0f}" if b10 else "—", s["td"]),
+            Paragraph(_fmt_index(ib), s["td"]),
+            Paragraph(f'<font color="{_color_for_r(1-ci).hexval() if ci < 0.5 else RED.hexval()}">{_fmt_index(ci)}</font>', s["td"]),
+            Paragraph(f"{feas:.2f}" if feas is not None else "—", s["td"]),
+        ])
+
+    col_w = [3.0*cm, 5.0*cm, 1.7*cm, 1.7*cm, 1.4*cm, 1.2*cm, 1.2*cm, 1.8*cm]
+    t_obj = Table(rows, colWidths=col_w, repeatRows=1)
+    t_obj.setStyle(_TABLE_STYLE_BASE)
+    return t_obj
+
+
+def _arinc_table(arinc_data: dict, s: dict) -> Table:
+    """Tabela de alocação ARINC-IC."""
+    headers = ["Componente", "IC(t)", "Peso", "MTBF atual (h)", "MTBF alvo (h)", "Gap (h)", "CAPEX?"]
+    rows = [headers]
+
+    for b in arinc_data.get("blocks_active", []):
+        gap   = b.get("mtbf_gap", 0)
+        c_gap = RED if gap > 0 else GREEN
+        capex = "SIM" if b.get("capex_signal") else "não"
+        c_cap = RED if b.get("capex_signal") else GREEN
+
+        mtbf_t = b.get("mtbf_target", 0)
+        rows.append([
+            Paragraph(b["name"].replace("_", " "), s["td_l"]),
+            Paragraph(f"{b.get('ic', 0):.4f}", s["td"]),
+            Paragraph(f"{b.get('weight', 0):.4f}", s["td"]),
+            Paragraph(f"{b.get('mtbf_current', 0):,.0f}", s["td"]),
+            Paragraph(f"{mtbf_t:,.0f}" if mtbf_t < 1e9 else "∞", s["td"]),
+            Paragraph(f'<font color="{c_gap.hexval()}">{gap:+,.0f}</font>', s["td"]),
+            Paragraph(f'<font color="{c_cap.hexval()}">{capex}</font>', s["td"]),
+        ])
+
+    for b in arinc_data.get("blocks_excluded", []):
+        rows.append([
+            Paragraph(b["name"].replace("_", " "), s["td_l"]),
+            Paragraph(f"{b.get('ic', 0):.4f}", s["td"]),
+            Paragraph("—", s["td"]),
+            Paragraph(f"{b.get('mtbf_current', 0):,.0f}", s["td"]),
+            Paragraph("excluído", s["td"]),
+            Paragraph("—", s["td"]),
+            Paragraph("—", s["td"]),
+        ])
+
+    col_w = [3.8*cm, 1.8*cm, 1.8*cm, 2.4*cm, 2.4*cm, 2.0*cm, 1.6*cm]
+    t_obj = Table(rows, colWidths=col_w, repeatRows=1)
+    style = TableStyle(list(_TABLE_STYLE_BASE._cmds))
+    t_obj.setStyle(style)
+    return t_obj
+
+
+def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
+    """Tabela de resultados de simulação por bloco."""
+    headers = ["Componente", "MTTF sim (h)", "MTTF analítico (h)", "Δ%", "ENF", "Downtime contrib."]
+    rows = [headers]
+
+    for b in sim_data.get("blocks", []):
+        delta = b.get("mttf_delta_pct")
+        c_d   = RED if delta is not None and delta > 30 else YELLOW if delta is not None and delta > 10 else GREEN
+        delta_s = f'<font color="{c_d.hexval()}">{delta:.1f}%</font>' if delta is not None else "—"
+        mttf_s = f"{b['mttf_sim']:,.0f}" if b.get("mttf_sim") else "∞"
+        rows.append([
+            Paragraph(b["name"].replace("_", " "), s["td_l"]),
+            Paragraph(mttf_s, s["td"]),
+            Paragraph(f"{b.get('mttf_analytic', 0):,.0f}", s["td"]),
+            Paragraph(delta_s, s["td"]),
+            Paragraph(f"{b.get('enf', 0):.3f}", s["td"]),
+            Paragraph(f"{b.get('downtime_contrib_pct', 0):.1f}%", s["td"]),
+        ])
+
+    col_w = [3.8*cm, 2.5*cm, 2.8*cm, 1.8*cm, 1.8*cm, 2.8*cm]
+    t_obj = Table(rows, colWidths=col_w, repeatRows=1)
+    t_obj.setStyle(_TABLE_STYLE_BASE)
+    return t_obj
+
+
+def _sample_curve_indexes(n: int, max_points: int = 9) -> list[int]:
+    """Seleciona índices representativos preservando início e fim da curva."""
+    if n <= 0:
+        return []
+    if n <= max_points:
+        return list(range(n))
+
+    step = (n - 1) / (max_points - 1)
+    return sorted({round(i * step) for i in range(max_points)})
+
+
+def _sim_curves_table(sim_data: dict, s: dict) -> Table | None:
+    """Tabela compacta das curvas RAM R(t) e A(t)."""
+    t_pts = sim_data.get("t_points") or []
+    r_mean = sim_data.get("R_mean") or []
+    r_lo = sim_data.get("R_p_lo") or []
+    r_hi = sim_data.get("R_p_hi") or []
+    a_mean = sim_data.get("A_mean_curve") or []
+    a_lo = sim_data.get("A_p_lo_curve") or []
+    a_hi = sim_data.get("A_p_hi_curve") or []
+
+    n = min(len(t_pts), len(r_mean), len(r_lo), len(r_hi), len(a_mean), len(a_lo), len(a_hi))
+    if n == 0:
+        return None
+
+    ic_pct = int(sim_data.get("confidence", 0.90) * 100)
+    rows = [[
+        "t (h)",
+        "R medio",
+        f"IC{ic_pct}% R",
+        "A media",
+        f"IC{ic_pct}% A",
+    ]]
+
+    for idx in _sample_curve_indexes(n):
+        c_r = _color_for_r(float(r_mean[idx]))
+        c_a = _color_for_r(float(a_mean[idx]))
+        rows.append([
+            Paragraph(f"{float(t_pts[idx]):,.0f}", s["td"]),
+            Paragraph(f'<font color="{c_r.hexval()}">{float(r_mean[idx]):.4f}</font>', s["td"]),
+            Paragraph(f"[{float(r_lo[idx]):.4f}, {float(r_hi[idx]):.4f}]", s["td"]),
+            Paragraph(f'<font color="{c_a.hexval()}">{float(a_mean[idx]):.4f}</font>', s["td"]),
+            Paragraph(f"[{float(a_lo[idx]):.4f}, {float(a_hi[idx]):.4f}]", s["td"]),
+        ])
+
+    t_obj = Table(rows, colWidths=[2.4*cm, 2.4*cm, 3.4*cm, 2.4*cm, 3.4*cm], repeatRows=1)
+    t_obj.setStyle(_TABLE_STYLE_BASE)
+    return t_obj
+
+
+def _maintainability_table(sim_data: dict, s: dict) -> Table | None:
+    """Tabela de percentis de TTR a partir da CDF M(t) simulada."""
+    m_times = sim_data.get("M_cdf_times") or []
+    m_values = sim_data.get("M_cdf_values") or []
+    n = min(len(m_times), len(m_values))
+    if n < 2:
+        return None
+
+    rows = [["Percentil M(t)", "TTR simulado (h)"]]
+    for pct in [0.50, 0.80, 0.90, 0.95]:
+        idx = min(range(n), key=lambda i: abs(float(m_values[i]) - pct))
+        rows.append([
+            Paragraph(f"M{int(pct * 100)}", s["td"]),
+            Paragraph(f"{float(m_times[idx]):.1f}", s["td"]),
+        ])
+
+    t_obj = Table(rows, colWidths=[4.0*cm, 4.0*cm], repeatRows=1)
+    t_obj.setStyle(_TABLE_STYLE_BASE)
+    return t_obj
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CONSTRUÇÃO DO PDF
+# ─────────────────────────────────────────────────────────────────────────────
+
+def generate_report_pdf(
+    system_name:  str,
+    t:            float,
+    svg_str:      str,
+    metrics:      dict[str, dict],
+    R_sys:        float,
+    arinc_data:   dict | None = None,
+    sim_data:     dict | None = None,
+    analyst:      str = "",
+    company:      str = "",
+) -> bytes:
+    """
+    Gera o relatório PDF completo do estudo RBD.
+
+    Parâmetros:
+        system_name  : nome do sistema
+        t            : instante de avaliação
+        svg_str      : SVG do diagrama gerado por diagram.generate_rbd_svg
+        metrics      : dict de métricas por bloco
+        R_sys        : confiabilidade do sistema
+        arinc_data   : resultado do arinc_ic_allocation (opcional)
+        sim_data     : resultado do simulate_ram (opcional)
+        analyst      : nome do analista (opcional)
+        company      : nome da empresa (opcional)
+
+    Retorna:
+        bytes do PDF
+    """
+    buf = io.BytesIO()
+    s   = _styles()
+    now = datetime.now().strftime("%d/%m/%Y %H:%M")
+    is_availability_report = bool(metrics) and all(m.get("repairable") for m in metrics.values())
+    metric_name = "Disponibilidade" if is_availability_report else "Confiabilidade"
+    metric_symbol = "A" if is_availability_report else "R"
+    complement_name = "Indisponibilidade" if is_availability_report else "Falha"
+
+    # ── Template de página com cabeçalho e rodapé ─────────────────────────────
+    def _header_footer(canvas, doc):
+        canvas.saveState()
+
+        # Cabeçalho elegante: faixa superior, bloco de título e metadados
+        header_y = PAGE_H - 1.55*cm
+        canvas.setFillColor(NAVY)
+        canvas.rect(0, PAGE_H - 0.35*cm, PAGE_W, 0.35*cm, stroke=0, fill=1)
+
+        canvas.setStrokeColor(colors.HexColor("#dbe5f0"))
+        canvas.setLineWidth(0.6)
+        canvas.line(MARGIN, header_y - 0.18*cm, PAGE_W - MARGIN, header_y - 0.18*cm)
+
+        # Marcador visual à esquerda
+        canvas.setFillColor(NAVY)
+        canvas.roundRect(MARGIN, header_y - 0.13*cm, 0.18*cm, 0.82*cm, 2, stroke=0, fill=1)
+
+        # Título e sistema
+        canvas.setFont("Helvetica-Bold", 9)
+        canvas.setFillColor(NAVY)
+        canvas.drawString(MARGIN + 0.35*cm, header_y + 0.36*cm, "RELATORIO RBD")
+
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(GRAY)
+        canvas.drawString(MARGIN + 0.35*cm, header_y + 0.08*cm, f"Sistema: {system_name}")
+
+        # Metadados à direita
+        canvas.setFont("Helvetica-Bold", 7.5)
+        canvas.setFillColor(DGRAY)
+        canvas.drawRightString(PAGE_W - MARGIN, header_y + 0.36*cm, f"t = {t:.0f} h")
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(GRAY)
+        canvas.drawRightString(PAGE_W - MARGIN, header_y + 0.08*cm, f"Gerado em {now}")
+
+        # Rodapé com autoria e contato
+        footer_y = 1.15*cm
+        canvas.setStrokeColor(colors.HexColor("#dbe5f0"))
+        canvas.setLineWidth(0.5)
+        canvas.line(MARGIN, footer_y, PAGE_W - MARGIN, footer_y)
+
+        canvas.setFont("Helvetica-Bold", 7.2)
+        canvas.setFillColor(NAVY)
+        canvas.drawString(MARGIN, 0.78*cm, "Desenvolvido por: Francisco Edson Lopes da Silva")
+
+        canvas.setFont("Helvetica", 7.2)
+        canvas.setFillColor(GRAY)
+        canvas.drawCentredString(PAGE_W / 2, 0.78*cm, "Contato: fcoelds@dev.br")
+
+        canvas.setFont("Helvetica", 7.2)
+        canvas.setFillColor(GRAY)
+        canvas.drawRightString(PAGE_W - MARGIN, 0.78*cm, f"Pag. {doc.page}")
+
+        canvas.restoreState()
+
+    frame = Frame(
+        MARGIN, 1.8*cm,
+        CONTENT_W, PAGE_H - 1.8*cm - 2.2*cm,
+        leftPadding=0, rightPadding=0,
+        topPadding=0, bottomPadding=0,
+    )
+    template = PageTemplate(id="main", frames=[frame], onPage=_header_footer)
+    doc = BaseDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=MARGIN, rightMargin=MARGIN,
+        topMargin=2.4*cm, bottomMargin=2.0*cm,
+        title=f"RBD — {system_name}",
+        author=analyst or "rbd-graph",
+    )
+    doc.addPageTemplates([template])
+
+    story = []
+
+    # ── CAPA ──────────────────────────────────────────────────────────────────
+    story.append(Spacer(1, 1.5*cm))
+    story.append(HRFlowable(width=CONTENT_W, thickness=3, color=NAVY))
+    story.append(Spacer(1, 0.4*cm))
+    story.append(Paragraph("RELATÓRIO DE ESTUDO RBD", s["subtitle"]))
+    story.append(Paragraph(system_name, s["title"]))
+    story.append(Spacer(1, 0.3*cm))
+    story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=GRAY))
+    story.append(Spacer(1, 0.8*cm))
+
+    # Bloco de identificação
+    id_data = [
+        ["Sistema",        system_name],
+        ["Instante de avaliação", f"t = {t:.0f} h"],
+        [f"{metric_name} do sistema", f"{metric_symbol}(t) = {R_sys*100:.2f}%"],
+        ["Data de geração", now],
+    ]
+    if analyst:
+        id_data.append(["Analista", analyst])
+    if company:
+        id_data.append(["Empresa / Unidade", company])
+
+    id_table = Table(id_data, colWidths=[5*cm, CONTENT_W - 5*cm])
+    id_table.setStyle(TableStyle([
+        ("FONTNAME",    (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME",    (1, 0), (1, -1), "Helvetica"),
+        ("FONTSIZE",    (0, 0), (-1, -1), 9),
+        ("TEXTCOLOR",   (0, 0), (0, -1), NAVY),
+        ("TEXTCOLOR",   (1, 0), (1, -1), DGRAY),
+        ("ROWBACKGROUNDS", (0, 0), (-1, -1), [WHITE, LGRAY]),
+        ("TOPPADDING",  (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("GRID",        (0, 0), (-1, -1), 0.3, colors.HexColor("#e2e8f0")),
+    ]))
+    story.append(id_table)
+    story.append(Spacer(1, 1.0*cm))
+
+    # Sumário do conteúdo
+    story.append(Paragraph("Conteúdo deste relatório:", s["section"]))
+    items = ["1. Diagrama RBD com topologia e métricas por componente"]
+    items.append("2. Tabela de métricas analíticas (R(t), MTTF, B10, IB, CI, Feasibility)")
+    if arinc_data:
+        if arinc_data.get("error"):
+            items.append("3. Nota ARINC-IC — não aplicável a este sistema")
+        else:
+            items.append("3. Alocação ARINC-IC — metas de MTBF por componente")
+    if sim_data:
+        items.append(f"{'4' if arinc_data else '3'}. Simulação RAM — A(t), ENF, MTTR simulado")
+
+    for item in items:
+        story.append(Paragraph(f"   {item}", s["body"]))
+
+    story.append(PageBreak())
+
+    # ── DIAGRAMA RBD ──────────────────────────────────────────────────────────
+    story.append(Paragraph("1. Diagrama RBD", s["section"]))
+    story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+    story.append(Spacer(1, 0.3*cm))
+
+    img = _svg_to_image(svg_str, CONTENT_W, 14*cm)
+    if hasattr(img, "drawOn"):
+        story.append(img)
+    else:
+        msg = img if isinstance(img, str) else "svglib não retornou um Drawing válido"
+        story.append(Paragraph(
+            f"[Diagrama não disponível - {msg}]",
+            s["note"]
+        ))
+
+    story.append(Spacer(1, 0.3*cm))
+    story.append(Paragraph(
+        "Colorização: verde = R ≥ 0,90 (confiável)  |  "
+        "amarelo = 0,70 ≤ R < 0,90 (atenção)  |  "
+        "vermelho = R < 0,70 (crítico)",
+        s["note"]
+    ))
+
+    story.append(PageBreak())
+
+    # ── MÉTRICAS ANALÍTICAS ───────────────────────────────────────────────────
+    story.append(Paragraph("2. Métricas Analíticas por Componente", s["section"]))
+    story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+    story.append(Spacer(1, 0.3*cm))
+
+    # KPIs do sistema
+    c_sys = _color_for_r(R_sys)
+    sys_kpis = [
+        [f"{metric_name} do sistema", f"{metric_symbol}(t={t:.0f}h) = {R_sys*100:.2f}%"],
+        [f"{complement_name} do sistema", f"{1-R_sys:.2%}"],
+    ]
+    kpi_table = Table(sys_kpis, colWidths=[6*cm, CONTENT_W - 6*cm])
+    kpi_table.setStyle(TableStyle([
+        ("FONTNAME",    (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME",    (1, 0), (1, -1), "Courier-Bold"),
+        ("FONTSIZE",    (0, 0), (-1, -1), 9),
+        ("TEXTCOLOR",   (0, 0), (0, -1), NAVY),
+        ("TEXTCOLOR",   (1, 0), (1, -1), c_sys),
+        ("BACKGROUND",  (0, 0), (-1, -1), LGRAY),
+        ("TOPPADDING",  (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("GRID",        (0, 0), (-1, -1), 0.3, colors.HexColor("#e2e8f0")),
+    ]))
+    story.append(kpi_table)
+    story.append(Spacer(1, 0.4*cm))
+    story.append(_metrics_table(metrics, t, s))
+    story.append(Spacer(1, 0.3*cm))
+    story.append(Paragraph(
+        "IB = Índice de Birnbaum (sensibilidade estrutural)  |  "
+        "CI = Índice de Criticidade  |  "
+        "B10 = tempo em que 10% dos componentes falharam  |  "
+        "Feasibility = dificuldade de melhoria [0–1)",
+        s["note"]
+    ))
+
+    # ── ARINC-IC ──────────────────────────────────────────────────────────────
+    if arinc_data:
+        story.append(PageBreak())
+        title = "3. Nota ARINC-IC" if arinc_data.get("error") else "3. Alocação ARINC-IC"
+        story.append(Paragraph(title, s["section"]))
+        story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+        story.append(Spacer(1, 0.3*cm))
+
+        if arinc_data.get("error"):
+            story.append(Paragraph(
+                f"MTBF alvo informado: <b>{arinc_data.get('mtbf_system_req', 0):,.0f} h</b>",
+                s["body"],
+            ))
+            story.append(Paragraph(
+                "A alocação ARINC-IC deste relatório é definida para sistemas não reparáveis. "
+                f"Motivo: {xml_escape(str(arinc_data['error']))}",
+                s["note"],
+            ))
+            story.append(Paragraph(
+                "Para este sistema reparável, use as métricas de disponibilidade, Crow-AMSAA e "
+                "simulação RAM como base de análise.",
+                s["note"],
+            ))
+            story.append(Spacer(1, 0.3*cm))
+        else:
+            story.append(Paragraph(
+                f"MTBF alvo do sistema: <b>{arinc_data.get('mtbf_system_req', 0):,.0f} h</b>  |  "
+                f"Limiar feasibility: <b>{arinc_data.get('feasibility_threshold', 0.75)}</b>  |  "
+                f"R_sistema(t): <b>{arinc_data.get('R_system', 0):.4f}</b>",
+                s["body"]
+            ))
+            story.append(Spacer(1, 0.3*cm))
+            story.append(_arinc_table(arinc_data, s))
+            story.append(Spacer(1, 0.3*cm))
+            story.append(Paragraph(
+                "Gap > 0 → MTBF alvo acima do atual — revisar periodicidade do plano PM  |  "
+                "Gap < 0 → componente acima da meta — pode relaxar frequência  |  "
+                "CAPEX → ΔR > 10%, dificilmente atingível só com manutenção",
+                s["note"]
+            ))
+            story.append(Spacer(1, 0.3*cm))
+            note = arinc_data.get("method_note", "")
+            if note:
+                story.append(Paragraph(note, s["note"]))
+
+    # ── SIMULAÇÃO RAM ─────────────────────────────────────────────────────────
+    if sim_data:
+        sec_n = "4" if arinc_data else "3"
+        story.append(PageBreak())
+        story.append(Paragraph(f"{sec_n}. Simulação RAM — Monte Carlo", s["section"]))
+        story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+        story.append(Spacer(1, 0.3*cm))
+
+        # KPIs de disponibilidade
+        ic_pct = int(sim_data.get("confidence", 0.90) * 100)
+        A      = sim_data.get("A_mean", 0)
+        c_a    = _color_for_r(A)
+        sim_kpis = [
+            ["Disponibilidade média",   f"A = {A*100:.4f}%"],
+            [f"IC {ic_pct}%",           f"[{sim_data.get('A_p_lo',0)*100:.4f}%, {sim_data.get('A_p_hi',0)*100:.4f}%]"],
+            ["ENF — sistema",           f"{sim_data.get('ENF_system',0):.2f} falhas em {sim_data.get('T_missao',0):.0f} h"],
+            ["MTTR simulado",           f"{sim_data.get('MTTR_sim',0):.1f} h"],
+            ["Iterações / Workers",     f"N = {sim_data.get('n_sim',0):,}  |  {sim_data.get('n_workers',1)} worker(s)  |  {sim_data.get('elapsed_s',0):.1f} s"],
+        ]
+        sim_kpi_table = Table(sim_kpis, colWidths=[5*cm, CONTENT_W - 5*cm])
+        sim_kpi_table.setStyle(TableStyle([
+            ("FONTNAME",    (0, 0), (0, -1), "Helvetica-Bold"),
+            ("FONTNAME",    (1, 0), (1, -1), "Courier"),
+            ("FONTSIZE",    (0, 0), (-1, -1), 9),
+            ("TEXTCOLOR",   (0, 0), (0, -1), NAVY),
+            ("TEXTCOLOR",   (1, 0), (1, -1), DGRAY),
+            ("ROWBACKGROUNDS", (0, 0), (-1, -1), [WHITE, LGRAY]),
+            ("TOPPADDING",  (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("GRID",        (0, 0), (-1, -1), 0.3, colors.HexColor("#e2e8f0")),
+        ]))
+        story.append(sim_kpi_table)
+        story.append(Spacer(1, 0.4*cm))
+
+        # Curvas R(t), A(t) e mantenabilidade
+        curves_table = _sim_curves_table(sim_data, s)
+        if curves_table is not None:
+            story.append(Paragraph("Curvas RAM — pontos representativos:", s["body"]))
+            story.append(Spacer(1, 0.2*cm))
+            story.append(curves_table)
+            story.append(Spacer(1, 0.3*cm))
+
+        maintainability_table = _maintainability_table(sim_data, s)
+        if maintainability_table is not None:
+            story.append(Paragraph("Mantenabilidade M(t) — percentis de reparo:", s["body"]))
+            story.append(Spacer(1, 0.2*cm))
+            story.append(maintainability_table)
+            story.append(Spacer(1, 0.3*cm))
+
+        # Tabela por bloco
+        story.append(Paragraph("Resultados por componente:", s["body"]))
+        story.append(Spacer(1, 0.2*cm))
+        story.append(_sim_blocks_table(sim_data, s))
+        story.append(Spacer(1, 0.3*cm))
+        story.append(Paragraph(
+            "MTTF sim = T_missao / ENF  |  "
+            "Δ% = |MTTF_sim − MTTF_analítico| / MTTF_analítico × 100  |  "
+            "ENF = número esperado de falhas em T_missao  |  "
+            "Downtime contrib. = % de iterações com ≥ 1 falha no componente",
+            s["note"]
+        ))
+        story.append(Spacer(1, 0.3*cm))
+        note = sim_data.get("method_note", "")
+        if note:
+            story.append(Paragraph(note, s["note"]))
+
+    # ── Constrói ──────────────────────────────────────────────────────────────
+    doc.build(story)
+    return buf.getvalue()

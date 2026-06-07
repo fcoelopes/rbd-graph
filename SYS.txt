@@ -8,6 +8,7 @@ rbd system create "SYS_TESTE"
 rbd block add "Motor"   -s "SYS_TESTE" --ttf 3200,2800,3500,2600,3100
 rbd block add "Bomba"   -s "SYS_TESTE" --ttf 4500,4100,5200,3900,4800
 rbd block add "Eixo"    -s "SYS_TESTE" --ttf 980,1253,1589,1785,1996,2357,2467,3013
+rbd block add "Motor"   -s "SYS_TESTE" --ttf 3200,2800,3500,2600,3100 --repair-times 12,8,15,10,11 --repairable
 
 # 4. Modos de falha competitivos no Eixo
 rbd block mode-add "Eixo" -s "SYS_TESTE" --name "Quebra" --ttf 980,1253,1589,1785,1996,2357,2467,3013
@@ -59,3 +60,124 @@ RETURN b.name AS componente,
        s.birnbaum_importance AS IB,
        s.criticality_importance AS CI
 ORDER BY b.name, s.timestamp
+
+# Exemplo para um sistema com modos de falha (Adaptar com exemplo da aula)
+
+rbd system create "MOTOR_02"
+rbd block add "Motor" -s "MOTOR_02"
+rbd gate add "G" -s "MOTOR_02" --type series
+rbd block connect "Motor" -s "MOTOR_02" --gate "G"
+rbd gate connect "G" -s "MOTOR_02" --to "MOTOR_02" --target-type system
+
+rbd block mode-add "Motor" -s "MOTOR_02" --name "Curto_Circuito"   --ttf 2800,3100,2600,3400,2900
+rbd block mode-add "Motor" -s "MOTOR_02" --name "Falha_Rolamento"  --ttf 1800,2100,1600,2300,1900
+rbd block mode-add "Motor" -s "MOTOR_02" --name "Sobrecarga"       --ttf 3500,3200,3800,3100,3600
+
+rbd calc "MOTOR_02" --t 2000
+
+# Exemplo para sistema com 3 bombas em série
+
+# Sistema
+rbd system create "ESTUDO_BOMBEAMENTO"
+
+# ── Gates de equipamento ──────────────────────────────────────────────────
+# Gate raiz
+rbd gate add "G_ROOT"   -s "ESTUDO_BOMBEAMENTO" --type series
+
+# Bombas (paralelo — ao menos 1 deve operar)
+rbd gate add "G_BOMBAS" -s "ESTUDO_BOMBEAMENTO" --type parallel
+
+# Subsistemas de cada bomba (série interna)
+rbd gate add "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO" --type series
+rbd gate add "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO" --type series
+rbd gate add "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO" --type series
+
+# ── Blocos — Bomba 01 ─────────────────────────────────────────────────────
+rbd block add "Motor_01"      -s "ESTUDO_BOMBEAMENTO" --ttf 3200,2800,3500,2600,3100
+rbd block add "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO" --ttf 8500,9200,7800,9800,8900
+rbd block add "Bomba_01"      -s "ESTUDO_BOMBEAMENTO" --ttf 4500,4100,5200,3900,4800
+
+# ── Blocos — Bomba 02 ─────────────────────────────────────────────────────
+rbd block add "Motor_02"      -s "ESTUDO_BOMBEAMENTO" --ttf 2900,3300,2700,3100,2800
+rbd block add "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO" --ttf 9100,8600,9500,8200,9800
+rbd block add "Bomba_02"      -s "ESTUDO_BOMBEAMENTO" --ttf 4200,4800,3900,5100,4400
+
+# ── Blocos — Bomba 03 ─────────────────────────────────────────────────────
+rbd block add "Motor_03"      -s "ESTUDO_BOMBEAMENTO" --ttf 3400,2900,3600,2700,3200
+rbd block add "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO" --ttf 8800,9400,8100,9600,8500
+rbd block add "Bomba_03"      -s "ESTUDO_BOMBEAMENTO" --ttf 4700,4300,5000,3800,4600
+
+# ── Conexões — Bomba 01 ───────────────────────────────────────────────────
+rbd block connect "Motor_01"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_01"
+rbd block connect "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_01"
+rbd block connect "Bomba_01"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_01"
+
+# ── Conexões — Bomba 02 ───────────────────────────────────────────────────
+rbd block connect "Motor_02"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_02"
+rbd block connect "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_02"
+rbd block connect "Bomba_02"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_02"
+
+# ── Conexões — Bomba 03 ───────────────────────────────────────────────────
+rbd block connect "Motor_03"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_03"
+rbd block connect "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_03"
+rbd block connect "Bomba_03"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_03"
+
+# ── Hierarquia de gates ───────────────────────────────────────────────────
+rbd gate connect "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO" --to "G_BOMBAS" --target-type gate
+rbd gate connect "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO" --to "G_BOMBAS" --target-type gate
+rbd gate connect "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO" --to "G_BOMBAS" --target-type gate
+rbd gate connect "G_BOMBAS"   -s "ESTUDO_BOMBEAMENTO" --to "G_ROOT"   --target-type gate
+rbd gate connect "G_ROOT"     -s "ESTUDO_BOMBEAMENTO" --to "ESTUDO_BOMBEAMENTO" --target-type system
+
+# ── Calcular ──────────────────────────────────────────────────────────────
+rbd calc    "ESTUDO_BOMBEAMENTO" --t 2000 --bx 10
+rbd summary "ESTUDO_BOMBEAMENTO" --t 2000
+
+# Exemplo koon
+
+# Sistema
+rbd system create "ESTUDO_BOMBEAMENTO_KOON"
+
+# ── Gates ─────────────────────────────────────────────────────────────────
+rbd gate add "G_BOMBAS"   -s "ESTUDO_BOMBEAMENTO_KOON" --type koon --k 2
+rbd gate add "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO_KOON" --type series
+rbd gate add "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO_KOON" --type series
+rbd gate add "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO_KOON" --type series
+
+# ── Blocos — Bomba 01 ─────────────────────────────────────────────────────
+rbd block add "Motor_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 3200,2800,3500,2600,3100
+rbd block add "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 8500,9200,7800,9800,8900
+rbd block add "Bomba_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 4500,4100,5200,3900,4800
+
+# ── Blocos — Bomba 02 ─────────────────────────────────────────────────────
+rbd block add "Motor_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 2900,3300,2700,3100,2800
+rbd block add "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 9100,8600,9500,8200,9800
+rbd block add "Bomba_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 4200,4800,3900,5100,4400
+
+# ── Blocos — Bomba 03 ─────────────────────────────────────────────────────
+rbd block add "Motor_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 3400,2900,3600,2700,3200
+rbd block add "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 8800,9400,8100,9600,8500
+rbd block add "Bomba_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 4700,4300,5000,3800,4600
+
+# ── Conexões ──────────────────────────────────────────────────────────────
+rbd block connect "Motor_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_01"
+rbd block connect "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_01"
+rbd block connect "Bomba_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_01"
+
+rbd block connect "Motor_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_02"
+rbd block connect "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_02"
+rbd block connect "Bomba_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_02"
+
+rbd block connect "Motor_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_03"
+rbd block connect "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_03"
+rbd block connect "Bomba_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_03"
+
+# ── Hierarquia ────────────────────────────────────────────────────────────
+rbd gate connect "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO_KOON" --to "G_BOMBAS" --target-type gate
+rbd gate connect "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO_KOON" --to "G_BOMBAS" --target-type gate
+rbd gate connect "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO_KOON" --to "G_BOMBAS" --target-type gate
+rbd gate connect "G_BOMBAS"   -s "ESTUDO_BOMBEAMENTO_KOON" --to "ESTUDO_BOMBEAMENTO_KOON" --target-type system
+
+# ── Calcular ──────────────────────────────────────────────────────────────
+rbd calc    "ESTUDO_BOMBEAMENTO_KOON" --t 2000 --bx 10
+rbd summary "ESTUDO_BOMBEAMENTO_KOON" --t 2000

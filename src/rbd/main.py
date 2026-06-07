@@ -7,17 +7,19 @@ import os
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 
 from rbd import db, engine
+from rbd import db_tsdb
 from rbd.models import (
-    BlockConnectRequest, BlockCreate, BlockResponse,
-    CriteriaResponse, ComponentCriteria,
+    ARINCResponse, ARINCICResponse, SimulationResponse, SimBlockResult,
+    BlockConnectRequest, BlockCreate, BlockCostUpdate, BlockFeasibilityUpdate, BlockResponse,
+    BlockTTFAppend, CriteriaResponse, ComponentCriteria,
     FailureModeCreate, FailureModeAppend, FailureModeResponse,
     GateConnectRequest, GateCreate, GateResponse,
     SystemCreate, SystemResponse,
-    CalcResponse,
+    SummaryResponse, CalcResponse,
 )
 
 load_dotenv()
@@ -71,12 +73,33 @@ def create_block(system: str, body: BlockCreate):
     _require_system(system)
     if db.block_exists(system, body.name):
         raise HTTPException(409, f"Bloco '{body.name}' já existe no sistema '{system}'.")
-    db.create_block(system, body.name, body.ttf, body.repairable, body.repair_times, body.feasibility, body.r_max)
+    db.create_block(system, body.name, body.ttf, body.suspended,
+                    body.repairable, body.repair_times,
+                    body.feasibility, body.r_max, body.custo_pmm, body.codigo_bom)
     return BlockResponse(
-        name=body.name, ttf=body.ttf,
+        name=body.name, ttf=body.ttf, suspended=body.suspended,
         repairable=body.repairable, repair_times=body.repair_times,
-        feasibility=body.feasibility, r_max=body.r_max, system=system,
+        feasibility=body.feasibility, r_max=body.r_max,
+        custo_pmm=body.custo_pmm, codigo_bom=body.codigo_bom,
+        system=system,
     )
+
+
+@app.get("/systems/{system}/blocks", response_model=list[BlockResponse])
+def list_blocks(system: str):
+    _require_system(system)
+    return [BlockResponse(**b) for b in db.list_blocks(system)]
+
+
+@app.patch("/systems/{system}/blocks/{block}/ttf", response_model=BlockResponse, status_code=200)
+def append_block_ttf(system: str, block: str, body: BlockTTFAppend):
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    updated = db.append_block_ttf(system, block, body.ttf)
+    if not updated:
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    return BlockResponse(**updated)
 
 
 @app.get("/systems/{system}/criteria", response_model=CriteriaResponse)
@@ -166,6 +189,8 @@ def optimize(
         return engine.optimize_allocation(system, raw, t, r_target)
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"Falha interna na simulação RAM: {e}")
 
 
 @app.get("/systems/{system}/importance-curve")
@@ -184,16 +209,264 @@ def importance_curve(
         raise HTTPException(400, str(e))
 
 
+@app.get("/systems/{system}/arinc", response_model=ARINCResponse)
+def arinc_allocation(
+    system:      str,
+    t:           float = Query(..., gt=0, description="Instante t para cálculo do MTTF atual"),
+    mtbf_target: float = Query(..., gt=0, description="MTBF alvo do sistema em horas (ex: 50000)"),
+):
+    """
+    Alocação ARINC — distribui o requisito de MTBF do sistema entre os blocos
+    proporcionalmente às suas taxas históricas de falha.
+
+    Princípio: W_i = λ_histórica_i → λ_i_alvo = (W_i / ΣW_i) × λ_system_req
+
+    O campo `gap` por bloco indica a diferença entre MTBF alvo e MTBF atual:
+    - gap > 0 → bloco precisa melhorar (revisar periodicidade do plano PM)
+    - gap < 0 → bloco já supera a meta (pode relaxar frequência de manutenção)
+    """
+    _require_system(system)
+    try:
+        raw = db.load_graph(system)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        lambda_req = 1.0 / mtbf_target
+        return engine.arinc_allocation(system, raw, t, lambda_req)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/systems/{system}/arinc-ic", response_model=ARINCICResponse)
+def arinc_ic_allocation(
+    system:      str,
+    t:           float = Query(...,  gt=0,         description="Instante t para avaliação"),
+    mtbf_target: float = Query(...,  gt=0,         description="MTBF alvo do sistema em horas"),
+    f_max:       float = Query(0.75, gt=0, lt=1.0, description="Limiar de feasibility — blocos acima são excluídos (padrão 0.75)"),
+):
+    """
+    Alocação ARINC-IC — extensão do ARINC que incorpora Criticality Importance
+    e Feasibility como critérios de ponderação.
+
+    Peso: W_i = CI(t) × (1 − feasibility_i)   se feasibility_i ≤ f_max
+          W_i = 0                               se feasibility_i > f_max (excluído)
+
+    CI captura sensibilidade estrutural (Birnbaum) e frequência de falha
+    simultaneamente. Dois outputs por bloco:
+    - lambda_target / mtbf_target → meta operacional para o plano PM no SAP
+    - R_target / delta_R          → meta de projeto com sinal CAPEX vs OPEX
+    """
+    _require_system(system)
+    try:
+        raw = db.load_graph(system)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        lambda_req = 1.0 / mtbf_target
+        return engine.arinc_ic_allocation(system, raw, t, lambda_req, f_max)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+@app.get("/systems/{system}/simulate", response_model=SimulationResponse)
+def simulate(
+    system:         str,
+    T_missao:       float = Query(...,    gt=0,           description="Horizonte de simulação em horas (ex: 8760 = 1 ano)"),
+    n_sim:          int   = Query(10_000, ge=100, le=100_000, description="Número de iterações MCS (padrão 10.000)"),
+    n_points:       int   = Query(50,     ge=10,  le=200,     description="Pontos nas curvas R(t) e A(t)"),
+    confidence:     float = Query(0.90,   gt=0,   lt=1.0,     description="Nível do IC (padrão 0.90)"),
+    n_workers:      int   = Query(-1,                          description="Workers paralelos (-1 = todos os cores)"),
+    seed:           int | None = Query(None,                   description="Semente para reprodutibilidade"),
+):
+    """
+    Simulação RAM via Monte Carlo — Fase 1 (renovação perfeita).
+
+    Usa as distribuições já ajustadas nos blocos via rbd calc como input —
+    fecha o ciclo SAP PM → fitting → simulação sem re-entrada de parâmetros.
+
+    KPIs retornados:
+    - R(t) com IC: confiabilidade do sistema ao longo do horizonte
+    - A(t) com IC: disponibilidade instantânea
+    - A_mean/A_p_lo/A_p_hi: disponibilidade média com intervalo de confiança
+    - M(t): CDF dos tempos de reparo (maintainability)
+    - ENF: número esperado de falhas por bloco e sistema
+    - MTTR_sim: MTTR médio observado na simulação
+    - MTTF_sim vs MTTF_analítico: validação cruzada por bloco
+
+    Pré-requisito: rbd calc deve ter sido executado para ajustar as distribuições.
+    """
+    _require_system(system)
+    try:
+        raw = db.load_graph(system)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        from rbd.engine_sim import simulate_ram
+        from rbd.models import SimBlockResult
+        result = simulate_ram(
+            system_name = system,
+            raw         = raw,
+            T_missao    = T_missao,
+            n_sim       = n_sim,
+            n_points    = n_points,
+            confidence  = confidence,
+            n_workers   = n_workers,
+            seed        = seed,
+        )
+        return SimulationResponse(
+            **{k: v for k, v in result.items() if k != "blocks"},
+            blocks=[SimBlockResult(**b) for b in result["blocks"]],
+        )
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+
+@app.get("/systems/{system}/diagram")
+def diagram(
+    system: str,
+    t:      float = Query(..., gt=0, description="Instante t para métricas R(t)"),
+):
+    """
+    Gera o diagrama RBD em SVG — retângulos IEC 61078 com métricas e colorização.
+
+    Retorna SVG inline. Para salvar em arquivo, redirecione a saída:
+        curl "http://localhost:8000/systems/{system}/diagram?t=8760" > diagrama.svg
+    """
+    _require_system(system)
+    try:
+        raw = db.load_graph(system)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        from rbd.diagram import generate_rbd_svg, collect_diagram_metrics
+        metrics, R_sys = collect_diagram_metrics(raw, t)
+        svg = generate_rbd_svg(system, raw, t, metrics, R_sys)
+        return Response(content=svg, media_type="image/svg+xml")
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/systems/{system}/report")
+def report(
+    system:      str,
+    t:           float         = Query(...,  gt=0,  description="Instante t para avaliação"),
+    mtbf_target: float | None  = Query(None, gt=0,  description="MTBF alvo para ARINC-IC (opcional)"),
+    f_max:       float         = Query(0.75, gt=0, lt=1.0, description="Limiar feasibility ARINC-IC"),
+    n_sim:       int           = Query(0,    ge=0,  description="Iterações MCS (0 = sem simulação)"),
+    analyst:     str           = Query("",          description="Nome do analista"),
+    company:     str           = Query("",          description="Empresa / Unidade"),
+):
+    """
+    Gera relatório PDF completo do estudo RBD.
+
+    Seções incluídas automaticamente:
+    - Capa com identificação
+    - Diagrama RBD (SVG vetorial)
+    - Métricas analíticas por componente
+    - ARINC-IC (se mtbf_target informado)
+    - Simulação RAM (se n_sim > 0)
+    """
+    _require_system(system)
+    try:
+        raw = db.load_graph(system)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        from rbd.diagram import generate_rbd_svg, collect_diagram_metrics
+        from rbd.report  import generate_report_pdf
+        from rbd.engine  import arinc_ic_allocation
+        from rbd.engine_sim import simulate_ram
+
+        metrics, R_sys = collect_diagram_metrics(raw, t)
+        svg_str = generate_rbd_svg(system, raw, t, metrics, R_sys)
+
+        arinc_data = None
+        if mtbf_target:
+            try:
+                ar = arinc_ic_allocation(system, raw, t, 1.0/mtbf_target, f_max)
+                arinc_data = ar.model_dump()
+            except ValueError as e:
+                arinc_data = {
+                    "error": str(e),
+                    "mtbf_system_req": mtbf_target,
+                    "feasibility_threshold": f_max,
+                }
+
+        sim_data = None
+        if n_sim > 0:
+            sim_data = simulate_ram(system, raw, T_missao=t*2, n_sim=n_sim,
+                                    n_points=24, n_workers=-1)
+
+        pdf_bytes = generate_report_pdf(
+            system_name = system,
+            t           = t,
+            svg_str     = svg_str,
+            metrics     = metrics,
+            R_sys       = R_sys,
+            arinc_data  = arinc_data,
+            sim_data    = sim_data,
+            analyst     = analyst,
+            company     = company,
+        )
+        return Response(
+            content      = pdf_bytes,
+            media_type   = "application/pdf",
+            headers      = {"Content-Disposition": f'attachment; filename="{system}_t{t:.0f}.pdf"'},
+        )
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
 @app.get("/systems/{system}/blocks/{block}/history")
-def block_history(system: str, block: str):
-    """Lista snapshots históricos de um bloco ordenados por timestamp."""
+def block_history(system: str, block: str, limit: int = Query(100, ge=1, le=1000)):
+    """
+    Série temporal de snapshots de um bloco.
+    Fonte preferencial: TimescaleDB (otimizado para séries).
+    Fallback: Neo4j.
+    """
     _require_system(system)
     if not db.block_exists(system, block):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
-    return db.list_snapshots(system, block)
-    _require_system(system)
-    return [BlockResponse(**b) for b in db.list_blocks(system)]
 
+    # Tenta TimescaleDB primeiro
+    series = db_tsdb.load_series(system, block, limit=limit)
+    if series is not None:
+        return series
+
+    # Fallback: Neo4j
+    return db.list_snapshots(system, block)
+
+
+@app.patch("/systems/{system}/blocks/{block}/cost", status_code=200)
+def update_block_cost(system: str, block: str, body: BlockCostUpdate):
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    db.update_block_cost(system, block, body.custo_pmm, body.codigo_bom)
+    return {"block": block, "custo_pmm": body.custo_pmm, "codigo_bom": body.codigo_bom}
+
+
+@app.patch("/systems/{system}/blocks/{block}/feasibility", status_code=200)
+def update_block_feasibility(system: str, block: str, body: BlockFeasibilityUpdate):
+    """
+    Atualiza o feasibility de um bloco existente.
+
+    O feasibility expressa a dificuldade de melhoria do componente (0=trivial, ~1=inviável).
+    Afeta diretamente:
+    - /optimize  → peso na função de custo ReliaSoft (feasibility alto = SLSQP evita melhorar)
+    - /arinc-ic  → exclusão do escopo quando feasibility > f_max
+
+    O campo criteria_breakdown é opcional e armazena a decomposição por critério
+    usada para derivar o valor (para rastreabilidade).
+    """
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    db.update_block_feasibility(system, block, body.feasibility)
+    return {
+        "block":               block,
+        "feasibility":         body.feasibility,
+        "criteria_breakdown":  body.criteria_breakdown,
+    }
 
 @app.post("/systems/{system}/blocks/{block}/connect", status_code=204)
 def connect_block(system: str, block: str, body: BlockConnectRequest):
@@ -216,7 +489,7 @@ def add_failure_mode(system: str, block: str, body: FailureModeCreate):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     if db.failure_mode_exists(system, block, body.name):
         raise HTTPException(409, f"Modo '{body.name}' já existe no bloco '{block}'.")
-    db.create_failure_mode(system, block, body.name, body.ttf)
+    db.create_failure_mode(system, block, body.name, body.ttf, body.suspended)
     return FailureModeResponse(name=body.name, ttf=body.ttf, block=block, system=system)
 
 
@@ -286,6 +559,115 @@ def connect_gate(system: str, gate: str, body: GateConnectRequest):
 # CALC
 # ─────────────────────────────────────────────────────────────────────────────
 
+@app.get("/systems/{system}/blocks/{block}/bocpd")
+def block_bocpd(
+    system:         str,
+    block:          str,
+    metric:         str   = Query("criticality_importance",
+                                  description="Métrica para análise: criticality_importance, birnbaum_importance, R_componente, mttf"),
+    hazard_lambda:  float = Query(50.0, gt=1.0,
+                                  description="Duração esperada do run em nº de observações"),
+):
+    """
+    Bayesian Online Changepoint Detection sobre a série temporal de uma métrica.
+    Detecta mudanças de regime de degradação (Adams & MacKay, 2007).
+    """
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+
+    allowed = {"criticality_importance", "birnbaum_importance",
+               "R_componente", "R_equipamento", "R_sistema", "mttf", "hazard_t"}
+    if metric not in allowed:
+        raise HTTPException(400, f"Métrica '{metric}' não permitida. Use: {allowed}")
+
+    # Tenta TimescaleDB primeiro
+    series_raw = db_tsdb.load_series(system, block)
+    if series_raw is None:
+        series_raw = db.list_snapshots(system, block)
+
+    if not series_raw:
+        raise HTTPException(404, "Nenhum snapshot encontrado. Execute rbd calc primeiro.")
+
+    values = [float(r[metric]) for r in series_raw if r.get(metric) is not None]
+
+    if len(values) < 3:
+        raise HTTPException(400, f"Mínimo 3 snapshots para BOCPD (atual: {len(values)}).")
+
+    result = engine.bocpd(values, hazard_lambda=hazard_lambda)
+
+    if "error" in result:
+        raise HTTPException(400, result["error"])
+
+    from rbd.models import BOCPDResponse, RegimeResult
+    return BOCPDResponse(
+        system=system,
+        block=block,
+        metric=metric,
+        n_points=result["n_points"],
+        hazard_lambda=result["hazard_lambda"],
+        n_changepoints=result["n_changepoints"],
+        detected=result["detected"],
+        changepoint_probs=result["changepoint_probs"],
+        map_run_lengths=result["map_run_lengths"],
+        regimes=[RegimeResult(**r) for r in result["regimes"]],
+    )
+
+
+@app.get("/systems/{system}/bocpd")
+def system_bocpd(
+    system:        str,
+    metric:        str   = Query("criticality_importance"),
+    hazard_lambda: float = Query(50.0, gt=1.0),
+):
+    """BOCPD para todos os blocos de um sistema — identifica qual componente mudou de regime."""
+    _require_system(system)
+
+    allowed = {"criticality_importance", "birnbaum_importance", "R_componente", "mttf"}
+    if metric not in allowed:
+        raise HTTPException(400, f"Métrica '{metric}' não permitida.")
+
+    series_all = db_tsdb.load_system_series(system, metric=metric)
+    if not series_all:
+        raise HTTPException(404, "Nenhum snapshot encontrado. Execute rbd calc primeiro.")
+
+    # Agrupa por bloco
+    from collections import defaultdict
+    by_block: dict[str, list[float]] = defaultdict(list)
+    for row in series_all:
+        if row.get(metric) is not None:
+            by_block[row["block"]].append(float(row[metric]))
+
+    results = {}
+    for blk, values in by_block.items():
+        if len(values) >= 3:
+            r = engine.bocpd(values, hazard_lambda=hazard_lambda)
+            results[blk] = {
+                "n_points":      r["n_points"],
+                "n_changepoints": r["n_changepoints"],
+                "detected":      r["detected"],
+                "regimes":       r["regimes"],
+            }
+
+    return {"system": system, "metric": metric, "blocks": results}
+
+@app.get("/systems/{system}/summary", response_model=SummaryResponse)
+def system_summary(
+    system: str,
+    t: float = Query(..., gt=0, description="Instante t para R(t)"),
+):
+    """Visão hierárquica do sistema por equipamento."""
+    _require_system(system)
+    try:
+        raw = db.load_graph(system)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        return engine.summary(system, raw, t)
+    except RuntimeError as e:
+        raise HTTPException(500, str(e))
+
+
 @app.get("/systems/{system}/calc", response_model=CalcResponse)
 def calc(
     system: str,
@@ -312,27 +694,55 @@ def calc(
     except RuntimeError as e:
         raise HTTPException(500, str(e))
 
-    # Persiste snapshots para blocos não reparáveis
-    if result.blocks_nr:
+    # Persiste snapshots e priors Bayesianos
+    if result.blocks_nr or result.blocks_r:
         snapshot_data = [
             {
-                "name":                    b.name,
-                "t":                       t,
+                "block":                   b.name,
+                "t_analise":               t,
                 "bx":                      bx,
-                "R_t":                     b.R_t,
+                "R_componente":            b.R_t,
+                "R_equipamento":           b.metrics.R_equipamento,
+                "R_sistema":               b.metrics.R_sistema,
                 "mttf":                    b.metrics.mttf,
                 "bx_life":                 b.metrics.bx_life,
                 "hazard_t":                b.metrics.hazard_t,
                 "birnbaum_importance":     b.metrics.birnbaum_importance,
                 "criticality_importance":  b.metrics.criticality_importance,
-                "R_equipamento":           b.metrics.R_equipamento,
-                "R_sistema":               b.metrics.R_sistema,
+                "beta_crow":               None,
                 "dist":                    b.dist,
                 "ad_warn":                 b.ad_warn,
+                "bayesian":                False,
             }
             for b in result.blocks_nr
+        ] + [
+            {
+                "block":                   b.name,
+                "t_analise":               t,
+                "bx":                      bx,
+                "R_componente":            b.metrics.availability,
+                "R_equipamento":           None,
+                "R_sistema":               result.availability,
+                "mttf":                    b.metrics.mttf_at_t,
+                "bx_life":                 None,
+                "hazard_t":                b.metrics.intensity_at_t,
+                "birnbaum_importance":     b.metrics.birnbaum_importance,
+                "criticality_importance":  b.metrics.criticality_importance,
+                "beta_crow":               b.metrics.beta,
+                "dist":                    b.model,
+                "ad_warn":                 False,
+                "bayesian":                False,
+            }
+            for b in result.blocks_r
         ]
-        db.save_snapshots(system, snapshot_data)
+
+        if snapshot_data:
+            db.save_snapshots(system, snapshot_data)
+            db_tsdb.save_snapshots(system, snapshot_data)
+
+    # Salva priors Bayesianos calculados no mesmo fitting, sem reconstruir a árvore.
+    for update in result._prior_updates:
+        db.save_prior(system, update["block"], update["mode"], update["prior"])
 
     return result
 

@@ -1,0 +1,734 @@
+"""
+diagram.py — Gerador de diagrama RBD em SVG
+
+Padrão IEC 61078: retângulos conectados por linhas.
+- Série    → blocos alinhados horizontalmente
+- Paralelo → blocos empilhados verticalmente com trilhos de entrada/saída
+- Koon     → como paralelo com label k/n
+
+Layout adaptativo:
+- Dimensões calculadas a partir da topologia
+- Nome do componente acima do retângulo
+- Distribuição dentro do retângulo
+- Métricas resumidas abaixo do retângulo
+- Colorização por R(t): verde ≥ 0.90, amarelo 0.70–0.90, vermelho < 0.70
+"""
+from __future__ import annotations
+
+import math
+from html import escape
+from dataclasses import dataclass, field
+from typing import Any
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CONSTANTES DE LAYOUT
+# ─────────────────────────────────────────────────────────────────────────────
+
+BOX_W        = 140   # largura do retângulo
+BOX_H        = 70    # altura do retângulo (maior para acomodar 2 linhas dentro do bloco)
+METRICS_H    = 36    # altura da área de métricas abaixo do box
+CELL_H       = BOX_H + METRICS_H + 20  # altura total da célula (nome acima + box + métricas + margens)
+H_GAP        = 60    # espaçamento horizontal entre células
+V_GAP        = 24    # espaçamento vertical entre células em paralelo
+MARGIN       = 48    # margem externa do diagrama
+RAIL_H       = 16    # altura das linhas de barramento paralelo acima/abaixo
+
+# Cores por faixa de R(t)
+COLOR_GREEN  = "#2d9e5f"
+COLOR_YELLOW = "#d4920a"
+COLOR_RED    = "#c0392b"
+COLOR_FILL_G = "#e8f7ef"
+COLOR_FILL_Y = "#fef9e7"
+COLOR_FILL_R = "#fdecea"
+COLOR_WIRE   = "#4a5568"
+COLOR_GATE   = "#6b7280"
+COLOR_SYS    = "#1e3a5f"
+
+
+def _r_color(r: float) -> tuple[str, str]:
+    """Retorna (stroke_color, fill_color) para um dado R(t)."""
+    if r >= 0.90:
+        return COLOR_GREEN, COLOR_FILL_G
+    elif r >= 0.70:
+        return COLOR_YELLOW, COLOR_FILL_Y
+    else:
+        return COLOR_RED, COLOR_FILL_R
+
+
+def _dist_short(dist_str: str) -> str:
+    """Abrevia o nome da distribuição para caber no box."""
+    s = dist_str
+    for long, short in [
+        ("Lognormal", "LN"),
+        ("Weibull", "W"),
+        ("Normal", "N"),
+        ("Exponential", "Exp"),
+        ("CrowAMSAA", "NHPP"),
+    ]:
+        s = s.replace(long, short)
+    # Trunca se ainda longo
+    if len(s) > 28:
+        s = s[:25] + "…"
+    return s
+
+
+def _wrap_two_lines(text: str, max_len: int = 22) -> list[str]:
+    """Quebra um texto em até duas linhas para uso dentro do bloco."""
+    s = " ".join(text.split())
+    if len(s) <= max_len:
+        return [s]
+
+    # Prefere quebrar em separadores naturais.
+    preferred_breaks = [", ", "; ", " | ", " λ", " β", " η", " γ"]
+    best_idx = -1
+    best_score = 10**9
+    for token in preferred_breaks:
+        start = 0
+        while True:
+            idx = s.find(token, start)
+            if idx == -1:
+                break
+            split_at = idx + (0 if token.startswith(" ") else len(token.rstrip()))
+            line1 = s[:split_at].rstrip(" ,;|")
+            line2 = s[split_at:].lstrip(" ,;|")
+            if line1 and line2 and len(line1) <= max_len + 6 and len(line2) <= max_len + 6:
+                score = abs(len(line1) - len(line2))
+                if score < best_score:
+                    best_score = score
+                    best_idx = split_at
+            start = idx + 1
+
+    # Se não encontrar um bom separador, quebra perto do meio em espaço.
+    if best_idx == -1:
+        mid = len(s) // 2
+        spaces = [i for i, ch in enumerate(s) if ch == " "]
+        if spaces:
+            best_idx = min(spaces, key=lambda i: abs(i - mid))
+        else:
+            best_idx = mid
+
+    line1 = s[:best_idx].rstrip(" ,;|")
+    line2 = s[best_idx:].lstrip(" ,;|")
+
+    if not line1:
+        line1 = s[:max_len]
+        line2 = s[max_len:]
+
+    # Garante no máximo duas linhas e evita excesso visual.
+    if len(line2) > max_len + 8:
+        line2 = line2[:max_len + 5].rstrip() + "…"
+
+    return [line1, line2] if line2 else [line1]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ÁRVORE DE NÓS DE LAYOUT
+# ─────────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class LayoutNode:
+    """Nó na árvore de layout — pode ser bloco ou gate."""
+    kind:     str           # "block" | "series" | "parallel" | "koon"
+    name:     str
+    k:        int = 1
+    children: list["LayoutNode"] = field(default_factory=list)
+
+    # Métricas do bloco (preenchidas pela função de enrichment)
+    R_t:      float = 1.0
+    mttf:     float = 0.0
+    dist_str: str   = ""
+    repairable: bool = False
+    availability: float | None = None
+
+    # Dimensões calculadas pelo layout engine
+    width:    float = 0.0
+    height:   float = 0.0
+
+    # Posição do centro de entrada/saída (calculada pelo posicionador)
+    cx:       float = 0.0   # centro X do nó
+    cy:       float = 0.0   # centro Y do nó
+    x_in:     float = 0.0   # ponto de entrada (esquerda)
+    x_out:    float = 0.0   # ponto de saída (direita)
+    y_mid:    float = 0.0   # linha média de conexão
+
+
+def _build_layout_tree(raw: dict) -> LayoutNode:
+    """Constrói a árvore de layout a partir do raw do grafo."""
+    gates = raw.get("gates", {})
+    root_name = raw["root_gate"]["name"]
+
+    def _parse(name: str) -> LayoutNode:
+        g = gates[name]
+        node = LayoutNode(
+            kind=g["type"],
+            name=name,
+            k=g.get("k", 1),
+        )
+        for child in g.get("children", []):
+            if child["kind"] == "block":
+                node.children.append(LayoutNode(
+                    kind        = "block",
+                    name        = child["name"],
+                    repairable  = child.get("repairable", False),
+                ))
+            elif child["kind"] == "gate":
+                node.children.append(_parse(child["name"]))
+        return node
+
+    return _parse(root_name)
+
+
+def _enrich_tree(node: LayoutNode, metrics: dict[str, dict]) -> None:
+    """Preenche métricas nos nós folha (blocos) a partir do dict de métricas."""
+    if node.kind == "block":
+        m = metrics.get(node.name, {})
+        node.R_t          = m.get("R_t", 1.0)
+        node.mttf         = m.get("mttf", 0.0)
+        node.dist_str     = m.get("dist_str", "")
+        node.availability = m.get("availability", None)
+    for child in node.children:
+        _enrich_tree(child, metrics)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CÁLCULO DE DIMENSÕES
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _calc_dimensions(node: LayoutNode) -> None:
+    """
+    Calcula recursivamente width e height de cada nó.
+    Folha (bloco): BOX_W × CELL_H
+    Série: soma das larguras + gaps
+    Paralelo/koon: max largura, soma das alturas + gaps
+    """
+    if node.kind == "block":
+        node.width  = BOX_W
+        node.height = CELL_H
+        return
+
+    for child in node.children:
+        _calc_dimensions(child)
+
+    if node.kind == "series":
+        node.width  = sum(c.width for c in node.children) + H_GAP * (len(node.children) - 1)
+        node.height = max(c.height for c in node.children) + RAIL_H * 2
+    else:  # parallel | koon
+        node.width  = max(c.width for c in node.children) + H_GAP * 2
+        node.height = (sum(c.height for c in node.children)
+                       + V_GAP * (len(node.children) - 1)
+                       + RAIL_H * 2)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POSICIONAMENTO
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _position_tree(node: LayoutNode, x: float, y: float) -> None:
+    """
+    Posiciona recursivamente cada nó.
+    (x, y) é o canto superior esquerdo da área do nó.
+    """
+    node.cx = x + node.width / 2
+    node.cy = y + node.height / 2
+
+    if node.kind == "block":
+        node.x_in  = x
+        node.x_out = x + node.width
+        node.y_mid = node.cy   # centro vertical do retângulo
+        return
+
+    if node.kind == "series":
+        node.x_in  = x
+        node.x_out = x + node.width
+        node.y_mid = y + node.height / 2
+
+        cx    = x
+        mid_y = y + node.height / 2
+        for child in node.children:
+            child_y = mid_y - child.height / 2
+            _position_tree(child, cx, child_y)
+            # Alinha y_mid do filho à linha de série
+            child.y_mid = mid_y
+            cx += child.width + H_GAP
+
+    else:  # parallel | koon
+        node.x_in  = x
+        node.x_out = x + node.width
+        node.y_mid = y + node.height / 2
+
+        inner_x = x + H_GAP
+        cy = y + RAIL_H
+        for child in node.children:
+            _position_tree(child, inner_x, cy)
+            cy += child.height + V_GAP
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RENDERIZAÇÃO SVG
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _render_node(node: LayoutNode, lines: list[str], t: float) -> None:
+    """Renderiza recursivamente o nó no SVG."""
+
+    if node.kind == "block":
+        _render_block(node, lines, t)
+        return
+
+    if node.kind == "series":
+        _render_series(node, lines, t)
+    else:
+        _render_parallel(node, lines, t)
+
+
+def _render_block(node: LayoutNode, lines: list[str], t: float) -> None:
+    x     = node.x_in
+    y     = node.cy - BOX_H / 2
+    w     = BOX_W
+    h     = BOX_H
+    stroke, fill = _r_color(node.R_t)
+
+    mx = x + w / 2
+
+    # Nome do componente acima do retângulo
+    name_display = node.name.replace("_", " ")
+    if len(name_display) > 26:
+        name_display = name_display[:20] + "…"
+    name_display = escape(name_display)
+    lines.append(
+        f'<text x="{mx:.1f}" y="{y - 8:.1f}" '
+        f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
+        f'font-size="10" font-weight="700" fill="{COLOR_SYS}">'
+        f'{name_display}</text>'
+    )
+
+    # Retângulo principal
+    lines.append(
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w}" height="{h}" '
+        f'rx="6" ry="6" '
+        f'style="fill:{fill};stroke:{stroke};stroke-width:2"/>'
+    )
+
+    # Distribuição dentro do retângulo, com quebra em até duas linhas
+    dist_label = _dist_short(node.dist_str) if node.dist_str else "—"
+    dist_lines = [escape(part) for part in _wrap_two_lines(dist_label, max_len=26)]
+    if len(dist_lines) == 1:
+        dist_y_positions = [y + h/2 + 4]
+    else:
+        dist_y_positions = [y + h/2 - 4, y + h/2 + 10]
+
+    for part, yy in zip(dist_lines, dist_y_positions):
+        lines.append(
+            f'<text x="{mx:.1f}" y="{yy:.1f}" '
+            f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
+            f'font-size="10" font-weight="600" fill="#4a5568">{part}</text>'
+        )
+
+    # Métricas abaixo do retângulo
+    my0 = y + h + 14
+
+    if node.repairable and node.availability is not None:
+        metric_label = f"A = {node.availability*100:.2f}%"
+    elif node.mttf > 0:
+        if node.mttf >= 10000:
+            metric_label = f"MTTF {node.mttf/1000:.1f}kh"
+        else:
+            metric_label = f"MTTF {node.mttf:.0f}h"
+    else:
+        metric_label = "MTTF —"
+    metric_label = escape(metric_label)
+    lines.append(
+        f'<text x="{mx:.1f}" y="{my0:.1f}" '
+        f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
+        f'font-size="9" fill="#4a5568">{metric_label}</text>'
+    )
+
+    r_label = escape(f"R({t:.0f}h) = {node.R_t*100:.2f}%")
+    lines.append(
+        f'<text x="{mx:.1f}" y="{my0 + 14:.1f}" '
+        f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
+        f'font-size="9" font-weight="600" fill="{stroke}">{r_label}</text>'
+    )
+
+
+def _render_series(node: LayoutNode, lines: list[str], t: float) -> None:
+    """Renderiza um gate série — fio horizontal conectando os filhos."""
+    mid_y = node.y_mid
+
+    # Renderiza filhos e conecta com fio
+    prev_x_out = node.x_in
+    for i, child in enumerate(node.children):
+        # Fio de entrada até o filho
+        lines.append(
+            f'<line x1="{prev_x_out:.1f}" y1="{mid_y:.1f}" '
+            f'x2="{child.x_in:.1f}" y2="{child.y_mid:.1f}" '
+            f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+        )
+        _render_node(child, lines, t)
+        prev_x_out = child.x_out
+
+    # Fio de saída do último filho
+    lines.append(
+        f'<line x1="{prev_x_out:.1f}" y1="{mid_y:.1f}" '
+        f'x2="{node.x_out:.1f}" y2="{mid_y:.1f}" '
+        f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+    )
+
+
+def _render_parallel(node: LayoutNode, lines: list[str], t: float) -> None:
+    """
+    Renderiza um gate paralelo — trilho vertical de entrada e saída,
+    fios horizontais para cada filho.
+    """
+    x_in_rail  = node.x_in  + H_GAP / 2
+    x_out_rail = node.x_out - H_GAP / 2
+
+    # Calcula extensão vertical dos trilhos
+    y_top    = node.children[0].y_mid
+    y_bottom = node.children[-1].y_mid
+
+    # Trilho vertical de entrada
+    lines.append(
+        f'<line x1="{x_in_rail:.1f}" y1="{y_top:.1f}" '
+        f'x2="{x_in_rail:.1f}" y2="{y_bottom:.1f}" '
+        f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+    )
+    # Trilho vertical de saída
+    lines.append(
+        f'<line x1="{x_out_rail:.1f}" y1="{y_top:.1f}" '
+        f'x2="{x_out_rail:.1f}" y2="{y_bottom:.1f}" '
+        f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+    )
+
+    # Fio de entrada do nó pai até o trilho
+    lines.append(
+        f'<line x1="{node.x_in:.1f}" y1="{node.y_mid:.1f}" '
+        f'x2="{x_in_rail:.1f}" y2="{node.y_mid:.1f}" '
+        f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+    )
+    # Fio de saída do trilho até o nó pai
+    lines.append(
+        f'<line x1="{x_out_rail:.1f}" y1="{node.y_mid:.1f}" '
+        f'x2="{node.x_out:.1f}" y2="{node.y_mid:.1f}" '
+        f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+    )
+
+    # Label koon se aplicável
+    if node.kind == "koon":
+        lx = x_in_rail - 4
+        ly = node.y_mid - 6
+        lines.append(
+            f'<text x="{lx:.1f}" y="{ly:.1f}" '
+            f'text-anchor="end" font-family="\'IBM Plex Mono\', monospace" '
+            f'font-size="9" fill="{COLOR_GATE}">{node.k}/n</text>'
+        )
+
+    # Renderiza cada filho com fios horizontais
+    for child in node.children:
+        lines.append(
+            f'<line x1="{x_in_rail:.1f}" y1="{child.y_mid:.1f}" '
+            f'x2="{child.x_in:.1f}" y2="{child.y_mid:.1f}" '
+            f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+        )
+        _render_node(child, lines, t)
+        lines.append(
+            f'<line x1="{child.x_out:.1f}" y1="{child.y_mid:.1f}" '
+            f'x2="{x_out_rail:.1f}" y2="{child.y_mid:.1f}" '
+            f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LEGENDA
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _render_legend(lines: list[str], x: float, y: float, R_sys: float, t: float,
+                   system_name: str) -> float:
+    """Renderiza legenda de cores e info do sistema. Retorna altura usada."""
+    lh = 18
+    pad = 12
+
+    # Fundo da legenda
+    legend_w = 300
+    legend_h = lh * 5 + pad * 2
+    lines.append(
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{legend_w}" height="{legend_h:.1f}" '
+        f'rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>'
+    )
+
+    ty = y + pad + lh * 0.7
+    lines.append(
+        f'<text x="{x + pad:.1f}" y="{ty:.1f}" '
+        f'font-family="\'IBM Plex Mono\', monospace" font-size="10" '
+        f'font-weight="700" fill="{COLOR_SYS}">Sistema: {escape(system_name)}</text>'
+    )
+    ty += lh
+    stroke_sys, _ = _r_color(R_sys)
+    lines.append(
+        f'<text x="{x + pad:.1f}" y="{ty:.1f}" '
+        f'font-family="\'IBM Plex Mono\', monospace" font-size="10" '
+        f'fill="{stroke_sys}">R_sistema(t={t:.0f}h) = {R_sys*100:.2f}%</text>'
+    )
+    ty += lh * 1.3
+
+    # Faixas de cor
+    for label, color, fill in [
+        ("R ≥ 0.90  — Confiável", COLOR_GREEN,  COLOR_FILL_G),
+        ("R ≥ 0.70  — Atenção",   COLOR_YELLOW, COLOR_FILL_Y),
+        ("R < 0.70  — Crítico",   COLOR_RED,    COLOR_FILL_R),
+    ]:
+        lines.append(
+            f'<rect x="{x + pad:.1f}" y="{ty - 9:.1f}" width="12" height="12" '
+            f'rx="2" style="fill:{fill};stroke:{color};stroke-width:1.5"/>'
+        )
+        lines.append(
+            f'<text x="{x + pad + 18:.1f}" y="{ty:.1f}" '
+            f'font-family="\'IBM Plex Mono\', monospace" font-size="9" '
+            f'fill="#374151">{escape(label)}</text>'
+        )
+        ty += lh
+
+    return legend_h
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# FUNÇÃO PRINCIPAL
+# ─────────────────────────────────────────────────────────────────────────────
+
+def generate_rbd_svg(
+    system_name: str,
+    raw:         dict,
+    t:           float,
+    metrics:     dict[str, dict],   # {block_name: {R_t, mttf, dist_str, ...}}
+    R_sys:       float = 1.0,
+) -> str:
+    """
+    Gera o SVG do diagrama RBD.
+
+    Parâmetros:
+        system_name : nome do sistema (para o título)
+        raw         : grafo carregado via db.load_graph()
+        t           : instante de avaliação (para labels R(t))
+        metrics     : dict com métricas por bloco
+        R_sys       : confiabilidade do sistema em t
+
+    Retorna:
+        string SVG completa
+    """
+    # Constrói e enriquece a árvore de layout
+    tree = _build_layout_tree(raw)
+    _enrich_tree(tree, metrics)
+    _calc_dimensions(tree)
+
+    # Posiciona a partir da margem
+    _position_tree(tree, MARGIN, MARGIN)
+
+    # Dimensões do canvas
+    legend_h_est = 110
+    canvas_w = tree.width  + MARGIN * 2
+    canvas_h = tree.height + MARGIN * 3 + legend_h_est + 30
+
+    lines: list[str] = []
+
+    # ── Header SVG ────────────────────────────────────────────────────────────
+    lines.append(
+        f'<svg width="{canvas_w:.0f}" height="{canvas_h:.0f}" viewBox="0 0 {canvas_w:.0f} {canvas_h:.0f}" '
+        f'xmlns="http://www.w3.org/2000/svg" '
+        f'style="background:#ffffff;font-family:\'IBM Plex Mono\',monospace">'
+    )
+
+    # Fonte local/sistema. Evita @import externo no SVG destinado a PDF.
+    lines.append(
+        '<defs>'
+        '<style>'
+        'text { font-family: Arial, Helvetica, sans-serif; }'
+        '</style>'
+        '</defs>'
+    )
+
+    # Fundo
+    lines.append(
+        f'<rect width="{canvas_w:.0f}" height="{canvas_h:.0f}" fill="#ffffff"/>'
+    )
+
+    # Título
+    lines.append(
+        f'<text x="{MARGIN:.1f}" y="{MARGIN * 0.65:.1f}" '
+        f'font-family="\'IBM Plex Mono\', monospace" font-size="14" '
+        f'font-weight="700" fill="{COLOR_SYS}">'
+        f'RBD — {escape(system_name)}'
+        f'</text>'
+    )
+
+    # Fio de entrada do sistema (lado esquerdo)
+    lines.append(
+        f'<line x1="{MARGIN * 0.3:.1f}" y1="{tree.y_mid:.1f}" '
+        f'x2="{tree.x_in:.1f}" y2="{tree.y_mid:.1f}" '
+        f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+    )
+
+    # Indicador de entrada (círculo pequeno)
+    lines.append(
+        f'<circle cx="{MARGIN * 0.3:.1f}" cy="{tree.y_mid:.1f}" r="4" '
+        f'style="fill:{COLOR_SYS}"/>'
+    )
+
+    # Fio de saída do sistema (lado direito)
+    x_out_sys = tree.x_out + MARGIN * 0.4
+    lines.append(
+        f'<line x1="{tree.x_out:.1f}" y1="{tree.y_mid:.1f}" '
+        f'x2="{x_out_sys:.1f}" y2="{tree.y_mid:.1f}" '
+        f'style="stroke:{COLOR_WIRE};stroke-width:2"/>'
+    )
+
+    # Indicador de saída
+    lines.append(
+        f'<circle cx="{x_out_sys:.1f}" cy="{tree.y_mid:.1f}" r="4" '
+        f'style="fill:{COLOR_SYS}"/>'
+    )
+
+    # Renderiza a árvore
+    _render_node(tree, lines, t)
+
+    # Legenda
+    legend_y = tree.height + MARGIN * 1.8
+    _render_legend(lines, MARGIN, legend_y, R_sys, t, system_name)
+
+    lines.append("</svg>")
+    return "\n".join(lines)
+
+
+
+def _eval_rbd_from_layout(node: LayoutNode, r_by_name: dict[str, float],
+                          override: dict[str, float] | None = None) -> float:
+    """
+    Avalia R_sys a partir da topologia do LayoutNode usando as confiabilidades
+    dos blocos em r_by_name. Serve para calcular Birnbaum estruturalmente.
+    """
+    override = override or {}
+
+    if node.kind == "block":
+        if node.name in override:
+            return float(override[node.name])
+        return float(r_by_name.get(node.name, node.R_t))
+
+    child_r = [_eval_rbd_from_layout(c, r_by_name, override) for c in node.children]
+
+    if node.kind == "series":
+        prod = 1.0
+        for r in child_r:
+            prod *= r
+        return prod
+
+    if node.kind == "parallel":
+        q_prod = 1.0
+        for r in child_r:
+            q_prod *= (1.0 - r)
+        return 1.0 - q_prod
+
+    if node.kind == "koon":
+        # K-out-of-N com confiabilidades possivelmente diferentes.
+        # Soma a probabilidade de todos os estados com pelo menos k sucessos.
+        probs = [1.0]
+        for r in child_r:
+            new = [0.0] * (len(probs) + 1)
+            for successes, p in enumerate(probs):
+                new[successes] += p * (1.0 - r)
+                new[successes + 1] += p * r
+            probs = new
+        return sum(probs[node.k:])
+
+    raise ValueError(f"Tipo de nó RBD não suportado: {node.kind}")
+
+
+def _birnbaum_from_layout(tree: LayoutNode, r_by_name: dict[str, float],
+                          block_name: str) -> float:
+    """
+    Importância de Birnbaum para sistemas coerentes:
+        IB_i(t) = R_sys(R_i=1, t) - R_sys(R_i=0, t)
+
+    Essa forma evita problemas de derivada numérica e funciona diretamente
+    para série, paralelo e k-out-of-n.
+    """
+    r_up = _eval_rbd_from_layout(tree, r_by_name, {block_name: 1.0})
+    r_dn = _eval_rbd_from_layout(tree, r_by_name, {block_name: 0.0})
+    ib = r_up - r_dn
+
+    # Protege contra ruído numérico muito pequeno.
+    if abs(ib) < 1e-15:
+        return 0.0
+    return ib
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# COLETA DE MÉTRICAS PARA O DIAGRAMA
+# ─────────────────────────────────────────────────────────────────────────────
+
+def collect_diagram_metrics(raw: dict, t: float) -> tuple[dict[str, dict], float]:
+    """
+    Coleta métricas de todos os blocos para alimentar o gerador SVG.
+    Retorna (metrics_dict, R_sys).
+
+    Observação importante:
+    A importância de Birnbaum é calculada estruturalmente por:
+        IB_i(t) = R_sys(R_i=1, t) - R_sys(R_i=0, t)
+
+    Isso evita falsos zeros causados por derivada numérica, passo inadequado
+    ou arredondamento em topologias simples como série.
+    """
+    from rbd.engine import build_tree, _collect_nodes, _mttf
+
+    root    = build_tree(raw)
+    dominant = root._dominant_type()
+    all_nr, all_r = [], []
+    _collect_nodes(root, all_nr, all_r)
+
+    R_sys = root.A() if dominant == "r" else root.R(t)
+    F_sys = 1.0 - R_sys
+    metrics: dict[str, dict] = {}
+
+    # 1) Coleta primeiro R(t), MTTF e demais metadados.
+    for b in all_nr:
+        R_i  = b.R(t)
+        mttf = _mttf(lambda t_, _b=b: _b.dist.R(t_))
+        metrics[b.name] = {
+            "R_t":        R_i,
+            "mttf":       mttf,
+            "dist_str":   str(b.dist) if b.dist else "",
+            "repairable": False,
+            "availability": None,
+            "ib":         0.0,
+            "ci":         0.0,
+        }
+
+    for b in all_r:
+        t_op = sum(b.ttf)
+        lam  = b.model.intensity(t_op)
+        mttf = b.model.mttf_at(t_op) if hasattr(b.model, "mttf_at") else (1.0/lam if lam > 0 else 0)
+        mttr = b.mttr
+        avail = mttf / (mttf + mttr) if (mttf + mttr) > 0 else 0
+        R_i  = b.A()
+        metrics[b.name] = {
+            "R_t":          R_i,
+            "mttf":         mttf,
+            "dist_str":     f"NHPP β={b.model.beta:.2f}",
+            "repairable":   True,
+            "availability": avail,
+            "ib":           0.0,
+            "ci":           0.0,
+        }
+
+    # 2) Calcula Birnbaum diretamente pela topologia do RBD.
+    tree = _build_layout_tree(raw)
+    _enrich_tree(tree, metrics)
+    r_by_name = {name: m.get("R_t", 1.0) for name, m in metrics.items()}
+
+    for name, m in metrics.items():
+        R_i = m.get("R_t", 1.0)
+        ib = _birnbaum_from_layout(tree, r_by_name, name)
+        ci = ib * (1.0 - R_i) / F_sys if F_sys > 1e-12 else 0.0
+        m["ib"] = ib
+        m["ci"] = ci
+
+    return metrics, R_sys

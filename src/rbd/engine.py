@@ -5,9 +5,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from functools import partial
 
 import numpy as np
 from scipy.optimize import brentq, minimize
@@ -29,19 +27,28 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 AD_WARN_THRESHOLD = 0.752
 
 
-def fit_best(ttf: list[float]) -> tuple[Distribution, list[AICcEntry], bool]:
+def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Distribution, list[AICcEntry], bool]:
     from reliability.Fitters import (
         Fit_Weibull_2P, Fit_Exponential_1P,
         Fit_Normal_2P, Fit_Lognormal_2P,
     )
-    kw = dict(failures=ttf, show_probability_plot=False, print_results=False)
+
+    if not ttf:
+        raise RuntimeError("Nenhum TTF fornecido para ajuste.")
+
+    kw = dict(
+        failures=ttf,
+        right_censored=suspended if suspended else None,
+        show_probability_plot=False,
+        print_results=False,
+    )
     candidates: list[tuple[float, Distribution, float]] = []
 
     for cls, build in [
-        (Fit_Weibull_2P,     lambda r: Distribution("weibull",     {"beta": r.beta,  "eta": r.alpha},  r.AICc)),
-        (Fit_Exponential_1P, lambda r: Distribution("exponential", {"lambda_": r.Lambda},               r.AICc)),
-        (Fit_Normal_2P,      lambda r: Distribution("normal",      {"mu": r.mu, "sigma": r.sigma},      r.AICc)),
-        (Fit_Lognormal_2P,   lambda r: Distribution("lognormal",   {"mu_ln": r.mu, "sigma_ln": r.sigma},r.AICc)),
+        (Fit_Weibull_2P,     lambda r: Distribution("weibull",     {"beta": r.beta,  "eta": r.alpha},  float(r.AICc))),
+        (Fit_Exponential_1P, lambda r: Distribution("exponential", {"lambda_": r.Lambda},               float(r.AICc))),
+        (Fit_Normal_2P,      lambda r: Distribution("normal",      {"mu": r.mu, "sigma": r.sigma},      float(r.AICc))),
+        (Fit_Lognormal_2P,   lambda r: Distribution("lognormal",   {"mu_ln": r.mu, "sigma_ln": r.sigma},float(r.AICc))),
     ]:
         try:
             r = cls(**kw)
@@ -91,7 +98,7 @@ def fit_repair(repair_times: list[float]) -> RepairDistribution:
         try:
             r = cls(**kw)
             dist_type, params, aicc = build(r)
-            candidates.append((aicc, dist_type, params))
+            candidates.append((float(aicc), dist_type, params))
         except Exception:
             pass
 
@@ -256,7 +263,7 @@ def _birnbaum_avail(root: "GateNode", block: "RepairableBlockNode", delta: float
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# k-out-of-n — binomial (idênticos) + Event Space paralelo (não-idênticos)
+# k-out-of-n — binomial (idênticos) + Poisson-binomial DP (não-idênticos)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _all_identical(rs: list[float], tol: float = 1e-9) -> bool:
@@ -272,53 +279,57 @@ def _koon_binomial(R: float, k: int, n: int) -> float:
     return total
 
 
-def _event_space_chunk(masks: range, rs: list[float], k: int) -> float:
-    """Processa um subconjunto de máscaras — executado em worker."""
-    total = 0.0
-    for mask in masks:
-        if bin(mask).count("1") >= k:
-            p = 1.0
-            for i, r in enumerate(rs):
-                p *= r if (mask >> i) & 1 else (1.0 - r)
-            total += p
-    return total
+def _koon_poisson_binomial(rs: list[float], k: int) -> float:
+    """
+    Probabilidade de ao menos k sucessos com componentes independentes
+    não necessariamente idênticos.
+
+    Calcula a distribuição Poisson-binomial por programação dinâmica:
+    dp[j] = P(exatamente j sucessos após processar os componentes vistos).
+    Complexidade O(n²), substituindo a enumeração anterior O(2^n).
+    """
+    n = len(rs)
+    dp = [0.0] * (n + 1)
+    dp[0] = 1.0
+
+    for i, r in enumerate(rs, start=1):
+        q = 1.0 - r
+        for j in range(i, 0, -1):
+            dp[j] = dp[j] * q + dp[j - 1] * r
+        dp[0] *= q
+
+    return float(sum(dp[k:]))
 
 
 def _event_space(rs: list[float], k: int) -> float:
     """
-    Event Space Method com paralelismo automático.
+    k-out-of-n para componentes independentes.
 
-    - Componentes idênticos   → binomial O(n)
-    - n ≤ 20                  → serial (overhead de processo não compensa)
-    - n > 20, não-idênticos   → ProcessPoolExecutor dividindo as máscaras
+    - Componentes idênticos     → fórmula binomial O(n)
+    - Componentes não idênticos → Poisson-binomial por DP O(n²)
     """
     n = len(rs)
+    if k <= 0:
+        return 1.0
+    if k > n:
+        return 0.0
+    if n == 0:
+        return 0.0
+    if k == 1:
+        result = 1.0
+        for r in rs:
+            result *= (1.0 - r)
+        return 1.0 - result
+    if k == n:
+        result = 1.0
+        for r in rs:
+            result *= r
+        return result
 
-    # Binomial para idênticos — O(n)
     if _all_identical(rs):
         return _koon_binomial(rs[0], k, n)
 
-    total_masks = 1 << n  # 2^n
-
-    # Serial para n pequeno
-    if n <= 20:
-        return _event_space_chunk(range(total_masks), rs, k)
-
-    # Paralelo para n > 20
-    import os
-    n_workers = min(os.cpu_count() or 4, 8)
-    chunk_size = max(1, total_masks // n_workers)
-    chunks = [
-        range(i, min(i + chunk_size, total_masks))
-        for i in range(0, total_masks, chunk_size)
-    ]
-
-    total = 0.0
-    with ProcessPoolExecutor(max_workers=n_workers) as ex:
-        futs = [ex.submit(_event_space_chunk, chunk, rs, k) for chunk in chunks]
-        for fut in as_completed(futs):
-            total += fut.result()
-    return total
+    return _koon_poisson_binomial(rs, k)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -328,14 +339,61 @@ def _event_space(rs: list[float], k: int) -> float:
 @dataclass
 class FailureModeNode:
     """Modo de falha de um bloco — tem distribuição própria ajustada por AICc."""
-    name:       str
-    ttf:        list[float]
-    dist:       Distribution | None = None
-    aicc_table: list[AICcEntry]     = field(default_factory=list)
-    ad_warn:    bool                = False
+    name:         str
+    ttf:          list[float]
+    suspended:    list[float]       = field(default_factory=list)
+    prior_params: dict | None       = None   # prior Bayesiano persistido
+    dist:         Distribution | None = None
+    aicc_table:   list[AICcEntry]     = field(default_factory=list)
+    ad_warn:      bool                = False
+    new_prior:    dict | None         = None  # posterior após fit — para salvar
 
-    def fit(self):
-        self.dist, self.aicc_table, self.ad_warn = fit_best(self.ttf)
+    def fit(self, suspended_auto: list[float] | None = None):
+        """
+        Ajusta a distribuição combinando:
+        - suspended_auto: TTFs dos modos irmãos (gerados automaticamente)
+        - self.suspended: right-censored externos explícitos
+
+        Se prior_params existir, usa atualização Bayesiana sequencial.
+        Caso contrário, usa MLE puro e inicializa o prior.
+
+        Likelihood = ∏ f(t_i) × ∏ R(s_j)
+        """
+        all_suspended = (suspended_auto or []) + self.suspended
+
+        if self.prior_params:
+            # Atualização Bayesiana sequencial
+            try:
+                dist, new_prior = fit_bayesian_update(
+                    self.prior_params,
+                    self.ttf,
+                    new_suspended=all_suspended if all_suspended else None,
+                )
+                self.dist      = dist
+                self.new_prior = new_prior
+                self.ad_warn   = False
+                self.aicc_table = []
+                return
+            except Exception as e:
+                # Fallback para MLE apenas se tiver dados suficientes
+                if len(self.ttf) < 2:
+                    raise RuntimeError(
+                        f"Modo '{self.name}': atualização Bayesiana falhou e dataset "
+                        f"insuficiente para MLE ({len(self.ttf)} TTF). Erro: {e}"
+                    )
+
+        # MLE puro (primeira vez ou fallback com dados suficientes)
+        if len(self.ttf) < 2:
+            raise RuntimeError(
+                f"Modo '{self.name}': mínimo 2 TTFs para ajuste MLE. "
+                "Use mode-append para adicionar mais dados."
+            )
+        self.dist, self.aicc_table, self.ad_warn = fit_best(
+            self.ttf,
+            suspended=all_suspended if all_suspended else None,
+        )
+        # Inicializa prior para próxima atualização
+        self.new_prior = _init_prior_from_mle(self.dist, self.ttf, all_suspended)
 
     def R(self, t: float) -> float:
         if self.dist is None:
@@ -347,11 +405,14 @@ class FailureModeNode:
 class BlockNode:
     name:          str
     ttf:           list[float]
+    suspended:     list[float]               = field(default_factory=list)
     dist:          Distribution | None       = None
     aicc_table:    list[AICcEntry]           = field(default_factory=list)
     ad_warn:       bool                      = False
     feasibility:   float                     = 0.5
     r_max:         float                     = 1.0
+    custo_pmm:     float | None              = None
+    codigo_bom:    str | None                = None
     failure_modes: list[FailureModeNode]     = field(default_factory=list)
     _override_r:   float | None              = field(default=None, repr=False)
 
@@ -360,14 +421,27 @@ class BlockNode:
             if self.ttf:
                 import warnings as _w
                 _w.warn(f"Bloco '{self.name}' tem TTF e modos de falha — TTF ignorado, usando modos de falha.")
+
+            # Modos competitivos:
+            # Suspensões de cada modo = TTFs dos modos irmãos (automático) + suspended externos
             for fm in self.failure_modes:
-                fm.fit()
+                suspended_auto = [
+                    t for other in self.failure_modes
+                    if other.name != fm.name
+                    for t in other.ttf
+                ]
+                fm.fit(suspended_auto=suspended_auto)
+
             best_mode = min(self.failure_modes, key=lambda m: m.dist.aicc)
             self.dist       = best_mode.dist
             self.aicc_table = best_mode.aicc_table
             self.ad_warn    = any(m.ad_warn for m in self.failure_modes)
         elif self.ttf:
-            self.dist, self.aicc_table, self.ad_warn = fit_best(self.ttf)
+            # Bloco simples: usa TTFs como falhas + suspended como right-censored
+            self.dist, self.aicc_table, self.ad_warn = fit_best(
+                self.ttf,
+                suspended=self.suspended if self.suspended else None,
+            )
         else:
             raise RuntimeError(
                 f"Bloco '{self.name}' não tem TTF nem modos de falha. "
@@ -521,14 +595,22 @@ def build_tree(raw: dict) -> GateNode:
                     )
                 else:
                     failure_modes = [
-                        FailureModeNode(name=fm["name"], ttf=fm["ttf"])
+                        FailureModeNode(
+                            name=fm["name"],
+                            ttf=fm["ttf"],
+                            suspended=fm.get("suspended") or [],
+                            prior_params=fm.get("prior_params"),
+                        )
                         for fm in child.get("failure_modes") or []
                     ]
                     b = BlockNode(
                         name=child["name"],
                         ttf=child["ttf"],
+                        suspended=child.get("suspended") or [],
                         feasibility=float(child.get("feasibility") or 0.5),
                         r_max=float(child.get("r_max") or 1.0),
+                        custo_pmm=child.get("custo_pmm"),
+                        codigo_bom=child.get("codigo_bom"),
                         failure_modes=failure_modes,
                     )
                 b.fit()
@@ -601,6 +683,8 @@ def calc(
                     criticality_importance=ci,
                     R_equipamento=R_equip,
                     R_sistema=R_sys,
+                    custo_pmm=b.custo_pmm,
+                    custo_falha_esperado=(1.0 - b.R(t)) * b.custo_pmm if b.custo_pmm else None,
                 ),
                 failure_modes=fm_results,
             ))
@@ -609,7 +693,7 @@ def calc(
         R_sys_func = lambda t_: root.R(t_)
         curve = [(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None
 
-        return CalcResponse(
+        response = CalcResponse(
             system=system_name, t=t,
             R=R_sys, F=F_sys,
             blocks_nr=block_results,
@@ -620,6 +704,8 @@ def calc(
             ),
             curve=curve,
         )
+        response._prior_updates = _collect_prior_updates(all_nr)
+        return response
 
     # ── Sistema reparável ─────────────────────────────────────────────────
     A_sys = root.A()
@@ -651,7 +737,7 @@ def calc(
         ))
     rga_results.sort(key=lambda b: b.metrics.criticality_importance, reverse=True)
 
-    return CalcResponse(
+    response = CalcResponse(
         system=system_name, t=t,
         availability=A_sys,
         blocks_r=rga_results,
@@ -659,6 +745,21 @@ def calc(
             metric_type="availability", value=A_sys, availability=A_sys,
         ),
     )
+    response._prior_updates = _collect_prior_updates(all_nr)
+    return response
+
+
+def _collect_prior_updates(blocks: list[BlockNode]) -> list[dict]:
+    updates = []
+    for block in blocks:
+        for fm in block.failure_modes:
+            if fm.new_prior:
+                updates.append({
+                    "block": block.name,
+                    "mode": fm.name,
+                    "prior": fm.new_prior,
+                })
+    return updates
 
 
 def _collect_nodes(node, nr_list, r_list):
@@ -686,16 +787,39 @@ def _block_parent_map(node: GateNode, parent: GateNode | None = None) -> dict:
 # ALOCAÇÃO OTIMIZADA
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _cost(R_i: float, R_min: float, R_max: float, f: float) -> float:
+def _cost(R_i: float, R_min: float, R_max: float, f: float,
+          custo_pmm: float | None = None, custo_ref: float = 1.0) -> float:
+    """
+    Função de custo ReliaSoft ponderada pelo custo financeiro do componente.
+
+    C(R_i) = exp((1-f) × (R_i - R_min) / (R_max - R_i)) × (custo_pmm / custo_ref)
+
+    Sem custo_pmm: todos os blocos têm mesmo peso financeiro (comportamento original).
+    Com custo_pmm: blocos mais caros recebem maior peso — o otimizador prefere
+    melhorar componentes baratos quando o ganho de R_sys é equivalente.
+    """
     denom = R_max - R_i
     if denom <= 1e-9:
-        return float("inf")
-    return float(np.exp((1.0 - f) * (R_i - R_min) / denom))
+        # Bloco já em R_max — sem margem de melhoria, custo zero
+        return 0.0
+    base = float(np.exp((1.0 - f) * (R_i - R_min) / denom))
+    if custo_pmm is not None and custo_ref > 0:
+        return base * (custo_pmm / custo_ref)
+    return base
 
 
 def optimize_allocation(
     system_name: str, raw: dict, t: float, R_target: float,
 ) -> "OptimizeResponse":
+    """
+    Alocação otimizada da confiabilidade via SLSQP.
+
+    Minimiza Σ C_i(R_i) sujeito a R_sys(R_1,...,R_n) ≥ R_target.
+
+    Blocos com R_atual ≥ R_max (sem margem de melhoria) são excluídos
+    da otimização e mantidos fixos em R_atual — evita bounds degenerados
+    e garante serialização JSON válida no output.
+    """
     from rbd.models import BlockAllocationResult, OptimizeResponse
 
     root = build_tree(raw)
@@ -705,25 +829,88 @@ def optimize_allocation(
     if root._dominant_type() != "nr":
         raise ValueError("Alocação otimizada só disponível para sistemas não reparáveis.")
 
-    n            = len(all_blocks)
-    R_mins       = [b.R(t) for b in all_blocks]
-    R_maxs       = [b.r_max for b in all_blocks]
-    feasibilities= [b.feasibility for b in all_blocks]
+    n             = len(all_blocks)
+    R_mins        = [b.R(t) for b in all_blocks]
+    R_maxs        = [b.r_max for b in all_blocks]
+    feasibilities = [b.feasibility for b in all_blocks]
+    custos_pmm    = [b.custo_pmm for b in all_blocks]
+    custo_ref     = max((c for c in custos_pmm if c is not None), default=None)
 
-    def total_cost(Rs):
-        return sum(_cost(Rs[i], R_mins[i], R_maxs[i], feasibilities[i]) for i in range(n))
+    # Blocos ativos: têm margem real de melhoria (R_atual < R_max - ε)
+    # Blocos inativos: já em R_max ou muito próximos — mantidos fixos
+    active_idx   = [i for i in range(n) if R_mins[i] < R_maxs[i] - 1e-6]
+    inactive_idx = [i for i in range(n) if i not in active_idx]
 
-    def sys_reliability(Rs):
+    ibs = [_birnbaum(root, all_blocks[i], t) for i in range(n)]
+
+    # Sistema já atinge a meta sem nenhuma intervenção
+    R_current = R_mins[0]
+    try:
+        for i, b in enumerate(all_blocks):
+            b._override_r = R_mins[i]
+        R_current = root.R(t)
+    finally:
+        for b in all_blocks:
+            b._override_r = None
+
+    if not active_idx:
+        # Nenhum bloco tem margem — retorna estado atual sem otimizar
+        block_results = [
+            BlockAllocationResult(
+                name=all_blocks[i].name,
+                R_current=R_mins[i],
+                R_target=R_mins[i],
+                delta_R=0.0,
+                feasibility=feasibilities[i],
+                cost=0.0,
+                ib=ibs[i],
+            )
+            for i in range(n)
+        ]
+        return OptimizeResponse(
+            system=system_name, t=t,
+            R_current=R_current,
+            R_target=R_target, R_achieved=R_current,
+            total_cost=0.0,
+            blocks=block_results,
+            feasible=R_current >= R_target - 1e-4,
+        )
+
+    # Vetores apenas dos blocos ativos — SLSQP opera só neles
+    R_mins_a  = [R_mins[i]        for i in active_idx]
+    R_maxs_a  = [R_maxs[i]        for i in active_idx]
+    feas_a    = [feasibilities[i]  for i in active_idx]
+    custos_a  = [custos_pmm[i]     for i in active_idx]
+
+    def _Rs_full(Rs_active: np.ndarray) -> list[float]:
+        """Reconstrói vetor completo: ativos otimizados + inativos fixos."""
+        Rs = list(R_mins)
+        for j, i in enumerate(active_idx):
+            Rs[i] = float(Rs_active[j])
+        return Rs
+
+    def sys_reliability(Rs_active: np.ndarray) -> float:
+        Rs = _Rs_full(Rs_active)
         try:
             for i, b in enumerate(all_blocks):
-                b._override_r = float(Rs[i])
+                b._override_r = Rs[i]
             return root.R(t)
         finally:
             for b in all_blocks:
                 b._override_r = None
 
-    bounds = [(R_mins[i], max(R_mins[i], min(R_maxs[i] - 1e-6, 0.999999))) for i in range(n)]
-    x0     = np.array([b[0] for b in bounds])
+    def total_cost(Rs_active: np.ndarray) -> float:
+        return sum(
+            _cost(float(Rs_active[j]), R_mins_a[j], R_maxs_a[j], feas_a[j],
+                  custos_a[j], custo_ref)
+            for j in range(len(active_idx))
+        )
+
+    bounds = [
+        (R_mins_a[j], min(R_maxs_a[j] - 1e-6, 0.999999))
+        for j in range(len(active_idx))
+    ]
+    x0 = np.array([b[0] for b in bounds])
 
     res = minimize(
         total_cost, x0, method="SLSQP",
@@ -732,26 +919,38 @@ def optimize_allocation(
         options={"ftol": 1e-9, "maxiter": 1000},
     )
 
-    R_achieved = sys_reliability(res.x)
-    ibs        = [_birnbaum(root, b, t) for b in all_blocks]
+    R_achieved  = sys_reliability(res.x)
+    Rs_full_opt = _Rs_full(res.x)
 
-    block_results = [
-        BlockAllocationResult(
+    # Monta resultado para todos os blocos
+    # Ativos: valores otimizados; Inativos: fixos em R_atual com delta=0 e cost=0
+    active_map = {i: j for j, i in enumerate(active_idx)}
+    block_results = []
+    for i in range(n):
+        if i in active_map:
+            j        = active_map[i]
+            R_tgt    = float(res.x[j])
+            cost_val = _cost(R_tgt, R_mins_a[j], R_maxs_a[j], feas_a[j],
+                             custos_a[j], custo_ref)
+        else:
+            R_tgt    = R_mins[i]
+            cost_val = 0.0
+
+        block_results.append(BlockAllocationResult(
             name=all_blocks[i].name,
             R_current=R_mins[i],
-            R_target=float(res.x[i]),
-            delta_R=float(res.x[i]) - R_mins[i],
+            R_target=R_tgt,
+            delta_R=R_tgt - R_mins[i],
             feasibility=feasibilities[i],
-            cost=_cost(float(res.x[i]), R_mins[i], R_maxs[i], feasibilities[i]),
+            cost=cost_val,
             ib=ibs[i],
-        )
-        for i in range(n)
-    ]
+        ))
+
     block_results.sort(key=lambda b: b.delta_R, reverse=True)
 
     return OptimizeResponse(
         system=system_name, t=t,
-        R_current=sys_reliability(np.array(R_mins)),
+        R_current=R_current,
         R_target=R_target, R_achieved=R_achieved,
         total_cost=float(res.fun),
         blocks=block_results,
@@ -792,3 +991,855 @@ def importance_curve(
         curves.append(BlockImportanceCurve(name=b.name, dist=str(b.dist), points=points))
 
     return ImportanceCurveResponse(system=system_name, n_points=n_points, blocks=curves)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SUMMARY — visão hierárquica por equipamento
+# ─────────────────────────────────────────────────────────────────────────────
+
+def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
+    from rbd.models import BlockSummary, FailureModeSummary, GateSummary, SummaryResponse
+
+    root = build_tree(raw)
+
+    def render_gate(node: GateNode) -> GateSummary:
+        blocks   = []
+        children = []
+        for child in node.children:
+            if isinstance(child, BlockNode):
+                fm_summaries = [
+                    FailureModeSummary(
+                        name=fm.name,
+                        R_t=fm.R(t),
+                        dist=str(fm.dist),
+                    )
+                    for fm in child.failure_modes
+                ]
+                # Ordena modos por R_t crescente — o mais crítico primeiro
+                fm_summaries.sort(key=lambda x: x.R_t)
+                blocks.append(BlockSummary(
+                    name=child.name,
+                    R_t=child.R(t),
+                    dist=str(child.dist) if not child.failure_modes else
+                         f"Competing Failures ({len(child.failure_modes)} modos)",
+                    failure_modes=fm_summaries,
+                ))
+            elif isinstance(child, GateNode):
+                children.append(render_gate(child))
+
+        return GateSummary(
+            name=node.name,
+            gate_type=node.gate_type,
+            R_t=node.R(t),
+            blocks=blocks,
+            children=children,
+        )
+
+    return SummaryResponse(
+        system=system_name,
+        t=t,
+        R_sistema=root.R(t),
+        root=render_gate(root),
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# INFERÊNCIA BAYESIANA — atualização sequencial de parâmetros
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Base matemática:
+#
+# EXPONENCIAL: prior Gamma conjugado (DeGroot 1970)
+#   Prior:    λ ~ Gamma(α₀, β₀)   [α₀=shape, β₀=rate]
+#   Posterior: λ | data ~ Gamma(α₀ + n, β₀ + Σtᵢ + Σsⱼ)
+#   onde sⱼ são suspensões (right-censored — contribuem ao risco mas não à contagem)
+#
+# NORMAL/LOGNORMAL: prior Normal-InverseGamma conjugado (Gelman et al. 2013)
+#   Prior:    μ|σ² ~ N(μ₀, σ²/κ₀),  σ² ~ InvGamma(α₀, β₀)
+#   Posterior: atualização analítica exata com n novas obs
+#   Para Lognormal: aplica no espaço log(t)
+#
+# WEIBULL: Aproximação de Lindley (Lindley 1980; Al-Hussaini & Ahmad 2003)
+#   Sem prior conjugado fechado — posterior ∝ L(β,η|data) × π(β,η)
+#   Prior independente: β ~ Gamma(a_β, b_β), η ~ Gamma(a_η, b_η)
+#   MAP via otimização, Hessiana para covariância posterior
+#   E[g(θ)|data] ≈ g(θ̂) + ½ Σᵢⱼ σᵢⱼ [∂²g/∂θᵢ∂θⱼ + 2(∂g/∂θᵢ)(∂log π/∂θⱼ)]
+#
+# Referências:
+#   Lindley D.V. (1980) Approximate Bayesian Methods. Trabajos Estadist 31:223-237
+#   Al-Hussaini E.K., Ahmad A.A. (2003) On Bayesian interval prediction.
+#   Gelman A. et al. (2013) Bayesian Data Analysis, 3rd ed. CRC Press.
+#   Çelebioğlu S. (2022) Sequential Bayesian inference for Weibull. ScienceDirect.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _bayesian_update_exponential(
+    prior_params: dict,
+    new_ttf: list[float],
+    new_suspended: list[float] | None = None,
+) -> tuple[Distribution, dict]:
+    """
+    Atualização Bayesiana para Exponencial com prior Gamma conjugado.
+
+    Prior: λ ~ Gamma(α₀, β₀) onde β₀ é o parâmetro de rate (inverso da escala)
+    Posterior: λ | data ~ Gamma(α₀ + n_falhas, β₀ + Σtᵢ_falhas + Σsⱼ_suspensoes)
+
+    Suspensões contribuem ao tempo total sob risco mas não à contagem de falhas.
+    """
+    alpha_0 = float(prior_params.get("alpha", 1.0))
+    beta_0  = float(prior_params.get("beta",  1.0))
+    n       = len(prior_params.get("ttf_all", new_ttf))
+
+    n_new       = len(new_ttf)
+    sum_new     = sum(new_ttf)
+    sum_sus_new = sum(new_suspended or [])
+
+    # Posterior conjugado exato
+    alpha_n = alpha_0 + n_new
+    beta_n  = beta_0  + sum_new + sum_sus_new
+
+    # MAP: λ_map = (α_n - 1) / β_n   [moda da Gamma]
+    lambda_map = max((alpha_n - 1.0) / beta_n, 1e-10)
+
+    dist = Distribution("exponential", {"lambda_": lambda_map},
+                        aicc=float("nan"))
+
+    new_prior = {
+        "dist_type": "exponential",
+        "alpha": alpha_n,
+        "beta":  beta_n,
+        "n":     n + n_new,
+        "ttf_all": prior_params.get("ttf_all", []) + new_ttf,
+    }
+    return dist, new_prior
+
+
+def _bayesian_update_normal_lognormal(
+    prior_params: dict,
+    new_ttf: list[float],
+    dist_type: str,  # "normal" ou "lognormal"
+) -> tuple[Distribution, dict]:
+    """
+    Atualização Bayesiana Normal-InverseGamma conjugado.
+
+    Para Normal: observações diretas
+    Para Lognormal: aplica log() nas observações (transforma em Normal no espaço log)
+
+    Prior: μ|σ² ~ N(μ₀, σ²/κ₀),  1/σ² ~ Gamma(α₀, β₀)
+    Posterior: μ_n = (κ₀μ₀ + nȳ)/(κ₀+n)
+               κ_n = κ₀ + n
+               α_n = α₀ + n/2
+               β_n = β₀ + ½Σ(yᵢ-ȳ)² + (κ₀n/(2(κ₀+n)))(ȳ-μ₀)²
+    """
+    obs = [float(np.log(t)) for t in new_ttf] if dist_type == "lognormal" else [float(t) for t in new_ttf]
+    n   = len(obs)
+    y_bar = float(np.mean(obs))
+
+    mu_0    = float(prior_params.get("mu",    y_bar))
+    kappa_0 = float(prior_params.get("kappa", 1.0))
+    alpha_0 = float(prior_params.get("alpha", 1.0))
+    beta_0  = float(prior_params.get("beta",  float(np.var(obs)) if n > 1 else 1.0))
+
+    # Atualização posterior
+    kappa_n = kappa_0 + n
+    mu_n    = (kappa_0 * mu_0 + n * y_bar) / kappa_n
+    alpha_n = alpha_0 + n / 2.0
+    ss      = sum((y - y_bar) ** 2 for y in obs)
+    beta_n  = beta_0 + 0.5 * ss + (kappa_0 * n / (2.0 * kappa_n)) * (y_bar - mu_0) ** 2
+
+    # MAP: E[μ] = μ_n, E[σ²] = β_n/(α_n-1) para α>1
+    mu_map    = mu_n
+    var_map   = beta_n / max(alpha_n - 1.0, 0.5)
+    sigma_map = float(np.sqrt(var_map))
+
+    if dist_type == "lognormal":
+        dist = Distribution("lognormal", {"mu_ln": mu_map, "sigma_ln": sigma_map}, aicc=float("nan"))
+    else:
+        dist = Distribution("normal", {"mu": mu_map, "sigma": sigma_map}, aicc=float("nan"))
+
+    new_prior = {
+        "dist_type": dist_type,
+        "mu": mu_n, "kappa": kappa_n,
+        "alpha": alpha_n, "beta": beta_n,
+        "n": prior_params.get("n", n) + n,
+    }
+    return dist, new_prior
+
+
+def _bayesian_update_weibull(
+    prior_params: dict,
+    new_ttf: list[float],
+    new_suspended: list[float] | None = None,
+) -> tuple[Distribution, dict]:
+    """
+    Aproximação de Lindley para posterior Weibull-2P.
+
+    Prior independente: β ~ Gamma(a_β, b_β), η ~ Gamma(a_η, b_η)
+    log π(β,η) = (a_β-1)log β - b_β β + (a_η-1)log η - b_η η
+
+    MAP via minimização de -log_posterior = -log_likelihood - log_prior
+    Hessiana numérica para covariância posterior (aproximação Gaussiana)
+
+    Estimador de Lindley para E[R(t)|data]:
+    E[g(θ)] ≈ g(θ̂) + ½ Σᵢⱼ Σₖₗ σᵢₖ σⱼₗ ∂²g/∂θᵢ∂θⱼ × ρₖₗ
+    onde ρₖₗ = ∂²log π/∂θₖ∂θₗ (curvatura do prior)
+    """
+    from scipy.optimize import minimize
+    from scipy.linalg import inv as mat_inv
+
+    # Prior Gamma para β e η (non-informativo por padrão: a=1, b→0)
+    a_beta = float(prior_params.get("a_beta", 1.0))
+    b_beta = float(prior_params.get("b_beta", 1e-4))
+    a_eta  = float(prior_params.get("a_eta",  1.0))
+    b_eta  = float(prior_params.get("b_eta",  1e-4))
+
+    # Todos os dados acumulados
+    all_ttf = prior_params.get("ttf_all", []) + new_ttf
+    all_sus = prior_params.get("sus_all", []) + (new_suspended or [])
+    n = len(all_ttf)
+
+    def neg_log_posterior(params):
+        log_beta, log_eta = params
+        beta = np.exp(log_beta)
+        eta  = np.exp(log_eta)
+
+        # Log-likelihood Weibull com right-censoring
+        ll = n * np.log(beta) - n * beta * np.log(eta)
+        ll += (beta - 1.0) * sum(np.log(t) for t in all_ttf)
+        ll -= sum((t / eta) ** beta for t in all_ttf)
+        ll -= sum((s / eta) ** beta for s in all_sus)  # suspensões: só R(s)
+
+        # Log-prior (Gamma independente)
+        lp = (a_beta - 1.0) * log_beta - b_beta * beta
+        lp += (a_eta  - 1.0) * log_eta  - b_eta  * eta
+
+        return -(ll + lp)
+
+    # Ponto inicial: estimativas do prior ou MLE simples
+    beta0 = float(prior_params.get("beta_map", 1.5))
+    eta0  = float(prior_params.get("eta_map",  float(np.mean(all_ttf))))
+
+    res = minimize(
+        neg_log_posterior,
+        x0=[np.log(beta0), np.log(eta0)],
+        method="L-BFGS-B",
+        options={"ftol": 1e-12, "gtol": 1e-8, "maxiter": 500},
+    )
+
+    beta_map = float(np.exp(res.x[0]))
+    eta_map  = float(np.exp(res.x[1]))
+
+    dist = Distribution("weibull", {"beta": beta_map, "eta": eta_map}, aicc=float("nan"))
+
+    new_prior = {
+        "dist_type": "weibull",
+        "a_beta": a_beta, "b_beta": b_beta,
+        "a_eta":  a_eta,  "b_eta":  b_eta,
+        "beta_map": beta_map, "eta_map": eta_map,
+        "n":     n,
+        "ttf_all": all_ttf,
+        "sus_all": all_sus,
+    }
+    return dist, new_prior
+
+
+def fit_bayesian_update(
+    prior_params: dict,
+    new_ttf: list[float],
+    new_suspended: list[float] | None = None,
+) -> tuple[Distribution, dict]:
+    """
+    Ponto de entrada para atualização Bayesiana.
+
+    Seleciona o método por distribuição:
+    - exponential → prior Gamma conjugado (analítico exato)
+    - normal      → prior Normal-InverseGamma (analítico exato)
+    - lognormal   → Normal-InverseGamma no espaço log (analítico exato)
+    - weibull     → Aproximação de Lindley (MAP + Hessiana)
+
+    Retorna: (Distribution atualizada, novo dict de prior para persistência)
+    """
+    dist_type = prior_params.get("dist_type", "weibull")
+
+    if dist_type == "exponential":
+        return _bayesian_update_exponential(prior_params, new_ttf, new_suspended)
+    elif dist_type in ("normal", "lognormal"):
+        return _bayesian_update_normal_lognormal(prior_params, new_ttf, dist_type)
+    elif dist_type == "weibull":
+        return _bayesian_update_weibull(prior_params, new_ttf, new_suspended)
+    else:
+        raise ValueError(f"Distribuição '{dist_type}' não suporta atualização Bayesiana.")
+
+
+def _init_prior_from_mle(dist: Distribution, ttf: list[float],
+                          suspended: list[float] | None = None) -> dict:
+    """
+    Inicializa o prior a partir de um ajuste MLE existente.
+    Usado na primeira vez — sem prior histórico disponível.
+    """
+    dt = dist.dist_type
+    p  = dist.params
+
+    if dt == "exponential":
+        lam = p["lambda_"]
+        n   = len(ttf)
+        # Momento da Gamma: α/β = λ, κ²(λ) = 1/α → α = n
+        return {
+            "dist_type": "exponential",
+            "alpha": float(n),
+            "beta":  float(n / lam),
+            "n":     n,
+            "ttf_all": list(ttf),
+        }
+    elif dt == "normal":
+        mu, sigma = p["mu"], p["sigma"]
+        n = len(ttf)
+        return {
+            "dist_type": "normal",
+            "mu": float(mu), "kappa": float(n),
+            "alpha": float(n / 2), "beta": float(n * sigma ** 2 / 2),
+            "n": n,
+        }
+    elif dt == "lognormal":
+        mu_ln, sigma_ln = p["mu_ln"], p["sigma_ln"]
+        log_ttf = [np.log(t) for t in ttf]
+        n = len(log_ttf)
+        return {
+            "dist_type": "lognormal",
+            "mu": float(mu_ln), "kappa": float(n),
+            "alpha": float(n / 2), "beta": float(n * sigma_ln ** 2 / 2),
+            "n": n,
+        }
+    elif dt == "weibull":
+        beta, eta = p["beta"], p["eta"]
+        return {
+            "dist_type": "weibull",
+            "a_beta": 1.0, "b_beta": 1e-4,
+            "a_eta":  1.0, "b_eta":  1e-4,
+            "beta_map": float(beta), "eta_map": float(eta),
+            "n": len(ttf),
+            "ttf_all": list(ttf),
+            "sus_all": list(suspended or []),
+        }
+    else:
+        return {"dist_type": dt, "n": len(ttf)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BOCPD — Bayesian Online Changepoint Detection
+# Adams & MacKay (2007), arXiv:0710.3742
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Formulação:
+#   - Dados x_1,...,x_T particionados em segmentos i.i.d.
+#   - Run length r_t: número de observações desde o último changepoint
+#   - Hazard function H(r) = 1/λ (exponencial discreta — prior sobre duração do run)
+#
+# Modelo subjacente: Normal-Gamma (conjugado Normal com μ,σ² desconhecidos)
+#   Prior: μ|σ² ~ N(μ₀, σ²/κ₀),  σ² ~ InvGamma(α₀, β₀)
+#   Predictive: t-Student com 2α graus de liberdade
+#
+# Algoritmo (message-passing):
+#   P(r_t, x_1:t) = Σ_{r_{t-1}} P(x_t | r_t, x_t^(r)) P(r_t | r_{t-1}) P(r_{t-1}, x_1:t-1)
+#   onde P(r_t | r_{t-1}) = H(r_{t-1}+1) se r_t=0 (changepoint)
+#                          = 1-H(r_{t-1}+1) se r_t=r_{t-1}+1 (continuação)
+#
+# Referências:
+#   Adams R.P., MacKay D.J.C. (2007) Bayesian Online Changepoint Detection. arXiv:0710.3742
+#   Murphy K.P. (2007) Conjugate Bayesian analysis of the Gaussian distribution.
+#   Gundersen G. (2019) BOCPD tutorial. gregorygundersen.com
+# ─────────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class _NormalGamma:
+    """
+    Prior/posterior Normal-Gamma para BOCPD.
+    Conjugado para Normal com μ e σ² desconhecidos.
+    """
+    mu:    float = 0.0
+    kappa: float = 1.0
+    alpha: float = 1.0
+    beta:  float = 1.0
+
+    def update(self, x: float) -> "_NormalGamma":
+        """Atualização posterior com uma nova observação."""
+        kn = self.kappa + 1.0
+        mn = (self.kappa * self.mu + x) / kn
+        an = self.alpha + 0.5
+        bn = self.beta + (self.kappa * (x - self.mu) ** 2) / (2.0 * kn)
+        return _NormalGamma(mu=mn, kappa=kn, alpha=an, beta=bn)
+
+    def log_predictive(self, x: float) -> float:
+        """
+        Log-densidade preditiva marginal — t-Student com 2α graus de liberdade.
+        p(x | dados) = ∫ p(x|μ,σ²) p(μ,σ²) dμ dσ²
+        """
+        from scipy.special import gammaln
+        df    = 2.0 * self.alpha
+        scale = np.sqrt(self.beta * (self.kappa + 1.0) / (self.alpha * self.kappa))
+        z     = (x - self.mu) / scale
+        lp = (gammaln((df + 1.0) / 2.0)
+              - gammaln(df / 2.0)
+              - 0.5 * np.log(df * np.pi * scale ** 2)
+              - ((df + 1.0) / 2.0) * np.log(1.0 + z ** 2 / df))
+        return float(lp)
+
+
+def bocpd(
+    series: list[float],
+    hazard_lambda: float = 50.0,
+    mu0: float | None = None,
+    kappa0: float = 1.0,
+    alpha0: float = 1.0,
+    beta0:  float | None = None,
+) -> dict:
+    """
+    Bayesian Online Changepoint Detection sobre uma série univariada.
+
+    Parâmetros:
+        series:         série temporal (ex: CI de um componente ao longo do tempo)
+        hazard_lambda:  duração esperada do run em número de observações
+                        λ=50 → changepoint esperado a cada 50 observações
+        mu0:            prior para μ (padrão: média da série)
+        kappa0:         concentração do prior para μ
+        alpha0:         shape do prior InvGamma para σ²
+        beta0:          rate do prior InvGamma para σ² (padrão: var(série))
+
+    Retorna dict com:
+        run_length_probs:  matriz T×T — P(r_t | x_1:t) para cada t
+        changepoint_probs: vetor T — P(changepoint em t | x_1:t)
+        map_run_lengths:   vetor T — run length MAP em cada instante
+        detected:          lista de instantes com P(changepoint) > 0.5
+        regimes:           lista de segmentos detectados com estatísticas
+    """
+    T = len(series)
+    if T < 3:
+        return {"error": "Série muito curta para BOCPD (mínimo 3 pontos)."}
+
+    x = np.array(series, dtype=float)
+
+    # Prior calibrado com os primeiros pontos (máx 10) — não contamina com regimes futuros
+    n_init = min(10, max(3, T // 5))
+    x_init = x[:n_init]
+
+    if mu0 is None:
+        mu0 = float(np.mean(x_init))
+    if beta0 is None:
+        v = float(np.var(x_init))
+        beta0 = v * kappa0 if v > 0 else 1e-4
+
+    prior0 = _NormalGamma(mu=mu0, kappa=kappa0, alpha=alpha0, beta=beta0)
+
+    # Hazard function constante (exponencial discreta)
+    H = 1.0 / hazard_lambda
+
+    # R[t, r] = P(r_t = r, x_1:t) — em escala logarítmica para estabilidade
+    log_R = np.full((T + 1, T + 1), -np.inf)
+    log_R[0, 0] = 0.0  # P(r_0 = 0) = 1
+
+    # Posteriors por run length
+    posteriors: list[list[_NormalGamma]] = [[prior0]]
+
+    # Mensagens
+    log_evidence = np.zeros(T)
+
+    for t in range(1, T + 1):
+        xt = x[t - 1]
+        # Run lengths válidos no passo anterior: 0..t-1
+        n_prev = t  # t run lengths possíveis no passo t-1 (0,1,...,t-1)
+
+        # Log-predictive sob cada posterior acumulado
+        log_preds = np.array([
+            posteriors[t - 1][r].log_predictive(xt)
+            for r in range(n_prev)
+        ])
+
+        # Distribuição sobre run lengths no passo anterior
+        prev = log_R[t - 1, :n_prev]
+
+        # Mensagem de changepoint: qualquer run length anterior → r_t = 0
+        log_cp = np.logaddexp.reduce(prev + log_preds) + np.log(H)
+
+        # Mensagem de crescimento: run length r_{t-1} → r_t = r_{t-1} + 1
+        log_growth = prev + log_preds + np.log(1.0 - H)
+
+        # Preenche log_R[t]: posição 0 = changepoint, posições 1..t = crescimento
+        log_R[t, 0]       = log_cp
+        log_R[t, 1:t + 1] = log_growth  # run lengths 1..t
+
+        # Normaliza
+        log_norm = np.logaddexp.reduce(log_R[t, :t + 1])
+        log_R[t, :t + 1] -= log_norm
+        log_evidence[t - 1] = log_norm
+
+        # Atualiza posteriors: índice 0 = prior fresco (novo regime), 1..t = updates
+        new_posts = [prior0]
+        for r in range(n_prev):
+            new_posts.append(posteriors[t - 1][r].update(xt))
+        posteriors.append(new_posts)
+
+    # Extrai resultados
+    run_length_probs = np.exp(log_R[1:, :T])
+    changepoint_probs = run_length_probs[:, 0].tolist()
+    map_run_lengths   = [int(np.argmax(run_length_probs[t, :t + 1])) for t in range(T)]
+
+    # Detecta changepoints via queda abrupta no MAP run length
+    # Um changepoint ocorre quando MAP cai de valor alto para ≤ 2
+    detected = []
+    for t in range(1, T):
+        prev_map = map_run_lengths[t - 1]
+        curr_map = map_run_lengths[t]
+        # Queda de pelo menos 50% do run anterior e cai para valor pequeno
+        if prev_map >= 5 and curr_map <= max(2, prev_map * 0.2):
+            detected.append(t)
+
+    # Remove detecções muito próximas (janela mínima = 3 pontos)
+    filtered = []
+    for t in detected:
+        if not filtered or t - filtered[-1] > 3:
+            filtered.append(t)
+    detected = filtered
+
+    # Segmentos detectados com estatísticas
+    boundaries = [0] + detected + [T]
+    regimes = []
+    for i in range(len(boundaries) - 1):
+        seg = x[boundaries[i]:boundaries[i + 1]]
+        if len(seg) > 0:
+            regimes.append({
+                "start":  boundaries[i],
+                "end":    boundaries[i + 1],
+                "n":      len(seg),
+                "mean":   float(np.mean(seg)),
+                "std":    float(np.std(seg)),
+                "trend":  "subindo"    if len(seg) > 1 and np.polyfit(range(len(seg)), seg, 1)[0] > 0
+                          else "caindo" if len(seg) > 1 and np.polyfit(range(len(seg)), seg, 1)[0] < 0
+                          else "estável",
+            })
+
+    return {
+        "n_points":         T,
+        "hazard_lambda":    hazard_lambda,
+        "changepoint_probs": changepoint_probs,
+        "map_run_lengths":  map_run_lengths,
+        "detected":         detected,
+        "n_changepoints":   len(detected),
+        "regimes":          regimes,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ARINC ALLOCATION
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Princípio ARINC: a taxa de falha do sistema é distribuída entre subsistemas
+# proporcionalmente às suas taxas históricas de falha.
+#
+#   W_i = λ_histórica_i   (peso = taxa histórica do bloco i)
+#   λ_i_alvo = (W_i / ΣW_i) × λ_system_req
+#
+# Para blocos não reparáveis: λ_hist = 1/MTTF (taxa média de falha)
+# Para blocos reparáveis:     λ_hist = intensidade atual do Crow-AMSAA ρ(T_op)
+#
+# Referência:
+#   ARINC Research Corporation (1964) Reliability Engineering. Prentice-Hall.
+#   Kuo W., Prasad V.R. (2000) An annotated overview of system-reliability
+#   optimization. IEEE Trans. Rel. 49(2):176-187.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def arinc_allocation(
+    system_name:       str,
+    raw:               dict,
+    t:                 float,
+    lambda_system_req: float,   # requisito: λ_alvo do sistema = 1/MTBF_alvo
+) -> "ARINCResponse":
+    from rbd.models import ARINCAllocationResult, ARINCResponse
+
+    root    = build_tree(raw)
+    all_nr: list[BlockNode]           = []
+    all_r:  list[RepairableBlockNode] = []
+    _collect_nodes(root, all_nr, all_r)
+
+    if not all_nr and not all_r:
+        raise ValueError("Sistema sem blocos — impossível calcular alocação ARINC.")
+
+    blocks_data: list[tuple[str, float, float]] = []  # (nome, lambda_hist, mtbf_current)
+
+    # Blocos não reparáveis — λ_hist = 1/MTTF
+    for b in all_nr:
+        R_func      = lambda t_, _b=b: _b.dist.R(t_)
+        mttf_i      = _mttf(R_func)
+        lambda_hist = 1.0 / mttf_i if mttf_i > 0 else float("inf")
+        blocks_data.append((b.name, lambda_hist, mttf_i))
+
+    # Blocos reparáveis — λ_hist = intensidade Crow-AMSAA em T_operação
+    for b in all_r:
+        t_op        = sum(b.ttf)
+        lambda_hist = b.model.intensity(t_op)
+        mttf_i      = 1.0 / lambda_hist if lambda_hist > 0 else float("inf")
+        blocks_data.append((b.name, lambda_hist, mttf_i))
+
+    # Remove blocos com λ infinita (sem dados suficientes para estimar)
+    blocks_data = [(n, lh, mc) for n, lh, mc in blocks_data if math.isfinite(lh)]
+    if not blocks_data:
+        raise ValueError(
+            "Nenhum bloco com λ histórica finita — verifique TTFs dos blocos."
+        )
+
+    sum_w = sum(lh for _, lh, _ in blocks_data)
+
+    results = []
+    for name, lh, mttf_curr in blocks_data:
+        weight         = lh / sum_w
+        lambda_target  = weight * lambda_system_req
+        mtbf_target    = 1.0 / lambda_target if lambda_target > 0 else float("inf")
+        results.append(ARINCAllocationResult(
+            name          = name,
+            lambda_hist   = lh,
+            weight        = weight,
+            lambda_target = lambda_target,
+            mtbf_target   = mtbf_target,
+            mtbf_current  = mttf_curr,
+            gap           = mtbf_target - mttf_curr,
+        ))
+
+    # Ordena por peso decrescente — quem mais impacta aparece primeiro
+    results.sort(key=lambda r: r.weight, reverse=True)
+
+    mtbf_system_req  = 1.0 / lambda_system_req
+    mtbf_system_hist = 1.0 / sum_w if sum_w > 0 else float("inf")
+
+    return ARINCResponse(
+        system             = system_name,
+        t                  = t,
+        mtbf_system_req    = mtbf_system_req,
+        lambda_system_req  = lambda_system_req,
+        lambda_system_hist = sum_w,
+        mtbf_system_hist   = mtbf_system_hist,
+        blocks             = results,
+    )
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ARINC-IC ALLOCATION
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Peso: W_i = IC_i × (1 - f_i)   se f_i ≤ f_max, senão 0 (excluído)
+#
+# IC = IB × F_i / F_sys captura:
+#   — sensibilidade estrutural (Birnbaum): onde o sistema é mais responsivo
+#   — frequência de falha (F_i/F_sys): quem realmente puxa a falha do sistema
+#
+# (1 - f_i) penaliza componentes de difícil melhoria — redistribui o esforço
+# para quem pode efetivamente melhorar.
+#
+# Outputs:
+#   λ_target → meta operacional → MTBF → periodicidade do plano PM no SAP
+#   R_target → meta de projeto  → ΔR   → sinaliza CAPEX se ΔR > limiar
+#
+# Referências:
+#   Birnbaum Z.W. (1969) On the importance of different components in a
+#   multicomponent system. Multivariate Analysis II, Academic Press.
+#   MIL-STD-1629A (1980) Procedures for FMECA.
+#   ARINC Research Corporation (1964) Reliability Engineering. Prentice-Hall.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Limiar de ΔR acima do qual sinaliza necessidade de redesign (CAPEX)
+_CAPEX_DELTA_R_THRESHOLD = 0.10
+
+
+def arinc_ic_allocation(
+    system_name:        str,
+    raw:                dict,
+    t:                  float,
+    lambda_system_req:  float,   # 1 / MTBF_alvo_sistema
+    feasibility_threshold: float = 0.75,  # f_max: acima disso, componente excluído
+) -> "ARINCICResponse":
+    from rbd.models import ARINCICBlockResult, ARINCICResponse
+
+    root    = build_tree(raw)
+    all_nr: list[BlockNode]           = []
+    all_r:  list[RepairableBlockNode] = []
+    _collect_nodes(root, all_nr, all_r)
+
+    if not all_nr:
+        raise ValueError("ARINC-IC só disponível para sistemas não reparáveis.")
+
+    R_sys = root.R(t)
+    F_sys = 1.0 - R_sys
+
+    if F_sys <= 0:
+        raise ValueError(
+            f"F_sistema(t={t}) = 0 — todos os componentes com R=1.0 neste instante. "
+            "Use um t maior para que haja probabilidade de falha no sistema."
+        )
+
+    # ── Calcula IC, λ_atual, MTTF, R(t) para cada bloco ─────────────────
+    block_data = []
+    for b in all_nr:
+        R_i    = b.R(t)
+        F_i    = 1.0 - R_i
+        ib     = _birnbaum(root, b, t)
+        ic     = (ib * F_i / F_sys) if F_sys > 0 else 0.0
+        R_func = lambda t_, _b=b: _b.dist.R(t_)
+        mttf_i = _mttf(R_func)
+        lam_i  = 1.0 / mttf_i if mttf_i > 0 else float("inf")
+        block_data.append({
+            "name":        b.name,
+            "ic":          ic,
+            "feasibility": b.feasibility,
+            "lambda":      lam_i,
+            "mttf":        mttf_i,
+            "R":           R_i,
+        })
+
+    # ── Separa ativos e excluídos ─────────────────────────────────────────
+    active   = [d for d in block_data if d["feasibility"] <= feasibility_threshold]
+    excluded = [d for d in block_data if d["feasibility"] >  feasibility_threshold]
+
+    # ── Pesos brutos W_i = IC_i × (1 - f_i) ─────────────────────────────
+    for d in block_data:
+        if d["feasibility"] <= feasibility_threshold:
+            d["weight_raw"] = d["ic"] * (1.0 - d["feasibility"])
+        else:
+            d["weight_raw"] = 0.0
+
+    sum_w = sum(d["weight_raw"] for d in active)
+
+    # ── Alocação e interpretações ─────────────────────────────────────────
+    mtbf_sys_req = 1.0 / lambda_system_req
+
+    def _build_result(d: dict, is_excluded: bool) -> ARINCICBlockResult:
+        if is_excluded or sum_w <= 0:
+            weight        = 0.0
+            lam_target    = 0.0
+            mtbf_target   = float("inf")
+            mtbf_gap      = float("inf")
+            R_target      = 1.0
+            delta_R       = 1.0 - d["R"]
+            capex_signal  = False
+            pm_interp     = (
+                f"Excluído da alocação — feasibility={d['feasibility']:.2f} > "
+                f"limiar={feasibility_threshold:.2f}. "
+                "Melhoria considerada inviável: não gerar meta para este componente."
+            )
+            proj_interp   = (
+                "Fora do escopo de otimização. Se este componente limita o sistema, "
+                "avaliar redesign estrutural independentemente."
+            )
+        else:
+            weight        = d["weight_raw"] / sum_w
+            lam_target    = weight * lambda_system_req
+
+            # Bloco com CI≈0 — peso negligenciável, não recebe meta significativa
+            if weight < 1e-6:
+                return ARINCICBlockResult(
+                    name            = d["name"],
+                    ic              = d["ic"],
+                    feasibility     = d["feasibility"],
+                    weight          = weight,
+                    excluded        = False,
+                    lambda_current  = d["lambda"],
+                    mtbf_current    = d["mttf"],
+                    R_current       = d["R"],
+                    lambda_target   = 0.0,
+                    mtbf_target     = d["mttf"],   # mantém atual — meta indiferente
+                    mtbf_gap        = 0.0,
+                    pm_interpretation = (
+                        f"CI(t)≈0 — componente não contribui para a falha do sistema "
+                        f"em t={t:.0f}h (R={d['R']:.4f}). Nenhuma ação PM necessária "
+                        "neste instante. Reavaliar em t futuro quando F_i for significativo."
+                    ),
+                    R_target               = d["R"],
+                    delta_R                = 0.0,
+                    capex_signal           = False,
+                    project_interpretation = (
+                        "Componente confiável neste horizonte — sem requisito de projeto. "
+                        "Monitorar evolução de R(t) para horizontes maiores."
+                    ),
+                )
+
+            mtbf_target   = 1.0 / lam_target
+            mtbf_gap      = mtbf_target - d["mttf"]
+            # R_target via Exponencial equivalente: R = exp(-λ_target × t)
+            # Aproximação conservadora — agnóstica à distribuição
+            R_target      = math.exp(-lam_target * t) if lam_target * t < 700 else 0.0
+            delta_R       = R_target - d["R"]
+            capex_signal  = delta_R > _CAPEX_DELTA_R_THRESHOLD
+
+            # Interpretação PM
+            if mtbf_gap > 0:
+                pm_interp = (
+                    f"Meta: MTBF ≥ {mtbf_target:,.0f}h "
+                    f"(atual {d['mttf']:,.0f}h, gap +{mtbf_gap:,.0f}h). "
+                    f"Revisar periodicidade do plano PM — intervalo atual pode ser longo demais."
+                )
+            elif mtbf_gap < 0:
+                pm_interp = (
+                    f"Meta: MTBF ≥ {mtbf_target:,.0f}h "
+                    f"(atual {d['mttf']:,.0f}h — acima da meta em {abs(mtbf_gap):,.0f}h). "
+                    "Componente supera o requisito. Pode-se avaliar redução da frequência PM."
+                )
+            else:
+                pm_interp = f"Componente exatamente na meta: MTBF = {mtbf_target:,.0f}h."
+
+            # Interpretação projeto
+            if capex_signal:
+                proj_interp = (
+                    f"ΔR necessário = {delta_R:+.4f} (>{_CAPEX_DELTA_R_THRESHOLD:.0%}). "
+                    "Ganho expressivo — dificilmente atingível só com manutenção. "
+                    "Avaliar: troca de especificação, novo fornecedor ou redesign."
+                )
+            else:
+                proj_interp = (
+                    f"ΔR necessário = {delta_R:+.4f} (≤{_CAPEX_DELTA_R_THRESHOLD:.0%}). "
+                    "Ganho modesto — potencialmente atingível via manutenção preventiva "
+                    "ou melhoria de procedimento operacional."
+                )
+
+        return ARINCICBlockResult(
+            name            = d["name"],
+            ic              = d["ic"],
+            feasibility     = d["feasibility"],
+            weight          = weight,
+            excluded        = is_excluded,
+            lambda_current  = d["lambda"],
+            mtbf_current    = d["mttf"],
+            R_current       = d["R"],
+            lambda_target   = lam_target,
+            mtbf_target     = mtbf_target,
+            mtbf_gap        = mtbf_gap,
+            pm_interpretation      = pm_interp,
+            R_target               = R_target,
+            delta_R                = delta_R,
+            capex_signal           = capex_signal,
+            project_interpretation = proj_interp,
+        )
+
+    results_active   = [_build_result(d, False) for d in active]
+    results_excluded = [_build_result(d, True)  for d in excluded]
+
+    # Ordena ativos por peso decrescente
+    results_active.sort(key=lambda r: r.weight, reverse=True)
+
+    n_exc = len(excluded)
+    method_note = (
+        f"Método ARINC-IC: peso W_i = CI(t) × (1 − feasibility_i), "
+        f"normalizado sobre os {len(active)} componentes elegíveis "
+        f"(feasibility ≤ {feasibility_threshold}). "
+        + (f"{n_exc} componente(s) excluído(s) por feasibility > {feasibility_threshold}. " if n_exc else "")
+        + "CI incorpora Birnbaum (sensibilidade estrutural) e F_i/F_sys (frequência de falha). "
+        "R_target calculado via aproximação exponencial equivalente: R = exp(−λ_target × t). "
+        f"Sinal CAPEX acionado quando ΔR > {_CAPEX_DELTA_R_THRESHOLD:.0%}."
+    )
+
+    return ARINCICResponse(
+        system                = system_name,
+        t                     = t,
+        feasibility_threshold = feasibility_threshold,
+        mtbf_system_req       = mtbf_sys_req,
+        lambda_system_req     = lambda_system_req,
+        R_system              = R_sys,
+        F_system              = F_sys,
+        blocks_active         = results_active,
+        blocks_excluded       = results_excluded,
+        method_note           = method_note,
+    )

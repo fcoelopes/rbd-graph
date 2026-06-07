@@ -45,11 +45,18 @@ def _req(method: str, path: str, **kwargs) -> dict | None:
         return None
 
     if not r.is_success:
-        detail = r.json().get("detail", r.text)
+        try:
+            detail = r.json().get("detail", r.text)
+        except ValueError:
+            detail = r.text.strip() or f"HTTP {r.status_code}"
         console.print(f"[red][ERROR] {detail}[/red]")
         sys.exit(1)
 
-    return r.json()
+    try:
+        return r.json()
+    except ValueError:
+        console.print(f"[red][ERROR] Resposta inválida da API em {url}: não é JSON.[/red]")
+        sys.exit(1)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -90,13 +97,16 @@ def system_delete(name: str = typer.Argument(..., help="Nome do sistema")):
 
 @block_app.command("add")
 def block_add(
-    name:         str           = typer.Argument(..., help="Nome do bloco"),
-    system:       str           = typer.Option(...,   "--system",       "-s"),
-    ttf:          Optional[str] = typer.Option(None,  "--ttf",          "-t", help="TTFs separados por vírgula (opcional se usar modos de falha)"),
-    repairable:   bool          = typer.Option(False, "--repairable",         help="Componente reparável"),
-    repair_times: Optional[str] = typer.Option(None,  "--repair-times",       help="Tempos de reparo separados por vírgula"),
-    feasibility:  float         = typer.Option(0.5,   "--feasibility",  "-f", help="Dificuldade de melhoria 0=fácil 0.99=quase impossível"),
-    r_max:        float         = typer.Option(1.0,   "--r-max",              help="Confiabilidade máxima atingível pelo componente (ex: 0.99)"),
+    name:         str            = typer.Argument(..., help="Nome do bloco"),
+    system:       str            = typer.Option(...,   "--system",       "-s"),
+    ttf:          Optional[str]  = typer.Option(None,  "--ttf",          "-t", help="TTFs separados por vírgula (opcional se usar modos de falha)"),
+    suspended:    Optional[str]  = typer.Option(None,  "--suspended",         help="Tempos de suspensão right-censored separados por vírgula"),
+    repairable:   bool           = typer.Option(False, "--repairable",         help="Componente reparável"),
+    repair_times: Optional[str]  = typer.Option(None,  "--repair-times",       help="Tempos de reparo separados por vírgula"),
+    feasibility:  float          = typer.Option(0.5,   "--feasibility",  "-f", help="Dificuldade de melhoria 0=fácil 0.99=quase impossível"),
+    r_max:        float          = typer.Option(1.0,   "--r-max",              help="Confiabilidade máxima atingível (ex: 0.99)"),
+    custo_pmm:    Optional[float]= typer.Option(None,  "--custo-pmm",          help="Custo do componente no PMM do SAP (R$)"),
+    codigo_bom:   Optional[str]  = typer.Option(None,  "--codigo-bom",         help="Código no BOM do equipamento"),
 ):
     """Adiciona um bloco ao sistema."""
     ttf_list = []
@@ -107,6 +117,14 @@ def block_add(
             console.print("[red][ERROR] TTFs devem ser números separados por vírgula.[/red]")
             raise typer.Exit(1)
 
+    suspended_list = []
+    if suspended:
+        try:
+            suspended_list = [float(x.strip()) for x in suspended.split(",")]
+        except ValueError:
+            console.print("[red][ERROR] Suspensões devem ser números separados por vírgula.[/red]")
+            raise typer.Exit(1)
+
     rt_list = []
     if repair_times:
         try:
@@ -115,13 +133,213 @@ def block_add(
             console.print("[red][ERROR] repair-times devem ser números separados por vírgula.[/red]")
             raise typer.Exit(1)
 
+    # ── Camada 1: aviso semântico --repairable ──────────────────────────────
+    if repairable and ttf_list:
+        console.print()
+        console.print("[yellow bold]⚠  ATENÇÃO — Semântica dos TTFs para blocos reparáveis:[/yellow bold]")
+        console.print("[yellow]   Os TTFs informados são interpretados como Tempos Entre Falhas (TBFs)[/yellow]")
+        console.print("[yellow]   SEQUENCIAIS do mesmo item, em ordem cronológica.[/yellow]")
+        console.print("[yellow]   NÃO são amostras independentes de diferentes peças.[/yellow]")
+        console.print("[yellow]   Verifique se os dados estão na ordem correta antes de prosseguir.[/yellow]")
+        console.print()
+        console.print("   Situações de uso correto de --repairable:")
+        console.print("   • Motor rebobinado (mesmo motor, múltiplas intervenções)")
+        console.print("   • Bomba recondicionada sem substituição do conjunto")
+        console.print("   • Qualquer item reparado sem restauração ao estado novo")
+        console.print()
+        console.print("   Para componentes SUBSTITUÍDOS na falha (rolamento, selo, válvula),")
+        console.print("   use --repairable False com TTFs como amostras de vida independentes.")
+        console.print()
+        if not typer.confirm("   Os TTFs estão na semântica correta (TBFs sequenciais)?", default=True):
+            console.print("[red]Operação cancelada. Revise os dados antes de prosseguir.[/red]")
+            raise typer.Exit(1)
+        console.print()
+
+    if repairable and suspended_list:
+        console.print("[red bold]✗  ERRO: --suspended não é aplicável a blocos reparáveis.[/red bold]")
+        console.print("[red]   Censura (right-censored) não tem significado em processos NHPP.[/red]")
+        console.print("[red]   Remova --suspended ou use --repairable False.[/red]")
+        raise typer.Exit(1)
+
     _req("POST", f"/systems/{system}/blocks", json={
-        "name": name, "ttf": ttf_list,
+        "name": name, "ttf": ttf_list, "suspended": suspended_list,
         "repairable": repairable, "repair_times": rt_list,
         "feasibility": feasibility, "r_max": r_max,
+        "custo_pmm": custo_pmm, "codigo_bom": codigo_bom,
     })
     tag = "[yellow]reparável[/yellow]" if repairable else "não reparável"
-    console.print(f"[green]✓ Bloco '{name}' ({tag}, feasibility={feasibility}, r_max={r_max}) adicionado.[/green]")
+    custo_str = f"  R$ {custo_pmm:,.2f}" if custo_pmm else ""
+    console.print(f"[green]✓ Bloco '{name}' ({tag}, feasibility={feasibility}){custo_str} adicionado.[/green]")
+
+
+@block_app.command("append-ttf")
+def block_append_ttf(
+    block:  str = typer.Argument(..., help="Nome do bloco"),
+    system: str = typer.Option(..., "--system", "-s"),
+    ttf:    str = typer.Option(..., "--ttf", "-t", help="Novos TTFs separados por vírgula"),
+):
+    """Acrescenta novos TTFs ao histórico direto de um bloco."""
+    try:
+        ttf_list = [float(x.strip()) for x in ttf.split(",")]
+    except ValueError:
+        console.print("[red][ERROR] TTFs devem ser números separados por vírgula.[/red]")
+        raise typer.Exit(1)
+
+    data = _req("PATCH", f"/systems/{system}/blocks/{block}/ttf", json={"ttf": ttf_list})
+    total = len(data["ttf"])
+    kind = "reparável" if data.get("repairable") else "não reparável"
+    console.print(
+        f"[green]✓ {len(ttf_list)} TTF(s) adicionado(s) ao bloco '{block}' "
+        f"({kind}). Total: {total} registros.[/green]"
+    )
+    if data.get("repairable"):
+        console.print("[dim]No próximo rbd calc, o Crow-AMSAA será reajustado com a série atualizada.[/dim]")
+
+
+@block_app.command("update-cost")
+def block_update_cost(
+    block:      str            = typer.Argument(..., help="Nome do bloco"),
+    system:     str            = typer.Option(...,   "--system",     "-s"),
+    custo_pmm:  float          = typer.Option(...,   "--custo-pmm",  help="Novo custo PMM (R$)"),
+    codigo_bom: Optional[str]  = typer.Option(None,  "--codigo-bom", help="Código no BOM"),
+):
+    """Atualiza o custo PMM de um bloco existente."""
+    _req("PATCH", f"/systems/{system}/blocks/{block}/cost",
+         json={"custo_pmm": custo_pmm, "codigo_bom": codigo_bom})
+    console.print(f"[green]✓ Custo de '{block}' atualizado: R$ {custo_pmm:,.2f}[/green]")
+
+
+
+# Critérios objetivos para derivar feasibility
+# Cada critério contribui com um peso — soma resulta em feasibility [0, 1)
+_FEASIBILITY_CRITERIA = [
+    {
+        "key":      "spare_parts",
+        "question": "Disponibilidade de sobressalente",
+        "options":  ["Em estoque (pronto)", "Prazo curto (<1 semana)", "Prazo longo (>1 semana)", "Sob encomenda / único fornecedor"],
+        "weights":  [0.00, 0.05, 0.15, 0.30],
+    },
+    {
+        "key":      "plant_shutdown",
+        "question": "Requer parada de planta ou equipamento crítico",
+        "options":  ["Não — intervenção em operação", "Parada programada de curta duração", "Parada longa ou não planejável"],
+        "weights":  [0.00, 0.10, 0.25],
+    },
+    {
+        "key":      "specialization",
+        "question": "Especialização necessária para o serviço",
+        "options":  ["Equipe própria treinada", "Terceiro com contrato ativo", "Terceiro especializado / mobilização longa"],
+        "weights":  [0.00, 0.10, 0.20],
+    },
+    {
+        "key":      "relative_cost",
+        "question": "Custo estimado da intervenção em relação ao custo do componente",
+        "options":  ["< 10% do custo", "10% a 50% do custo", "> 50% do custo"],
+        "weights":  [0.00, 0.08, 0.15],
+    },
+    {
+        "key":      "history",
+        "question": "Histórico de melhoria bem-sucedida neste componente",
+        "options":  ["Sim — melhoria comprovada em intervenções anteriores", "Sem histórico relevante", "Tentativas anteriores sem sucesso"],
+        "weights":  [-0.05, 0.00, 0.10],
+    },
+]
+
+
+def _run_feasibility_questionnaire(block_name: str) -> tuple[float, dict]:
+    """
+    Guia o usuário pelo questionário de ancoragem e retorna
+    (feasibility_calculado, criteria_breakdown).
+    """
+    console.print()
+    console.rule(f"[bold cyan]Questionário de Feasibility — {block_name}[/bold cyan]")
+    console.print("  Responda cada critério para derivar o feasibility de forma objetiva.")
+    console.print("  O valor final será calculado automaticamente.")
+    console.print()
+
+    total    = 0.0
+    breakdown = {}
+
+    for crit in _FEASIBILITY_CRITERIA:
+        console.print(f"  [bold]{crit['question']}[/bold]")
+        for i, opt in enumerate(crit["options"]):
+            w = crit["weights"][i]
+            sign = f"+{w:.2f}" if w >= 0 else f"{w:.2f}"
+            console.print(f"    [{i+1}] {opt}  [dim]({sign})[/dim]")
+
+        while True:
+            raw = typer.prompt(f"  Escolha (1-{len(crit['options'])})")
+            try:
+                idx = int(raw) - 1
+                if 0 <= idx < len(crit["options"]):
+                    break
+            except ValueError:
+                pass
+            console.print(f"  [red]Digite um número entre 1 e {len(crit['options'])}.[/red]")
+
+        weight = crit["weights"][idx]
+        total += weight
+        breakdown[crit["key"]] = {
+            "option":  crit["options"][idx],
+            "weight":  weight,
+        }
+        console.print()
+
+    # Clamp em [0.0, 0.95]
+    feasibility = max(0.0, min(0.95, total))
+    return feasibility, breakdown
+
+
+@block_app.command("update-feasibility")
+def block_update_feasibility(
+    block:       str            = typer.Argument(..., help="Nome do bloco"),
+    system:      str            = typer.Option(...,   "--system", "-s"),
+    value:       Optional[float]= typer.Option(None,  "--value",  "-v",
+                                  help="Valor direto de feasibility [0, 1). "
+                                       "Se omitido, inicia o questionário de ancoragem."),
+):
+    """
+    Atualiza o feasibility de um bloco.
+
+    Sem --value: inicia questionário interativo com critérios objetivos
+    (disponibilidade de sobressalente, parada necessária, especialização,
+    custo relativo, histórico de melhoria).
+
+    Com --value: aceita o número diretamente — use quando já tem o valor
+    derivado externamente ou quer forçar um valor específico.
+
+    O feasibility afeta diretamente rbd optimize e rbd arinc-ic.
+    Atualize sempre que houver mudança operacional relevante:
+    novo fornecedor, novo contrato de manutenção, treinamento da equipe, etc.
+    """
+    criteria_breakdown = None
+
+    if value is None:
+        # Modo interativo — questionário de ancoragem
+        feasibility, criteria_breakdown = _run_feasibility_questionnaire(block)
+        console.print(f"  [bold]Feasibility calculado: {feasibility:.2f}[/bold]")
+        console.print()
+        console.print("  Decomposição por critério:")
+        for k, v in criteria_breakdown.items():
+            sign = f"+{v['weight']:.2f}" if v["weight"] >= 0 else f"{v['weight']:.2f}"
+            console.print(f"    {k:<20} {v['option']:<45} [{sign}]")
+        console.print()
+
+        if not typer.confirm(f"  Confirmar feasibility={feasibility:.2f} para '{block}'?", default=True):
+            console.print("[yellow]Operação cancelada.[/yellow]")
+            raise typer.Exit(0)
+    else:
+        if not (0.0 <= value < 1.0):
+            console.print("[red][ERROR] feasibility deve estar em [0, 1).[/red]")
+            raise typer.Exit(1)
+        feasibility = value
+
+    _req("PATCH", f"/systems/{system}/blocks/{block}/feasibility",
+         json={"feasibility": feasibility, "criteria_breakdown": criteria_breakdown})
+    console.print(f"[green]✓ Feasibility de '{block}' atualizado para {feasibility:.2f}.[/green]")
+    if feasibility > 0.75:
+        console.print(f"[yellow]  ⚠  feasibility={feasibility:.2f} > 0.75 — este bloco será excluído "
+                      f"do arinc-ic com f_max padrão (0.75).[/yellow]")
 
 
 @block_app.command("history")
@@ -142,33 +360,27 @@ def block_history(
         show_lines=True,
     )
     for sn in data:
-        c_c = "green" if sn["R_t"]           >= 0.9 else "yellow" if sn["R_t"]           >= 0.7 else "red"
-        c_e = "green" if sn["R_equipamento"] >= 0.9 else "yellow" if sn["R_equipamento"] >= 0.7 else "red"
-        c_s = "green" if sn["R_sistema"]     >= 0.9 else "yellow" if sn["R_sistema"]     >= 0.7 else "red"
+        r_componente = sn.get("R_componente")
+        r_equipamento = sn.get("R_equipamento")
+        r_sistema = sn.get("R_sistema")
+        timestamp = sn.get("time", "")
+        t_analise = sn.get("t_analise", "")
+
+        c_c = _color(r_componente or 0.0)
+        c_e = _color(r_equipamento or 0.0)
+        c_s = _color(r_sistema or 0.0)
         t_hist.add_row(
-            sn["timestamp"][:19].replace("T", " "),
-            str(sn["t"]),
-            f"[{c_c}]{sn['R_t']:.4f}[/{c_c}]",
-            f"[{c_e}]{sn['R_equipamento']:.4f}[/{c_e}]",
-            f"[{c_s}]{sn['R_sistema']:.4f}[/{c_s}]",
-            f"{sn['mttf']:.1f}",
-            f"{sn['birnbaum_importance']:.4f}",
-            f"{sn['criticality_importance']:.4f}",
-            sn["dist"],
+            str(timestamp)[:19].replace("T", " "),
+            str(t_analise),
+            f"[{c_c}]{r_componente:.4f}[/{c_c}]" if r_componente is not None else "—",
+            f"[{c_e}]{r_equipamento:.4f}[/{c_e}]" if r_equipamento is not None else "—",
+            f"[{c_s}]{r_sistema:.4f}[/{c_s}]" if r_sistema is not None else "—",
+            f"{sn['mttf']:.1f}" if sn.get("mttf") is not None else "—",
+            f"{sn['birnbaum_importance']:.4f}" if sn.get("birnbaum_importance") is not None else "—",
+            f"{sn['criticality_importance']:.4f}" if sn.get("criticality_importance") is not None else "—",
+            sn.get("dist", "—"),
         )
     console.print(t_hist)
-    """Lista blocos de um sistema."""
-    data = _req("GET", f"/systems/{system}/blocks")
-    if not data:
-        console.print("[yellow]Nenhum bloco encontrado.[/yellow]")
-        return
-    t = Table("Bloco", "TTFs", "N")
-    for b in data:
-        ttfs = ", ".join(str(v) for v in b["ttf"][:5])
-        if len(b["ttf"]) > 5:
-            ttfs += f" ... (+{len(b['ttf'])-5})"
-        t.add_row(b["name"], ttfs, str(len(b["ttf"])))
-    console.print(t)
 
 
 @block_app.command("connect")
@@ -184,10 +396,11 @@ def block_connect(
 
 @block_app.command("mode-add")
 def mode_add(
-    block:  str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
-    name:   str = typer.Option(..., "--name",   "-n", help="Nome do modo de falha"),
-    ttf:    str = typer.Option(..., "--ttf",    "-t", help="TTFs separados por vírgula"),
+    block:     str           = typer.Argument(..., help="Nome do bloco"),
+    system:    str           = typer.Option(...,  "--system",    "-s"),
+    name:      str           = typer.Option(...,  "--name",      "-n", help="Nome do modo de falha"),
+    ttf:       str           = typer.Option(...,  "--ttf",       "-t", help="TTFs separados por vírgula"),
+    suspended: Optional[str] = typer.Option(None, "--suspended",       help="Tempos right-censored separados por vírgula"),
 ):
     """Adiciona um modo de falha a um bloco."""
     try:
@@ -195,9 +408,19 @@ def mode_add(
     except ValueError:
         console.print("[red][ERROR] TTFs devem ser números separados por vírgula.[/red]")
         raise typer.Exit(1)
+
+    suspended_list = []
+    if suspended:
+        try:
+            suspended_list = [float(x.strip()) for x in suspended.split(",")]
+        except ValueError:
+            console.print("[red][ERROR] Suspensões devem ser números separados por vírgula.[/red]")
+            raise typer.Exit(1)
+
     _req("POST", f"/systems/{system}/blocks/{block}/modes",
-         json={"name": name, "ttf": ttf_list})
-    console.print(f"[green]✓ Modo '{name}' adicionado ao bloco '{block}'.[/green]")
+         json={"name": name, "ttf": ttf_list, "suspended": suspended_list})
+    n_sus = f" + {len(suspended_list)} suspensões" if suspended_list else ""
+    console.print(f"[green]✓ Modo '{name}' adicionado ao bloco '{block}' ({len(ttf_list)} TTFs{n_sus}).[/green]")
 
 
 @block_app.command("mode-list")
@@ -306,6 +529,19 @@ def gate_connect(
 # CALC
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ─────────────────────────────────────────────────────────────────────────────
+# HELPERS DE FORMATAÇÃO
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _color(r: float) -> str:
+    return "green" if r >= 0.9 else "yellow" if r >= 0.7 else "red"
+
+
+def _bar(r: float, width: int = 25) -> str:
+    filled = int(r * width)
+    return "█" * filled + "░" * (width - filled)
+
+
 @app.command()
 def calc(
     system: str           = typer.Argument(...,  help="Nome do sistema"),
@@ -319,11 +555,6 @@ def calc(
         params["curve"] = curve
 
     data = _req("GET", f"/systems/{system}/calc", params=params)
-
-
-    def _bar(r: float, width: int = 25) -> str:
-        filled = int(r * width)
-        return "█" * filled + "░" * (width - filled)
 
     console.rule(f"[bold cyan]RBD — {data['system']}[/bold cyan]")
 
@@ -438,11 +669,38 @@ def calc(
         console.print(t_curve)
 
 
-def _color(r: float) -> str:
-    return "green" if r >= 0.9 else "yellow" if r >= 0.7 else "red"
+@app.command()
+def summary(
+    system: str   = typer.Argument(...,       help="Nome do estudo/sistema"),
+    t:      float = typer.Option(..., "--t",  help="Instante t para R(t)"),
+):
+    """Visão hierárquica do sistema por equipamento."""
+    data = _req("GET", f"/systems/{system}/summary", params={"t": t})
 
-if __name__ == "__main__":
-    app()
+    console.rule(f"[bold cyan]Sumário — {data['system']}  t={t}h[/bold cyan]")
+
+    R_sys = data["R_sistema"]
+    c_sys = _color(R_sys)
+    console.print(f"  R_sistema = [{c_sys}]{R_sys:.6f} ({R_sys*100:.4f}%)[/{c_sys}]\n")
+
+    def render(node: dict, indent: int = 0):
+        pad  = "  " * indent
+        pad2 = "  " * (indent + 1)
+        c = _color(node["R_t"])
+        gate_label = {"series": "SÉRIE", "parallel": "PARALELO", "koon": "k/n"}.get(node["gate_type"], node["gate_type"].upper())
+        console.print(f"{pad}[bold cyan]◆ {node['name']}[/bold cyan]  [{gate_label}]  R=[{c}]{node['R_t']:.4f}[/{c}]")
+
+        for b in node.get("blocks", []):
+            cb = _color(b["R_t"])
+            console.print(f"{pad2}■ [bold]{b['name']}[/bold]  R=[{cb}]{b['R_t']:.4f}[/{cb}]  {b['dist']}")
+            for fm in b.get("failure_modes", []):
+                cf = _color(fm["R_t"])
+                console.print(f"{pad2}  ◦ {fm['name']:<22} R=[{cf}]{fm['R_t']:.4f}[/{cf}]  {fm['dist']}")
+
+        for child in node.get("children", []):
+            render(child, indent + 1)
+
+    render(data["root"])
 
 
 @app.command()
@@ -469,13 +727,16 @@ def criteria(
     t_crit = Table(
         "Rank", "Componente",
         "R(t)", "F(t)", "MTTF", f"B{bx:.0f} Life",
-        "λ(t)", "IB", "CI",
+        "λ(t)", "IB", "CI", "Feasibility",
         show_lines=True, title="Critérios para PROMETHEE II"
     )
 
     for rank, comp in enumerate(data["components"], 1):
         ic = "red" if rank == 1 else "yellow" if rank == 2 else "white"
         c  = _color(comp["R_t"])
+        feas     = comp.get("feasibility", None)
+        feas_str = f"{feas:.2f}" if feas is not None else "—"
+        c_feas   = "red" if feas and feas > 0.75 else "yellow" if feas and feas > 0.5 else "green"
         t_crit.add_row(
             f"[{ic}]#{rank}[/{ic}]",
             comp["component"],
@@ -486,6 +747,7 @@ def criteria(
             f"{comp['hazard_t']:.2e}",
             f"{comp['birnbaum_importance']:.4f}",
             f"[{ic}]{comp['criticality_importance']:.4f}[/{ic}]",
+            f"[{c_feas}]{feas_str}[/{c_feas}]",
         )
     console.print(t_crit)
     console.print()
@@ -536,6 +798,45 @@ def optimize(
         console.print("[red]⚠  Meta não atingível. Considere reduzir R_meta ou revisar o projeto do sistema.[/red]")
 
 
+@app.command()
+def bocpd(
+    system:        str   = typer.Argument(...,                   help="Nome do sistema"),
+    block:         str   = typer.Option(...,  "--block",  "-b",  help="Nome do bloco"),
+    metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
+                                        help="criticality_importance | birnbaum_importance | R_componente | mttf"),
+    hazard_lambda: float = typer.Option(50.0, "--lambda",        help="Duração esperada do run (nº observações)"),
+):
+    """Detecta mudanças de regime de degradação (BOCPD) na série temporal de um bloco."""
+    data = _req("GET", f"/systems/{system}/blocks/{block}/bocpd",
+                params={"metric": metric, "hazard_lambda": hazard_lambda})
+
+    console.rule(f"[bold cyan]BOCPD — {block} ({system})  métrica={metric}[/bold cyan]")
+    console.print(f"  Pontos analisados : {data['n_points']}")
+    console.print(f"  λ hazard          : {data['hazard_lambda']}")
+    console.print(f"  Changepoints      : {data['n_changepoints']}")
+
+    if data["detected"]:
+        console.print(f"  Detectados em t   : {data['detected']}")
+    else:
+        console.print("  [green]Nenhum changepoint detectado — regime estável.[/green]")
+
+    console.print()
+    if data["regimes"]:
+        t_reg = Table("Regime", "Início", "Fim", "N", "Média", "Std", "Tendência", show_lines=True)
+        for i, r in enumerate(data["regimes"]):
+            trend_color = "green" if r["trend"] == "caindo" else "red" if r["trend"] == "subindo" else "yellow"
+            t_reg.add_row(
+                f"#{i+1}",
+                str(r["start"]), str(r["end"]), str(r["n"]),
+                f"{r['mean']:.4f}", f"{r['std']:.4f}",
+                f"[{trend_color}]{r['trend']}[/{trend_color}]",
+            )
+        console.print(t_reg)
+        console.print()
+        console.print("[dim]Tendência crescente em CI = componente ficando mais crítico.[/dim]")
+        console.print("[dim]Tendência decrescente em CI = componente melhorando no contexto do sistema.[/dim]")
+
+
 @app.command("importance-curve")
 def importance_curve_cmd(
     system:   str = typer.Argument(...,            help="Nome do sistema"),
@@ -567,3 +868,362 @@ def importance_curve_cmd(
 
     console.print("[dim]Dica: use --n-points 100 para maior resolução na curva.[/dim]")
     console.print("[dim]Os dados completos estão disponíveis via GET /systems/{system}/importance-curve[/dim]")
+
+
+
+
+@app.command()
+def arinc(
+    system:      str   = typer.Argument(...,            help="Nome do sistema"),
+    t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
+    mtbf_target: float = typer.Option(...,  "--mtbf-target", help="MTBF alvo do sistema em horas (ex: 2000)"),
+):
+    """Alocação ARINC clássica — distribui requisito de MTBF pelo histórico de falhas."""
+    data = _req("GET", f"/systems/{system}/arinc",
+                params={"t": t, "mtbf_target": mtbf_target})
+
+    console.rule(f"[bold cyan]Alocação ARINC — {data['system']}  t={t}h[/bold cyan]")
+
+    console.print(f"  MTBF alvo sistema    = {data['mtbf_system_req']:,.0f} h")
+    console.print(f"  λ alvo sistema       = {data['lambda_system_req']:.4e} f/h")
+    console.print(f"  MTBF histórico impl. = {data['mtbf_system_hist']:,.0f} h")
+    console.print(f"  λ histórica sistema  = {data['lambda_system_hist']:.4e} f/h")
+    console.print()
+
+    t_arinc = Table(
+        "Rank", "Bloco", "λ histórica", "Peso", "λ alvo",
+        "MTBF atual", "MTBF alvo", "Gap",
+        show_lines=True,
+    )
+    for rank, b in enumerate(data["blocks"], 1):
+        gap     = b["gap"]
+        c_gap   = "green" if gap <= 0 else "red"
+        ic      = "red" if rank == 1 else "yellow" if rank == 2 else "white"
+        t_arinc.add_row(
+            f"[{ic}]#{rank}[/{ic}]",
+            b["name"],
+            f"{b['lambda_hist']:.4e}",
+            f"{b['weight']:.4f}",
+            f"{b['lambda_target']:.4e}",
+            f"{b['mtbf_current']:,.0f} h",
+            f"{b['mtbf_target']:,.0f} h",
+            f"[{c_gap}]{gap:+,.0f} h[/{c_gap}]",
+        )
+    console.print(t_arinc)
+    console.print()
+    console.print("[dim]Gap > 0 → MTBF alvo acima do atual — revisar periodicidade do plano PM[/dim]")
+    console.print("[dim]Gap < 0 → MTBF alvo abaixo do atual — pode relaxar frequência de manutenção[/dim]")
+    console.print()
+    console.print("[dim]Para alocação com Criticality Importance e Feasibility: rbd arinc-ic[/dim]")
+
+
+@app.command("arinc-ic")
+def arinc_ic(
+    system:      str   = typer.Argument(...,            help="Nome do sistema"),
+    t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
+    mtbf_target: float = typer.Option(...,  "--mtbf-target", help="MTBF alvo do sistema em horas (ex: 2000)"),
+    f_max:       float = typer.Option(0.75, "--f-max",  help="Limiar de feasibility — blocos acima são excluídos (padrão 0.75)"),
+):
+    """Alocação ARINC-IC — pondera por Criticality Importance e Feasibility."""
+    data = _req("GET", f"/systems/{system}/arinc-ic",
+                params={"t": t, "mtbf_target": mtbf_target, "f_max": f_max})
+
+    console.rule(f"[bold cyan]Alocação ARINC-IC — {data['system']}  t={t}h[/bold cyan]")
+
+    c_sys = _color(data["R_system"])
+    console.print(f"  R_sistema        = [{c_sys}]{data['R_system']:.4f}[/{c_sys}]")
+    console.print(f"  MTBF alvo sistema= {data['mtbf_system_req']:,.0f} h")
+    console.print(f"  Limiar feasibility= {data['feasibility_threshold']}")
+    console.print()
+
+    # ── Blocos ativos ────────────────────────────────────────────────────
+    actives = data["blocks_active"]
+    if actives:
+        console.print(f"[bold]Blocos elegíveis ({len(actives)}):[/bold]")
+        t_act = Table(
+            "Rank", "Bloco", "CI(t)", "Feas", "Peso",
+            "MTBF atual", "MTBF alvo", "Gap PM",
+            "R atual", "R alvo", "ΔR", "CAPEX?",
+            show_lines=True,
+        )
+        for rank, b in enumerate(actives, 1):
+            # só exibe com destaque blocos com peso significativo
+            ic = "red" if rank == 1 else "yellow" if rank == 2 else "white"
+            gap     = b["mtbf_gap"]
+            delta_r = b["delta_R"]
+            c_gap   = "green" if gap <= 0 else "red"
+            c_dr    = "red" if b["capex_signal"] else "green" if delta_r <= 0 else "yellow"
+            capex   = "[red]SIM[/red]" if b["capex_signal"] else "[green]não[/green]"
+            t_act.add_row(
+                f"[{ic}]#{rank}[/{ic}]",
+                b["name"],
+                f"{b['ic']:.4f}",
+                f"{b['feasibility']:.2f}",
+                f"{b['weight']:.4f}",
+                f"{b['mtbf_current']:,.0f} h",
+                f"{b['mtbf_target']:,.0f} h" if b["mtbf_target"] < 1e9 else "—",
+                f"[{c_gap}]{gap:+,.0f} h[/{c_gap}]" if abs(gap) < 1e9 else "—",
+                f"{b['R_current']:.4f}",
+                f"{b['R_target']:.4f}",
+                f"[{c_dr}]{delta_r:+.4f}[/{c_dr}]",
+                capex,
+            )
+        console.print(t_act)
+        console.print()
+
+        # Interpretações detalhadas
+        console.rule("[dim]Interpretações[/dim]")
+        for b in actives:
+            if b["weight"] < 1e-6:
+                continue  # omite blocos sem peso — já explicado na tabela
+            ic_label = "red" if b["ic"] > 0.5 else "yellow" if b["ic"] > 0.1 else "white"
+            console.print(f"  [bold][{ic_label}]{b['name']}[/{ic_label}][/bold]  "
+                          f"(CI={b['ic']:.4f}, peso={b['weight']:.4f})")
+            console.print(f"    [cyan]PM:[/cyan]      {b['pm_interpretation']}")
+            console.print(f"    [magenta]Projeto:[/magenta] {b['project_interpretation']}")
+            console.print()
+
+    # ── Blocos excluídos ─────────────────────────────────────────────────
+    excluded = data["blocks_excluded"]
+    if excluded:
+        console.print()
+        console.print(f"[yellow]Blocos excluídos por feasibility > {data['feasibility_threshold']} ({len(excluded)}):[/yellow]")
+        t_exc = Table("Bloco", "Feasibility", "CI(t)", "Motivo", show_lines=False)
+        for b in excluded:
+            t_exc.add_row(
+                b["name"],
+                f"{b['feasibility']:.2f}",
+                f"{b['ic']:.4f}",
+                "Melhoria considerada inviável — fora do escopo de otimização",
+            )
+        console.print(t_exc)
+        console.print()
+
+    # ── Nota metodológica ────────────────────────────────────────────────
+    console.print(f"[dim]{data['method_note']}[/dim]")
+
+
+
+@app.command()
+def simulate(
+    system:     str   = typer.Argument(...,              help="Nome do sistema"),
+    T:          float = typer.Option(...,  "--T",        help="Horizonte de simulação em horas (ex: 8760 = 1 ano)"),
+    n_sim:      int   = typer.Option(10_000, "--n-sim",  help="Número de iterações MCS (padrão 10.000)"),
+    n_points:   int   = typer.Option(50,   "--n-points", help="Pontos nas curvas R(t) e A(t)"),
+    confidence: float = typer.Option(0.90, "--confidence", help="Nível do IC (padrão 0.90)"),
+    workers:    int   = typer.Option(-1,   "--workers",  help="Workers paralelos (-1 = todos os cores)"),
+    seed:       Optional[int] = typer.Option(None, "--seed", help="Semente para reprodutibilidade"),
+):
+    """Simulação RAM via Monte Carlo — R(t), A(t), M(t), ENF com IC."""
+    params: dict = {
+        "T_missao":   T,
+        "n_sim":      n_sim,
+        "n_points":   n_points,
+        "confidence": confidence,
+        "n_workers":  workers,
+    }
+    if seed is not None:
+        params["seed"] = seed
+
+    console.print(f"[dim]Rodando MCS: N={n_sim:,} iterações, T={T:.0f}h, workers={workers}...[/dim]")
+    data = _req("GET", f"/systems/{system}/simulate", params=params)
+
+    ic_pct = int(data["confidence"] * 100)
+
+    console.rule(f"[bold cyan]Simulação RAM — {data['system']}  T={data['T_missao']:.0f}h[/bold cyan]")
+
+    # ── Cabeçalho ────────────────────────────────────────────────────────────
+    c_a = _color(data["A_mean"])
+    console.print(f"  Iterações  : {data['n_sim']:,}  |  Workers: {data['n_workers']}  |  Tempo: {data['elapsed_s']:.2f}s")
+    console.print(f"  IC         : {ic_pct}%  (percentis {(1-data['confidence'])/2*100:.1f}% / {(1-(1-data['confidence'])/2)*100:.1f}%)")
+    console.print()
+
+    # ── Disponibilidade ───────────────────────────────────────────────────────
+    console.print(f"  [bold]Disponibilidade média (sistema):[/bold]")
+    console.print(f"  A_mean = [{c_a}]{data['A_mean']*100:.4f}%[/{c_a}]  "
+                  f"IC{ic_pct}% = [{data['A_p_lo']*100:.4f}%, {data['A_p_hi']*100:.4f}%]  "
+                  f"{_bar(data['A_mean'])}")
+    console.print()
+
+    # ── ENF e MTTR ────────────────────────────────────────────────────────────
+    console.print(f"  ENF sistema    = {data['ENF_system']:.2f} falhas em {data['T_missao']:.0f}h")
+    console.print(f"  MTTR simulado  = {data['MTTR_sim']:.1f} h")
+    console.print()
+
+    # ── Por bloco ────────────────────────────────────────────────────────────
+    console.rule("[dim]Por componente[/dim]")
+    t_blk = Table(
+        "Rank", "Componente",
+        "MTTF sim", "MTTF analítico", "Δ%",
+        "ENF", "Downtime contrib.",
+        show_lines=True,
+    )
+    for rank, b in enumerate(data["blocks"], 1):
+        ic  = "red" if rank == 1 else "yellow" if rank == 2 else "white"
+        mttf_s = f"{b['mttf_sim']:,.0f} h" if b["mttf_sim"] else "∞"
+        delta  = b["mttf_delta_pct"]
+        c_d    = "red" if delta is not None and delta > 30 else "yellow" if delta is not None and delta > 10 else "green"
+        delta_s = f"[{c_d}]{delta:.1f}%[/{c_d}]" if delta is not None else "—"
+        t_blk.add_row(
+            f"[{ic}]#{rank}[/{ic}]",
+            b["name"],
+            mttf_s,
+            f"{b['mttf_analytic']:,.0f} h",
+            delta_s,
+            f"{b['enf']:.3f}",
+            f"{b['downtime_contrib_pct']:.1f}%",
+        )
+    console.print(t_blk)
+    console.print()
+
+    # ── Curva R(t) e A(t) — amostra de pontos ────────────────────────────────
+    console.rule("[dim]Curvas R(t) e A(t)[/dim]")
+    t_pts  = data["t_points"]
+    r_mean = data["R_mean"]
+    a_mean = data["A_mean_curve"]
+    r_plo  = data["R_p_lo"]
+    r_phi  = data["R_p_hi"]
+
+    # Seleciona ~8 pontos representativos
+    step  = max(1, len(t_pts) // 8)
+    idxs  = list(range(0, len(t_pts), step)) + [len(t_pts) - 1]
+    idxs  = sorted(set(idxs))
+
+    t_curve = Table(f"t (h)", f"R_mean", f"IC{ic_pct}% R", "A_mean", show_lines=False)
+    for idx in idxs:
+        c = _color(r_mean[idx])
+        t_curve.add_row(
+            f"{t_pts[idx]:,.0f}",
+            f"[{c}]{r_mean[idx]:.4f}[/{c}]",
+            f"[{c_a}][{r_plo[idx]:.4f}, {r_phi[idx]:.4f}][/{c_a}]",
+            f"{a_mean[idx]:.4f}",
+        )
+    console.print(t_curve)
+    console.print()
+
+    # ── M(t) — percentis de reparo ────────────────────────────────────────────
+    if data.get("M_cdf_times") and len(data["M_cdf_times"]) > 1:
+        console.rule("[dim]Maintainability M(t)[/dim]")
+        m_times  = data["M_cdf_times"]
+        m_values = data["M_cdf_values"]
+        # Interpola percentis 50, 80, 90, 95
+        t_m = Table("Percentil", "TTR (h)", show_lines=False)
+        for pct in [0.50, 0.80, 0.90, 0.95]:
+            idx = min(range(len(m_values)), key=lambda i: abs(m_values[i] - pct))
+            t_m.add_row(f"M{int(pct*100)}", f"{m_times[idx]:.1f} h")
+        console.print(t_m)
+        console.print()
+
+    console.print(f"[dim]{data['method_note']}[/dim]")
+
+
+
+@app.command()
+def diagram(
+    system: str            = typer.Argument(..., help="Nome do sistema"),
+    t:      float          = typer.Option(...,   "--t",      help="Instante t para métricas R(t)"),
+    output: Optional[str]  = typer.Option(None,  "--output", "-o",
+                             help="Arquivo de saída .svg (padrão: {system}_t{t}.svg)"),
+):
+    """Gera diagrama RBD em SVG — retângulos com métricas e colorização por R(t)."""
+    import os
+    out_file = output or f"{system}_t{int(t)}.svg"
+
+    console.print(f"[dim]Gerando diagrama RBD para {system} em t={t:.0f}h...[/dim]")
+
+    import httpx
+    from dotenv import load_dotenv
+    load_dotenv()
+    api_url = os.getenv("API_URL", "http://localhost:8000")
+
+    try:
+        r = httpx.get(f"{api_url}/systems/{system}/diagram",
+                      params={"t": t}, timeout=30)
+    except httpx.ConnectError:
+        console.print(f"[red][ERROR] Não foi possível conectar à API em {api_url}[/red]")
+        raise typer.Exit(1)
+
+    if not r.is_success:
+        try:
+            detail = r.json().get("detail", r.text)
+        except Exception:
+            detail = r.text or f"HTTP {r.status_code}"
+        console.print(f"[red][ERROR] {detail}[/red]")
+        raise typer.Exit(1)
+
+    with open(out_file, "w", encoding="utf-8") as f:
+        f.write(r.text)
+
+    console.print(f"[green]✓ Diagrama salvo em: {out_file}[/green]")
+    console.print(f"[dim]  Abra em qualquer navegador ou visualizador SVG.[/dim]")
+    console.print(f"[dim]  Para PDF: inkscape --export-pdf={out_file.replace('.svg','.pdf')} {out_file}[/dim]")
+
+
+
+@app.command()
+def report(
+    system:      str            = typer.Argument(...,            help="Nome do sistema"),
+    t:           float          = typer.Option(...,  "--t",      help="Instante t para avaliação"),
+    mtbf_target: Optional[float]= typer.Option(None, "--mtbf-target", help="MTBF alvo para ARINC-IC (opcional)"),
+    f_max:       float          = typer.Option(0.75, "--f-max",  help="Limiar feasibility ARINC-IC"),
+    n_sim:       int            = typer.Option(0,    "--n-sim",  help="Iterações MCS (0 = sem simulação)"),
+    analyst:     str            = typer.Option("",   "--analyst",help="Nome do analista"),
+    company:     str            = typer.Option("",   "--company",help="Empresa / Unidade"),
+    output:      Optional[str]  = typer.Option(None, "--output", "-o",
+                                  help="Arquivo PDF de saída (padrão: {system}_t{t}.pdf)"),
+):
+    """Gera relatório PDF completo — diagrama RBD, métricas, ARINC-IC e simulação RAM."""
+    import os
+    out_file = output or f"{system}_t{int(t)}.pdf"
+
+    params: dict = {"t": t, "f_max": f_max, "n_sim": n_sim}
+    if mtbf_target:
+        params["mtbf_target"] = mtbf_target
+    if analyst:
+        params["analyst"] = analyst
+    if company:
+        params["company"] = company
+
+    sections = ["diagrama", "métricas"]
+    if mtbf_target:
+        sections.append("ARINC-IC")
+    if n_sim > 0:
+        sections.append(f"RAM N={n_sim:,}")
+
+    console.print(f"[dim]Gerando relatório: {' + '.join(sections)}...[/dim]")
+    if n_sim > 0:
+        console.print(f"[dim]Simulação MCS em andamento ({n_sim:,} iterações)...[/dim]")
+
+    import httpx
+    from dotenv import load_dotenv
+    load_dotenv()
+    api_url = os.getenv("API_URL", "http://localhost:8000")
+
+    try:
+        r = httpx.get(
+            f"{api_url}/systems/{system}/report",
+            params=params,
+            timeout=300,   # simulação pode demorar
+        )
+    except httpx.ConnectError:
+        console.print(f"[red][ERROR] Não foi possível conectar à API em {api_url}[/red]")
+        raise typer.Exit(1)
+
+    if not r.is_success:
+        try:
+            detail = r.json().get("detail", r.text)
+        except Exception:
+            detail = r.text or f"HTTP {r.status_code}"
+        console.print(f"[red][ERROR] {detail}[/red]")
+        raise typer.Exit(1)
+
+    with open(out_file, "wb") as f:
+        f.write(r.content)
+
+    size_kb = len(r.content) / 1024
+    console.print(f"[green]✓ Relatório salvo em: {out_file}  ({size_kb:.1f} KB)[/green]")
+    console.print(f"  Seções: {', '.join(sections)}")
+
+
+if __name__ == "__main__":
+    app()

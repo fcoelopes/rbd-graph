@@ -2,7 +2,13 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-RUN pip install uv --no-cache-dir --break-system-packages || pip install uv --no-cache-dir --user
+RUN apt-get update && apt-get install -y \
+    libcairo2-dev \
+    pkg-config \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install uv --no-cache-dir
 
 COPY pyproject.toml .
 COPY src/ src/

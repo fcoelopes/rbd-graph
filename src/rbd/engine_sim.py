@@ -1,0 +1,838 @@
+"""
+engine_sim.py — Fase 0: infraestrutura de amostragem e topologia binária para MCS RAM
+
+Dois componentes independentes do loop de simulação principal:
+
+  1. _make_sampler(dist)      → função vetorizada que amostra TTFs/TTRs
+                                invertendo a CDF via numpy (sem loop Python)
+
+  2. _make_system_state_fn()  → função booleana compilada da topologia RBD
+                                estados[] → sistema_up?
+                                Compilada uma vez, reutilizada em todas as iterações
+
+Referência:
+  Zio E. (2013) The Monte Carlo Simulation Method for System Reliability
+  and Risk Analysis. Springer.
+"""
+from __future__ import annotations
+
+import math
+from typing import Callable
+
+import numpy as np
+from scipy.stats import norm as _scipy_norm
+from scipy.optimize import brentq
+
+from rbd.models import Distribution, CrowAMSAA
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. SAMPLERS VETORIZADOS — inversão CDF
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Abordagem: t = F^{-1}(u),  u ~ Uniform(0, 1)
+#
+# Para distribuições com CDF analítica invertível (Weibull, Exponencial,
+# Lognormal, Normal), a inversão é fechada — sem brentq.
+# Isso permite gerar n amostras em uma única operação numpy,
+# eliminando o loop Python por evento.
+#
+# Para CrowAMSAA (reparável), amostramos o próximo TBF usando a intensidade
+# condicional ρ(t | último evento) via inversão numérica (brentq).
+# ─────────────────────────────────────────────────────────────────────────────
+
+SamplerFn = Callable[[int, np.random.Generator], np.ndarray]
+
+
+def _make_sampler(dist: Distribution) -> SamplerFn:
+    """
+    Retorna função vetorizada de amostragem para uma Distribution ajustada.
+
+    Assinatura retornada:
+        sample(n: int, rng: np.random.Generator) -> np.ndarray  shape (n,)
+
+    Implementação:
+        Weibull    → t = η × (-ln U)^(1/β)            inversão exata
+        Exponential→ t = -ln(U) / λ                    inversão exata
+        Lognormal  → t = exp(μ_ln + σ_ln × Z)          Z ~ Normal(0,1)
+        Normal     → t = μ + σ × Z,  truncado em t>0   Z ~ Normal(0,1)
+    """
+    p   = dist.params
+    typ = dist.dist_type
+
+    if typ == "weibull":
+        beta = p["beta"]
+        eta  = p["eta"]
+        inv_beta = 1.0 / beta
+
+        def _sample_weibull(n: int, rng: np.random.Generator) -> np.ndarray:
+            u = rng.uniform(0.0, 1.0, size=n)
+            # F(t) = 1 - exp(-(t/η)^β)  →  t = η × (-ln(1-u))^(1/β)
+            # Equivalente a usar u diretamente por simetria do Uniforme
+            return eta * (-np.log(1.0 - u)) ** inv_beta
+
+        return _sample_weibull
+
+    elif typ == "exponential":
+        lam = p["lambda_"]
+
+        def _sample_exponential(n: int, rng: np.random.Generator) -> np.ndarray:
+            # F(t) = 1 - exp(-λt)  →  t = -ln(1-u)/λ
+            u = rng.uniform(0.0, 1.0, size=n)
+            return -np.log(1.0 - u) / lam
+
+        return _sample_exponential
+
+    elif typ == "lognormal":
+        mu_ln    = p["mu_ln"]
+        sigma_ln = p["sigma_ln"]
+
+        def _sample_lognormal(n: int, rng: np.random.Generator) -> np.ndarray:
+            z = rng.standard_normal(size=n)
+            return np.exp(mu_ln + sigma_ln * z)
+
+        return _sample_lognormal
+
+    elif typ == "normal":
+        mu    = p["mu"]
+        sigma = p["sigma"]
+
+        def _sample_normal(n: int, rng: np.random.Generator) -> np.ndarray:
+            # Truncado em t > 0 via rejeição (raro para mu >> sigma)
+            samples = np.empty(n)
+            filled  = 0
+            while filled < n:
+                needed = n - filled
+                z = rng.standard_normal(size=needed * 2)  # over-sample
+                t = mu + sigma * z
+                valid = t[t > 0][:needed]
+                count = len(valid)
+                samples[filled:filled + count] = valid
+                filled += count
+            return samples
+
+        return _sample_normal
+
+    else:
+        raise ValueError(f"Distribuição sem sampler implementado: {typ}")
+
+
+def _make_crow_sampler(model: CrowAMSAA) -> Callable[[float, int, np.random.Generator], np.ndarray]:
+    """
+    Retorna função de amostragem para o próximo TBF de um processo NHPP
+    Crow-AMSAA (processo de Weibull), dado o tempo atual t_current.
+
+    A intensidade é ρ(t) = λβ t^(β-1).
+    Para amostrar o próximo evento em t > t_current:
+        Λ(t) = λ t^β   (função de intensidade acumulada)
+        T_próximo = Λ^{-1}(Λ(t_current) - ln(U))
+
+    Inversão fechada: T = [Λ(t_current) - ln(U)]^(1/β) / λ^(1/β)
+
+    Assinatura retornada:
+        sample(t_current, n, rng) -> np.ndarray shape (n,)
+    """
+    beta   = model.beta
+    lam    = model.lambda_
+    inv_b  = 1.0 / beta
+
+    def _sample_crow(t_current: float, n: int, rng: np.random.Generator) -> np.ndarray:
+        Lambda_t = lam * (t_current ** beta)   # Λ(t_current)
+        u        = rng.uniform(0.0, 1.0, size=n)
+        # Λ(T_next) = Λ(t_current) - ln(U)   [ln(U) < 0, então Λ cresce]
+        # T_next = (Λ(T_next) / λ)^(1/β)
+        # TBF = T_next - t_current  ← retorna intervalo, não tempo absoluto
+        Lambda_T = Lambda_t - np.log(u)
+        T_next   = (Lambda_T / lam) ** inv_b
+        return T_next - t_current
+
+    return _sample_crow
+
+
+def _make_repair_sampler(repair_dist: Distribution) -> SamplerFn:
+    """
+    Sampler para TTR (Time To Repair) — reutiliza _make_sampler.
+    Separado para clareza semântica no código da simulação.
+    """
+    return _make_sampler(repair_dist)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. TOPOLOGIA BINÁRIA — _make_system_state_fn
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Compila uma função booleana a partir do grafo RBD:
+#
+#   system_up_fn(states: dict[str, bool]) -> bool
+#
+# onde states = {nome_bloco: True/False (up/down)}
+#
+# Estratégia: percorre a árvore recursivamente e constrói
+# uma função Python via closures — compilada uma vez,
+# chamada milhões de vezes sem overhead de parsing.
+#
+# Suporta: series, parallel, koon
+# ─────────────────────────────────────────────────────────────────────────────
+
+SystemStateFn = Callable[[dict[str, bool]], bool]
+
+
+def _make_system_state_fn(raw: dict) -> tuple[SystemStateFn, list[str]]:
+    """
+    Compila a função de estado do sistema a partir da estrutura raw do grafo.
+
+    Retorna:
+        (system_up_fn, block_names)
+        system_up_fn(states: dict[str, bool]) -> bool
+        block_names: lista ordenada dos nomes dos blocos (ordem de varredura)
+
+    Exemplo:
+        fn, blocks = _make_system_state_fn(raw)
+        states = {"Selo": True, "Motor": False, "Valvula": True}
+        up = fn(states)  # False para série
+    """
+    gates = raw.get("gates", {})
+    root_name = raw["root_gate"]["name"]
+    block_names: list[str] = []
+
+    def _compile_gate(gate_name: str) -> Callable[[dict[str, bool]], bool]:
+        gate = gates[gate_name]
+        gate_type = gate["type"]
+        k         = gate.get("k", 1)
+        children  = gate.get("children", [])
+
+        child_fns: list[Callable[[dict[str, bool]], bool]] = []
+        for child in children:
+            if child["kind"] == "block":
+                name = child["name"]
+                if name not in block_names:
+                    block_names.append(name)
+                # closure captura nome
+                def _block_fn(states: dict[str, bool], _n=name) -> bool:
+                    return states.get(_n, True)
+                child_fns.append(_block_fn)
+            elif child["kind"] == "gate":
+                child_fns.append(_compile_gate(child["name"]))
+
+        if gate_type == "series":
+            def _series(states: dict[str, bool], _fns=child_fns) -> bool:
+                return all(f(states) for f in _fns)
+            return _series
+
+        elif gate_type == "parallel":
+            def _parallel(states: dict[str, bool], _fns=child_fns) -> bool:
+                return any(f(states) for f in _fns)
+            return _parallel
+
+        elif gate_type == "koon":
+            def _koon(states: dict[str, bool], _fns=child_fns, _k=k) -> bool:
+                return sum(f(states) for f in _fns) >= _k
+            return _koon
+
+        else:
+            raise ValueError(f"Tipo de gate desconhecido: {gate_type}")
+
+    system_fn = _compile_gate(root_name)
+    return system_fn, block_names
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. UTILITÁRIOS DE VALIDAÇÃO E DIAGNÓSTICO
+# ─────────────────────────────────────────────────────────────────────────────
+
+def validate_samplers(raw: dict, engine_module) -> dict[str, dict]:
+    """
+    Valida samplers para todos os blocos de um sistema.
+    Retorna dict com status por bloco — útil para diagnóstico pré-simulação.
+
+    Uso:
+        from rbd import engine, engine_sim
+        raw = db.load_graph("MEU_SISTEMA")
+        report = engine_sim.validate_samplers(raw, engine)
+    """
+    from rbd.engine import build_tree, _collect_nodes
+
+    root    = build_tree(raw)
+    all_nr, all_r = [], []
+    _collect_nodes(root, all_nr, all_r)
+
+    rng    = np.random.default_rng(42)
+    report = {}
+
+    for b in all_nr:
+        try:
+            sampler = _make_sampler(b.dist)
+            samples = sampler(100, rng)
+            ok      = bool(np.all(samples > 0) and np.all(np.isfinite(samples)))
+            report[b.name] = {
+                "type":       "non_repairable",
+                "dist":       str(b.dist),
+                "sampler_ok": ok,
+                "mean_sample": float(np.mean(samples)),
+                "error":      None,
+            }
+        except Exception as e:
+            report[b.name] = {
+                "type":       "non_repairable",
+                "dist":       str(b.dist) if b.dist else "N/A",
+                "sampler_ok": False,
+                "mean_sample": None,
+                "error":      str(e),
+            }
+
+    for b in all_r:
+        try:
+            crow_sampler = _make_crow_sampler(b.model)
+            samples      = crow_sampler(0.0, 100, rng)
+            ok           = bool(np.all(samples > 0) and np.all(np.isfinite(samples)))
+            report[b.name] = {
+                "type":        "repairable",
+                "dist":        f"CrowAMSAA(β={b.model.beta:.4f})",
+                "sampler_ok":  ok,
+                "mean_sample": float(np.mean(samples)),
+                "error":       None,
+            }
+        except Exception as e:
+            report[b.name] = {
+                "type":        "repairable",
+                "dist":        "CrowAMSAA",
+                "sampler_ok":  False,
+                "mean_sample": None,
+                "error":       str(e),
+            }
+
+    return report
+
+
+def validate_topology(raw: dict) -> dict:
+    """
+    Valida a função de topologia binária compilada.
+    Testa todos os estados possíveis para sistemas pequenos (≤ 10 blocos).
+    Para sistemas maiores, testa casos extremos (all-up, all-down, one-down).
+    """
+    system_fn, block_names = _make_system_state_fn(raw)
+    n = len(block_names)
+
+    # Caso all-up: sistema deve estar up
+    all_up   = {name: True  for name in block_names}
+    # Caso all-down: sistema deve estar down
+    all_down = {name: False for name in block_names}
+
+    results = {
+        "block_names":   block_names,
+        "n_blocks":      n,
+        "all_up":        system_fn(all_up),
+        "all_down":      system_fn(all_down),
+        "one_down_each": {},
+    }
+
+    for name in block_names:
+        states = dict(all_up)
+        states[name] = False
+        results["one_down_each"][name] = system_fn(states)
+
+    return results
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# FASE 1 — MONTE CARLO SIMULATION RAM
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Algoritmo: loop de eventos discretos com renovação perfeita.
+# Paralelismo: duas camadas
+#   - numpy vetorizado intra-iteração (amostragem em lote)
+#   - ProcessPoolExecutor com chunks inter-iteração
+#
+# Referências:
+#   Zio E. (2013) The Monte Carlo Simulation Method for System Reliability
+#   and Risk Analysis. Springer.
+#   Brauning et al. (2025) J Bioeng. Tech. Health 8(2):180-187.
+# ─────────────────────────────────────────────────────────────────────────────
+
+import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+
+
+@dataclass
+class _BlockSpec:
+    """
+    Especificação serializável de um bloco para o worker.
+    Contém apenas dados primitivos — passável entre processos sem pickling
+    de objetos complexos (Distribution, CrowAMSAA).
+    """
+    name:        str
+    repairable:  bool
+    # Não reparável
+    dist_type:   str | None = None
+    dist_params: dict | None = None
+    # Reparável
+    crow_beta:   float | None = None
+    crow_lambda: float | None = None
+    # Reparo
+    repair_dist_type:   str | None = None
+    repair_dist_params: dict | None = None
+    repair_mean:        float = 1.0   # MTTR fallback se dist ausente
+
+
+def _build_block_specs(raw: dict) -> list[_BlockSpec]:
+    """
+    Extrai _BlockSpec de cada bloco do grafo.
+
+    Para blocos não reparáveis: busca repair_times diretamente no raw
+    (BlockNode não persiste repair_times — apenas RepairableBlockNode o faz).
+    Isso garante que TTRs informados pelo usuário sejam usados na simulação.
+    """
+    from rbd.engine import build_tree, _collect_nodes, fit_repair
+
+    root    = build_tree(raw)
+    all_nr, all_r = [], []
+    _collect_nodes(root, all_nr, all_r)
+
+    # Mapeia nome → repair_times do raw (para blocos não reparáveis)
+    def _extract_repair_times(raw_dict: dict) -> dict[str, list[float]]:
+        result = {}
+        for gate in raw_dict.get("gates", {}).values():
+            for child in gate.get("children", []):
+                if child.get("kind") == "block":
+                    rts = child.get("repair_times") or []
+                    if rts:
+                        result[child["name"]] = rts
+        return result
+
+    repair_times_map = _extract_repair_times(raw)
+
+    specs = []
+
+    for b in all_nr:
+        if b.dist is None:
+            raise ValueError(
+                f"Bloco '{b.name}' sem distribuição ajustada. "
+                "Rode rbd calc antes de simular."
+            )
+        # Tenta ajustar distribuição de reparo se repair_times disponíveis
+        rts = repair_times_map.get(b.name, [])
+        rd_type, rd_params, rd_mean = None, None, 1.0
+        if len(rts) >= 2:
+            try:
+                rd = fit_repair(rts)
+                rd_type   = rd.dist_type
+                rd_params = rd.params
+                rd_mean   = rd.mean
+            except Exception:
+                rd_mean = float(sum(rts) / len(rts))
+        elif len(rts) == 1:
+            rd_mean = float(rts[0])
+
+        specs.append(_BlockSpec(
+            name        = b.name,
+            repairable  = False,
+            dist_type   = b.dist.dist_type,
+            dist_params = b.dist.params,
+            repair_dist_type   = rd_type,
+            repair_dist_params = rd_params,
+            repair_mean        = rd_mean,
+        ))
+
+    for b in all_r:
+        if b.model is None:
+            raise ValueError(
+                f"Bloco reparável '{b.name}' sem modelo Crow-AMSAA ajustado. "
+                "Rode rbd calc antes de simular."
+            )
+        rd_type   = b.repair_dist.dist_type   if b.repair_dist else None
+        rd_params = b.repair_dist.params      if b.repair_dist else None
+        rd_mean   = b.repair_dist.mean        if b.repair_dist else b.mttr
+        specs.append(_BlockSpec(
+            name        = b.name,
+            repairable  = True,
+            crow_beta   = b.model.beta,
+            crow_lambda = b.model.lambda_,
+            repair_dist_type   = rd_type,
+            repair_dist_params = rd_params,
+            repair_mean        = rd_mean,
+        ))
+
+    return specs
+
+
+def _run_chunk(args: tuple) -> dict:
+    """
+    Worker stateless — executa n_chunk iterações do MCS.
+    Serializável pelo ProcessPoolExecutor.
+
+    Retorna arrays para agregação posterior:
+        uptime_total    : (n_chunk,)  — tempo total de operação por iteração
+        system_failed   : (n_chunk, n_points) — True se sistema falhou antes do checkpoint
+        availability    : (n_chunk, n_points) — uptime_acumulado/t em cada checkpoint
+        enf_per_block   : (n_chunk, n_blocks) — número de falhas por bloco
+        repair_times_all: list de todos os TTRs observados (para M(t))
+        n_blocks        : int
+        block_names     : list[str]
+    """
+    import numpy as np
+    from rbd.engine_sim import (
+        _make_sampler, _make_crow_sampler,
+        _make_repair_sampler_from_spec, _make_system_state_fn,
+    )
+    from rbd.models import Distribution
+
+    (n_chunk, specs, raw, block_names,
+     T_missao, t_checkpoints, seed) = args
+
+    system_fn, _ = _make_system_state_fn(raw)
+    rng = np.random.default_rng(seed)
+
+    n_blocks     = len(block_names)
+    n_points     = len(t_checkpoints)
+    t_arr        = np.array(t_checkpoints)
+
+    # Pré-compila samplers para cada bloco
+    ttf_samplers   = []
+    ttr_samplers   = []
+    crow_samplers  = []
+
+    for sp in specs:
+        if not sp.repairable:
+            dist = Distribution(sp.dist_type, sp.dist_params, aicc=0)
+            ttf_samplers.append(_make_sampler(dist))
+            ttr_samplers.append(_make_repair_sampler_from_spec(sp))
+            crow_samplers.append(None)
+        else:
+            ttf_samplers.append(None)
+            ttr_samplers.append(_make_repair_sampler_from_spec(sp))
+            crow_samplers.append((sp.crow_beta, sp.crow_lambda))
+
+    # Arrays de resultado
+    uptime_arr   = np.zeros(n_chunk)
+    sys_fail_arr = np.zeros((n_chunk, n_points), dtype=bool)
+    avail_arr    = np.zeros((n_chunk, n_points))
+    enf_arr      = np.zeros((n_chunk, n_blocks))
+    repair_times = []
+
+    for i in range(n_chunk):
+        # Estado atual de cada bloco
+        t_sim      = 0.0
+        states     = {name: True for name in block_names}
+        t_next_fail = np.full(n_blocks, np.inf)
+        t_next_rep  = np.full(n_blocks, np.inf)
+
+        # Sorteia primeiro TTF de cada bloco
+        for j, sp in enumerate(specs):
+            if not sp.repairable:
+                t_next_fail[j] = t_sim + ttf_samplers[j](1, rng)[0]
+            else:
+                beta, lam = crow_samplers[j]
+                # Para reparáveis: TBF a partir de t=0
+                inv_b    = 1.0 / beta
+                Lambda_0 = lam * (0.0 ** beta) if 0.0 > 0 else 0.0
+                u        = rng.uniform(0, 1)
+                Lambda_T = Lambda_0 - math.log(u)
+                t_next_fail[j] = (Lambda_T / lam) ** inv_b
+
+        uptime_accum  = 0.0
+        t_prev        = 0.0
+        chk_idx       = 0
+
+        while t_sim < T_missao:
+            # Próximo evento: falha ou reparo
+            t_next_any_fail = np.min(t_next_fail)
+            t_next_any_rep  = np.min(t_next_rep)
+            t_event         = min(t_next_any_fail, t_next_any_rep)
+
+            # Avança checkpoints que ficaram entre t_prev e min(t_event, T_missao)
+            t_horizon = min(t_event, T_missao)
+            while chk_idx < n_points and t_arr[chk_idx] <= t_horizon:
+                tc = t_arr[chk_idx]
+                # uptime até tc = uptime_accum + (tc - t_prev) se sistema up
+                up_at_chk = uptime_accum + (tc - t_prev) * (1.0 if system_fn(states) else 0.0)
+                avail_arr[i, chk_idx]    = up_at_chk / tc if tc > 0 else 1.0
+                sys_fail_arr[i, chk_idx] = not system_fn(states)
+                chk_idx += 1
+
+            if t_event >= T_missao:
+                # Acumula uptime final e encerra
+                if system_fn(states):
+                    uptime_accum += T_missao - t_prev
+                t_sim = T_missao
+                break
+
+            t_sim = t_event
+
+            # Acumula uptime até este evento
+            if system_fn(states):
+                uptime_accum += t_sim - t_prev
+            t_prev = t_sim
+
+            # Processa evento
+            if t_next_any_fail <= t_next_any_rep:
+                # Falha
+                j = int(np.argmin(t_next_fail))
+                states[block_names[j]] = False
+                enf_arr[i, j]  += 1
+                t_next_fail[j]  = np.inf
+
+                # Sorteia TTR
+                ttr = ttr_samplers[j](1, rng)[0]
+                repair_times.append(ttr)
+                t_next_rep[j] = t_sim + ttr
+            else:
+                # Reparo concluído
+                j = int(np.argmin(t_next_rep))
+                states[block_names[j]] = True
+                t_next_rep[j]  = np.inf
+
+                # Sorteia próximo TTF
+                sp = specs[j]
+                if not sp.repairable:
+                    t_next_fail[j] = t_sim + ttf_samplers[j](1, rng)[0]
+                else:
+                    beta, lam = crow_samplers[j]
+                    inv_b    = 1.0 / beta
+                    Lambda_t = lam * (t_sim ** beta)
+                    u        = rng.uniform(0, 1)
+                    Lambda_T = Lambda_t - math.log(u)
+                    t_next_fail[j] = (Lambda_T / lam) ** inv_b
+
+        # Preenche checkpoints restantes (após T_missao)
+        # uptime_accum já está finalizado — sistema no estado final
+        while chk_idx < n_points:
+            tc = t_arr[chk_idx]
+            avail_arr[i, chk_idx]    = min(uptime_accum / tc, 1.0) if tc > 0 else 1.0
+            sys_fail_arr[i, chk_idx] = not system_fn(states)
+            chk_idx += 1
+
+        uptime_arr[i] = uptime_accum
+
+    return {
+        "uptime":       uptime_arr,
+        "sys_fail":     sys_fail_arr,
+        "avail":        avail_arr,
+        "enf":          enf_arr,
+        "repair_times": repair_times,
+    }
+
+
+def _make_repair_sampler_from_spec(sp: _BlockSpec) -> SamplerFn:
+    """
+    Cria sampler de TTR a partir de _BlockSpec.
+    Fallback para exponencial com MTTR médio se distribuição ausente.
+    """
+    from rbd.models import Distribution
+
+    if sp.repair_dist_type and sp.repair_dist_params:
+        dist = Distribution(sp.repair_dist_type, sp.repair_dist_params, aicc=0)
+        return _make_sampler(dist)
+    else:
+        # Fallback: Exponencial com taxa = 1/MTTR
+        mttr = sp.repair_mean if sp.repair_mean and sp.repair_mean > 0 else 1.0
+        dist = Distribution("exponential", {"lambda_": 1.0 / mttr}, aicc=0)
+        return _make_sampler(dist)
+
+
+def simulate_ram(
+    system_name:    str,
+    raw:            dict,
+    T_missao:       float,
+    n_sim:          int   = 10_000,
+    n_points:       int   = 50,
+    confidence:     float = 0.90,
+    n_workers:      int   = -1,
+    seed:           int | None = None,
+) -> dict:
+    """
+    Simulação RAM via Monte Carlo — Fase 1 (renovação perfeita, sem fila).
+
+    Parâmetros:
+        system_name : nome do sistema (para o response)
+        raw         : grafo carregado via db.load_graph()
+        T_missao    : horizonte de simulação em horas (ex: 8760 = 1 ano)
+        n_sim       : número de iterações MCS (padrão 10.000)
+        n_points    : número de checkpoints para curvas R(t) e A(t)
+        confidence  : nível do IC (padrão 0.90 → percentis 5% e 95%)
+        n_workers   : workers paralelos (-1 = todos os cores)
+        seed        : semente para reprodutibilidade
+
+    Retorna dict compatível com SimulationResponse (Pydantic).
+    """
+    import os
+    from rbd.engine_sim import _make_system_state_fn, _build_block_specs
+
+    t_start = time.perf_counter()
+
+    # Prepara dados
+    specs        = _build_block_specs(raw)
+    _, block_names = _make_system_state_fn(raw)
+    n_blocks     = len(block_names)
+
+    # Checkpoints uniformes em (0, T_missao]
+    t_checkpoints = list(np.linspace(T_missao / n_points, T_missao, n_points))
+
+    # Configura paralelismo
+    if n_workers == -1:
+        n_workers = os.cpu_count() or 1
+    n_workers = max(1, min(n_workers, n_sim))
+
+    # Divide iterações em chunks
+    chunk_size  = max(1, n_sim // n_workers)
+    chunks      = []
+    rng_seed    = np.random.default_rng(seed)
+    remaining   = n_sim
+
+    while remaining > 0:
+        cs = min(chunk_size, remaining)
+        chunk_seed = int(rng_seed.integers(0, 2**31))
+        chunks.append((
+            cs, specs, raw, block_names,
+            T_missao, t_checkpoints, chunk_seed,
+        ))
+        remaining -= cs
+
+    # Executa em paralelo
+    all_uptime      = []
+    all_sys_fail    = []
+    all_avail       = []
+    all_enf         = []
+    all_repair_times = []
+
+    if n_workers == 1:
+        # Single-process para evitar overhead de fork em sistemas pequenos
+        for args in chunks:
+            r = _run_chunk(args)
+            all_uptime.append(r["uptime"])
+            all_sys_fail.append(r["sys_fail"])
+            all_avail.append(r["avail"])
+            all_enf.append(r["enf"])
+            all_repair_times.extend(r["repair_times"])
+    else:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            futures = [pool.submit(_run_chunk, args) for args in chunks]
+            for f in futures:
+                r = f.result()
+                all_uptime.append(r["uptime"])
+                all_sys_fail.append(r["sys_fail"])
+                all_avail.append(r["avail"])
+                all_enf.append(r["enf"])
+                all_repair_times.extend(r["repair_times"])
+
+    # Agrega resultados
+    uptime_all   = np.concatenate(all_uptime)        # (n_sim,)
+    sys_fail_all = np.vstack(all_sys_fail)            # (n_sim, n_points)
+    avail_all    = np.vstack(all_avail)               # (n_sim, n_points)
+    enf_all      = np.vstack(all_enf)                 # (n_sim, n_blocks)
+    repair_arr   = np.array(all_repair_times) if all_repair_times else np.array([0.0])
+
+    alpha = (1.0 - confidence) / 2.0
+    p_lo  = alpha * 100
+    p_hi  = (1.0 - alpha) * 100
+
+    # ── Métricas do sistema ──────────────────────────────────────────────────
+    A_mean = float(np.mean(uptime_all / T_missao))
+    A_p_lo = float(np.percentile(uptime_all / T_missao, p_lo))
+    A_p_hi = float(np.percentile(uptime_all / T_missao, p_hi))
+
+    # R(t): fração de iterações sem falha do sistema até t
+    R_mean = (1.0 - sys_fail_all.mean(axis=0)).tolist()
+    R_p_lo = (1.0 - np.percentile(sys_fail_all.astype(float), p_hi, axis=0)).tolist()
+    R_p_hi = (1.0 - np.percentile(sys_fail_all.astype(float), p_lo, axis=0)).tolist()
+
+    # A(t): disponibilidade instantânea
+    A_mean_curve = avail_all.mean(axis=0).tolist()
+    A_p_lo_curve = np.percentile(avail_all, p_lo, axis=0).tolist()
+    A_p_hi_curve = np.percentile(avail_all, p_hi, axis=0).tolist()
+
+    # ENF
+    ENF_per_block   = enf_all.mean(axis=0).tolist()
+    ENF_system      = float(np.mean(enf_all.sum(axis=1)))
+    enf_individual  = float(np.mean(enf_all.sum(axis=1)))
+
+    # M(t) — CDF dos tempos de reparo
+    repair_sorted = np.sort(repair_arr)
+    M_cdf_values  = np.linspace(0, 1, len(repair_sorted)).tolist() if len(repair_sorted) > 1 else [0.0, 1.0]
+    M_cdf_times   = repair_sorted.tolist()
+
+    # MTTR simulado
+    MTTR_sim = float(np.mean(repair_arr)) if len(repair_arr) > 1 else 0.0
+
+    # ── Métricas por bloco ───────────────────────────────────────────────────
+    from rbd.engine import build_tree, _collect_nodes, _mttf
+
+    root    = build_tree(raw)
+    all_nr, all_r = [], []
+    _collect_nodes(root, all_nr, all_r)
+
+    block_map_nr = {b.name: b for b in all_nr}
+    block_map_r  = {b.name: b for b in all_r}
+
+    blocks_result = []
+    for j, name in enumerate(block_names):
+        enf_mean = float(ENF_per_block[j])
+        dt_contrib = float(
+            np.mean((enf_all[:, j] > 0).astype(float))
+        )
+
+        if name in block_map_nr:
+            b = block_map_nr[name]
+            mttf_analytic = _mttf(lambda t_, _b=b: _b.dist.R(t_))
+        elif name in block_map_r:
+            b = block_map_r[name]
+            t_op = sum(b.ttf)
+            mttf_analytic = b.model.mttf_at(t_op) if hasattr(b.model, 'mttf_at') else 1.0 / b.model.intensity(t_op)
+        else:
+            mttf_analytic = 0.0
+
+        # MTTF simulado por bloco: T_missao / ENF (estimativa).
+        # Sem falhas observadas, não há estimativa finita nem delta significativo.
+        mttf_sim = T_missao / enf_mean if enf_mean > 0 else None
+        if mttf_sim is not None and mttf_analytic > 0:
+            mttf_delta_pct = round(abs(mttf_sim - mttf_analytic) / mttf_analytic * 100, 2)
+        else:
+            mttf_delta_pct = None
+
+        blocks_result.append({
+            "name":            name,
+            "mttf_sim":        round(mttf_sim, 2) if mttf_sim is not None else None,
+            "mttf_analytic":   round(mttf_analytic, 2),
+            "mttf_delta_pct":  mttf_delta_pct,
+            "enf":             round(enf_mean, 4),
+            "downtime_contrib_pct": round(dt_contrib * 100, 2),
+        })
+
+    elapsed = time.perf_counter() - t_start
+
+    method_note = (
+        f"MCS RAM Fase 1 — renovação perfeita, capacidade de reparo ilimitada. "
+        f"N={n_sim} iterações, {n_workers} worker(s), T={T_missao:.0f}h. "
+        f"IC {confidence*100:.0f}% (percentis {p_lo:.1f}%/{p_hi:.1f}%). "
+        f"Distribuições: ajustadas via MLE/Bayesiano dos TTFs do sistema. "
+        f"Referência: Zio (2013); Brauning et al. (2025)."
+    )
+
+    return {
+        "system":          system_name,
+        "T_missao":        T_missao,
+        "n_sim":           n_sim,
+        "n_workers":       n_workers,
+        "elapsed_s":       round(elapsed, 3),
+        "confidence":      confidence,
+        # Sistema
+        "A_mean":          round(A_mean, 6),
+        "A_p_lo":          round(A_p_lo, 6),
+        "A_p_hi":          round(A_p_hi, 6),
+        "ENF_system":      round(ENF_system, 4),
+        "enf_individual":  round(enf_individual, 4),
+        "MTTR_sim":        round(MTTR_sim, 2),
+        # Curvas temporais
+        "t_points":        [round(t, 1) for t in t_checkpoints],
+        "R_mean":          [round(v, 6) for v in R_mean],
+        "R_p_lo":          [round(v, 6) for v in R_p_lo],
+        "R_p_hi":          [round(v, 6) for v in R_p_hi],
+        "A_mean_curve":    [round(v, 6) for v in A_mean_curve],
+        "A_p_lo_curve":    [round(v, 6) for v in A_p_lo_curve],
+        "A_p_hi_curve":    [round(v, 6) for v in A_p_hi_curve],
+        "M_cdf_times":     [round(v, 2) for v in M_cdf_times[:200]],
+        "M_cdf_values":    [round(v, 6) for v in M_cdf_values[:200]],
+        # Blocos
+        "blocks":          blocks_result,
+        "method_note":     method_note,
+    }

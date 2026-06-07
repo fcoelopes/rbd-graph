@@ -7,6 +7,8 @@ from contextlib import contextmanager
 
 from neo4j import GraphDatabase, Driver
 
+from rbd.snapshots import normalize_snapshot, require_snapshot
+
 
 _driver: Driver | None = None
 
@@ -81,31 +83,82 @@ def delete_system(name: str):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def create_block(system: str, name: str, ttf: list[float],
+                 suspended: list[float] | None = None,
                  repairable: bool = False, repair_times: list[float] | None = None,
-                 feasibility: float = 0.5, r_max: float = 1.0):
+                 feasibility: float = 0.5, r_max: float = 1.0,
+                 custo_pmm: float | None = None, codigo_bom: str | None = None):
     with session() as s:
         s.run("""
             CREATE (:Block {
                 name:         $name,
                 system:       $system,
                 ttf:          $ttf,
+                suspended:    $suspended,
                 repairable:   $repairable,
                 repair_times: $repair_times,
                 feasibility:  $feasibility,
-                r_max:        $r_max
+                r_max:        $r_max,
+                custo_pmm:    $custo_pmm,
+                codigo_bom:   $codigo_bom
             })
         """, name=name, system=system, ttf=ttf,
+             suspended=suspended or [],
              repairable=repairable, repair_times=repair_times or [],
-             feasibility=feasibility, r_max=r_max)
+             feasibility=feasibility, r_max=r_max,
+             custo_pmm=custo_pmm, codigo_bom=codigo_bom)
+
+
+def update_block_cost(system: str, name: str, custo_pmm: float, codigo_bom: str | None = None):
+    with session() as s:
+        s.run("""
+            MATCH (b:Block {name: $name, system: $system})
+            SET b.custo_pmm  = $custo_pmm,
+                b.codigo_bom = $codigo_bom
+        """, name=name, system=system, custo_pmm=custo_pmm, codigo_bom=codigo_bom)
+
+
+
+
+def update_block_feasibility(system: str, name: str, feasibility: float) -> None:
+    with session() as s:
+        s.run("""
+            MATCH (b:Block {name: $name, system: $system})
+            SET b.feasibility = $feasibility
+        """, name=name, system=system, feasibility=feasibility)
+
+
+def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
+    """Acrescenta novos TTFs ao histórico direto de um bloco."""
+    with session() as s:
+        result = s.run("""
+            MATCH (b:Block {name: $name, system: $system})
+            SET b.ttf = coalesce(b.ttf, []) + $new_ttf
+            RETURN b.name AS name, b.ttf AS ttf,
+                   coalesce(b.suspended, []) AS suspended,
+                   b.repairable AS repairable,
+                   coalesce(b.repair_times, []) AS repair_times,
+                   b.feasibility AS feasibility,
+                   b.r_max AS r_max,
+                   b.custo_pmm AS custo_pmm,
+                   b.codigo_bom AS codigo_bom,
+                   b.system AS system
+        """, name=name, system=system, new_ttf=new_ttf)
+        record = result.single()
+        return dict(record) if record else {}
 
 
 def list_blocks(system: str) -> list[dict]:
     with session() as s:
         result = s.run("""
             MATCH (b:Block {system: $system})
-            RETURN b.name AS name, b.ttf AS ttf, b.repairable AS repairable,
+            RETURN b.name AS name, b.ttf AS ttf,
+                   coalesce(b.suspended, []) AS suspended,
+                   b.repairable AS repairable,
                    b.repair_times AS repair_times, b.feasibility AS feasibility,
-                   b.r_max AS r_max, b.system AS system
+                   b.r_max AS r_max,
+                   b.custo_pmm AS custo_pmm,
+                   b.codigo_bom AS codigo_bom,
+                   b.system AS system
             ORDER BY b.name
         """, system=system)
         return [dict(r) for r in result]
@@ -133,21 +186,32 @@ def connect_block_to_gate(system: str, block: str, gate: str):
 # FAILURE MODES
 # ─────────────────────────────────────────────────────────────────────────────
 
-def create_failure_mode(system: str, block: str, name: str, ttf: list[float]):
+def create_failure_mode(system: str, block: str, name: str,
+                        ttf: list[float], suspended: list[float] | None = None):
     with session() as s:
         s.run("""
             MATCH (b:Block {name: $block, system: $system})
-            CREATE (fm:FailureMode {name: $name, block: $block, system: $system, ttf: $ttf})
+            CREATE (fm:FailureMode {
+                name:      $name,
+                block:     $block,
+                system:    $system,
+                ttf:       $ttf,
+                suspended: $suspended
+            })
             CREATE (fm)-[:MODE_OF]->(b)
-        """, system=system, block=block, name=name, ttf=ttf)
+        """, system=system, block=block, name=name,
+             ttf=ttf, suspended=suspended or [])
 
 
 def list_failure_modes(system: str, block: str) -> list[dict]:
     with session() as s:
         result = s.run("""
             MATCH (fm:FailureMode {block: $block, system: $system})
-            RETURN fm.name AS name, fm.ttf AS ttf,
-                   fm.block AS block, fm.system AS system
+            RETURN fm.name      AS name,
+                   fm.ttf       AS ttf,
+                   coalesce(fm.suspended, []) AS suspended,
+                   fm.block     AS block,
+                   fm.system    AS system
             ORDER BY fm.name
         """, system=system, block=block)
         return [dict(r) for r in result]
@@ -185,7 +249,9 @@ def append_failure_mode_ttf(system: str, block: str, name: str, new_ttf: list[fl
 
 def save_snapshots(system: str, block_results: list[dict]):
     with session() as s:
-        for b in block_results:
+        for raw in block_results:
+            b = require_snapshot(raw)
+
             s.run("""
                 MATCH (blk:Block {name: $block, system: $system})
                 CREATE (blk)-[:HAS_SNAPSHOT]->(:Snapshot {
@@ -205,16 +271,16 @@ def save_snapshots(system: str, block_results: list[dict]):
                     ad_warn:                $ad_warn
                 })
             """,
-            system=system, block=b["name"],
-            t=b["t"], bx=b["bx"],
-            R_t=b["R_t"], F_t=1.0 - b["R_t"],
-            mttf=b["mttf"], bx_life=b["bx_life"],
-            hazard_t=b["hazard_t"] or 0.0,
-            birnbaum_importance=b["birnbaum_importance"],
-            criticality_importance=b["criticality_importance"],
-            R_equipamento=b["R_equipamento"],
-            R_sistema=b["R_sistema"],
-            dist=b["dist"], ad_warn=b["ad_warn"],
+            system=system, block=b["block"],
+            t=b["t_analise"], bx=b.get("bx"),
+            R_t=b["R_componente"], F_t=b["F_t"],
+            mttf=b.get("mttf"), bx_life=b.get("bx_life"),
+            hazard_t=b.get("hazard_t") or 0.0,
+            birnbaum_importance=b.get("birnbaum_importance"),
+            criticality_importance=b.get("criticality_importance"),
+            R_equipamento=b.get("R_equipamento"),
+            R_sistema=b.get("R_sistema"),
+            dist=b.get("dist"), ad_warn=b.get("ad_warn", False),
             )
 
 
@@ -224,10 +290,13 @@ def list_snapshots(system: str, block: str) -> list[dict]:
         result = s.run("""
             MATCH (:Block {name: $block, system: $system})-[:HAS_SNAPSHOT]->(sn:Snapshot)
             RETURN
-                toString(sn.timestamp)      AS timestamp,
-                sn.t                        AS t,
+                toString(sn.timestamp)      AS time,
+                $block                      AS block,
+                sn.t                        AS t_analise,
                 sn.bx                       AS bx,
-                sn.R_t                      AS R_t,
+                sn.R_t                      AS R_componente,
+                sn.R_equipamento            AS R_equipamento,
+                sn.R_sistema                AS R_sistema,
                 sn.F_t                      AS F_t,
                 sn.mttf                     AS mttf,
                 sn.bx_life                  AS bx_life,
@@ -238,7 +307,7 @@ def list_snapshots(system: str, block: str) -> list[dict]:
                 sn.ad_warn                  AS ad_warn
             ORDER BY sn.timestamp ASC
         """, block=block, system=system)
-        return [dict(r) for r in result]
+        return [normalize_snapshot(dict(r)) for r in result]
 # GATES
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -338,11 +407,14 @@ def load_graph(system: str) -> dict:
                     ELSE null
                 END AS child_kind,
                 CASE WHEN child IS NOT NULL THEN child.name ELSE null END AS child_name,
-                CASE WHEN child:Block THEN child.ttf          ELSE null END AS child_ttf,
-                CASE WHEN child:Block THEN child.repairable   ELSE null END AS child_repairable,
-                CASE WHEN child:Block THEN child.repair_times ELSE null END AS child_repair_times,
+                CASE WHEN child:Block THEN child.ttf                        ELSE null END AS child_ttf,
+                CASE WHEN child:Block THEN coalesce(child.suspended, [])    ELSE null END AS child_suspended,
+                CASE WHEN child:Block THEN child.repairable                 ELSE null END AS child_repairable,
+                CASE WHEN child:Block THEN child.repair_times               ELSE null END AS child_repair_times,
                 CASE WHEN child:Block THEN coalesce(child.feasibility, 0.5) ELSE null END AS child_feasibility,
-                CASE WHEN child:Block THEN coalesce(child.r_max, 1.0)       ELSE null END AS child_r_max
+                CASE WHEN child:Block THEN coalesce(child.r_max, 1.0)       ELSE null END AS child_r_max,
+                CASE WHEN child:Block THEN child.custo_pmm                  ELSE null END AS child_custo_pmm,
+                CASE WHEN child:Block THEN child.codigo_bom                 ELSE null END AS child_codigo_bom
             ORDER BY gate_name, child_name
         """, system=system)
 
@@ -360,21 +432,33 @@ def load_graph(system: str) -> dict:
                 # Busca modos de falha deste bloco
                 fm_result = s.run("""
                     MATCH (fm:FailureMode {block: $block, system: $system})
-                    RETURN fm.name AS name, fm.ttf AS ttf
+                    RETURN fm.name      AS name,
+                           fm.ttf       AS ttf,
+                           coalesce(fm.suspended, []) AS suspended,
+                           fm.prior_params AS prior_params_json
                     ORDER BY fm.name
                 """, block=row["child_name"], system=system)
                 failure_modes = [
-                    {"name": r["name"], "ttf": list(r["ttf"] or [])}
+                    {
+                        "name":         r["name"],
+                        "ttf":          list(r["ttf"] or []),
+                        "suspended":    list(r["suspended"] or []),
+                        "prior_params": __import__("json").loads(r["prior_params_json"])
+                                        if r.get("prior_params_json") else None,
+                    }
                     for r in fm_result
                 ]
                 gates[gname]["children"].append({
                     "kind":          "block",
                     "name":          row["child_name"],
                     "ttf":           list(row["child_ttf"] or []),
+                    "suspended":     list(row.get("child_suspended") or []),
                     "repairable":    row.get("child_repairable") or False,
                     "repair_times":  list(row.get("child_repair_times") or []),
                     "feasibility":   float(row.get("child_feasibility") or 0.5),
                     "r_max":         float(row.get("child_r_max") or 1.0),
+                    "custo_pmm":     row.get("child_custo_pmm"),
+                    "codigo_bom":    row.get("child_codigo_bom"),
                     "failure_modes": failure_modes,
                 })
             elif row["child_kind"] == "gate":
@@ -387,3 +471,39 @@ def load_graph(system: str) -> dict:
             "root_gate": {"name": root_row["name"], "type": root_row["type"], "k": root_row["k"] or 1},
             "gates": gates,
         }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PRIOR BAYESIANO — persistência no nó :FailureMode
+# ─────────────────────────────────────────────────────────────────────────────
+
+def save_prior(system: str, block: str, mode: str, prior_params: dict):
+    """Persiste os parâmetros do prior após cada ajuste Bayesiano."""
+    import json
+    with session() as s:
+        s.run("""
+            MATCH (fm:FailureMode {name: $mode, block: $block, system: $system})
+            SET fm.prior_dist   = $dist_type,
+                fm.prior_params = $params_json,
+                fm.prior_n      = $n
+        """, mode=mode, block=block, system=system,
+             dist_type=prior_params.get("dist_type", ""),
+             params_json=json.dumps(prior_params),
+             n=prior_params.get("n", 0))
+
+
+def load_prior(system: str, block: str, mode: str) -> dict | None:
+    """Carrega prior salvo. Retorna None se não existir."""
+    import json
+    with session() as s:
+        result = s.run("""
+            MATCH (fm:FailureMode {name: $mode, block: $block, system: $system})
+            RETURN fm.prior_params AS params_json
+        """, mode=mode, block=block, system=system)
+        rows = list(result)
+        if not rows or not rows[0]["params_json"]:
+            return None
+        try:
+            return json.loads(rows[0]["params_json"])
+        except Exception:
+            return None

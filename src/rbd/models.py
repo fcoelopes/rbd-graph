@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
 from scipy.stats import norm as _norm
 
 
@@ -107,10 +107,13 @@ class SystemCreate(BaseModel):
 class BlockCreate(BaseModel):
     name:         str
     ttf:          list[float] = []
+    suspended:    list[float] = []    # right-censored: itens ainda em operação
     repairable:   bool        = False
     repair_times: list[float] = []
     feasibility:  float       = 0.5
     r_max:        float       = 1.0
+    custo_pmm:    float | None = None
+    codigo_bom:   str | None   = None
 
     @field_validator("feasibility")
     @classmethod
@@ -172,8 +175,9 @@ class GateConnectRequest(BaseModel):
 
 
 class FailureModeCreate(BaseModel):
-    name: str
-    ttf:  list[float]
+    name:      str
+    ttf:       list[float]
+    suspended: list[float] = []   # right-censored externos ao modo
 
 
 class FailureModeAppend(BaseModel):
@@ -188,11 +192,15 @@ class FailureModeAppend(BaseModel):
             raise ValueError("Todos os TTFs devem ser > 0.")
         return v
 
+
+class BlockTTFAppend(BaseModel):
+    ttf: list[float]
+
     @field_validator("ttf")
     @classmethod
     def ttf_valid(cls, v: list[float]) -> list[float]:
-        if len(v) < 2:
-            raise ValueError("Mínimo 2 TTFs para ajuste.")
+        if not v:
+            raise ValueError("Informe ao menos 1 TTF para acrescentar.")
         if any(x <= 0 for x in v):
             raise ValueError("Todos os TTFs devem ser > 0.")
         return v
@@ -209,11 +217,32 @@ class SystemResponse(BaseModel):
 class BlockResponse(BaseModel):
     name:         str
     ttf:          list[float]
+    suspended:    list[float]
     repairable:   bool
     repair_times: list[float]
     feasibility:  float
     r_max:        float
+    custo_pmm:    float | None
+    codigo_bom:   str | None
     system:       str
+
+
+
+
+class BlockFeasibilityUpdate(BaseModel):
+    feasibility: float
+    criteria_breakdown: dict | None = None   # decomposição por critério (opcional)
+
+    @field_validator("feasibility")
+    @classmethod
+    def feasibility_range(cls, v: float) -> float:
+        if not (0.0 <= v < 1.0):
+            raise ValueError("feasibility deve estar em [0, 1).")
+        return v
+
+class BlockCostUpdate(BaseModel):
+    custo_pmm:  float
+    codigo_bom: str | None = None
 
 
 class GateResponse(BaseModel):
@@ -257,6 +286,8 @@ class BlockMetrics(BaseModel):
     criticality_importance:  float
     R_equipamento:           float = 0.0
     R_sistema:               float = 0.0
+    custo_pmm:               float | None = None
+    custo_falha_esperado:    float | None = None   # F(t) × custo_pmm
 
 
 class BlockCalcResult(BaseModel):
@@ -319,6 +350,8 @@ class SystemMetrics(BaseModel):
 # ── Resposta completa ─────────────────────────────────────────────────────────
 
 class CalcResponse(BaseModel):
+    _prior_updates: list[dict] = PrivateAttr(default_factory=list)
+
     system:             str
     t:                  float
     R:                  float | None = None   # None se sistema for reparável
@@ -408,3 +441,204 @@ class ImportanceCurveResponse(BaseModel):
     system:  str
     n_points: int
     blocks:  list[BlockImportanceCurve]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SUMMARY — visão hierárquica por equipamento
+# ─────────────────────────────────────────────────────────────────────────────
+
+class FailureModeSummary(BaseModel):
+    name: str
+    R_t:  float
+    dist: str
+
+
+class BlockSummary(BaseModel):
+    name:          str
+    R_t:           float
+    dist:          str
+    failure_modes: list[FailureModeSummary] = []
+
+
+class GateSummary(BaseModel):
+    name:      str
+    gate_type: str
+    R_t:       float
+    blocks:    list[BlockSummary]     = []
+    children:  list["GateSummary"]   = []
+
+
+class SummaryResponse(BaseModel):
+    system:   str
+    t:        float
+    R_sistema: float
+    root:     GateSummary
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BOCPD
+# ─────────────────────────────────────────────────────────────────────────────
+
+class RegimeResult(BaseModel):
+    start:  int
+    end:    int
+    n:      int
+    mean:   float
+    std:    float
+    trend:  str   # "subindo" | "caindo" | "estável"
+
+
+class BOCPDResponse(BaseModel):
+    system:            str
+    block:             str
+    metric:            str
+    n_points:          int
+    hazard_lambda:     float
+    n_changepoints:    int
+    detected:          list[int]
+    changepoint_probs: list[float]
+    map_run_lengths:   list[int]
+    regimes:           list[RegimeResult]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ARINC ALLOCATION
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ARINCAllocationResult(BaseModel):
+    name:          str
+    lambda_hist:   float   # λ histórica = 1/MTTF (não reparável) ou intensidade (reparável)
+    weight:        float   # W_i / ΣW_i — participação proporcional na falha do sistema
+    lambda_target: float   # λ alocada = weight × λ_system_req
+    mtbf_target:   float   # 1 / lambda_target — meta MTBF para este bloco
+    mtbf_current:  float   # MTBF atual (baseline)
+    gap:           float   # mtbf_target − mtbf_current
+                           # > 0 → precisa melhorar (revisar plano PM)
+                           # < 0 → acima da meta (pode relaxar frequência)
+
+
+class ARINCResponse(BaseModel):
+    system:              str
+    t:                   float
+    mtbf_system_req:     float   # MTBF alvo do sistema (input)
+    lambda_system_req:   float   # 1 / mtbf_system_req
+    lambda_system_hist:  float   # ΣW_i — soma das λ históricas dos blocos
+    mtbf_system_hist:    float   # 1 / lambda_system_hist — MTBF histórico implícito
+    blocks:              list[ARINCAllocationResult]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ARINC-IC ALLOCATION
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Extensão do ARINC clássico que incorpora Criticality Importance (IC) e
+# Feasibility como critérios de alocação:
+#
+#   W_i = IC_i × (1 - f_i)   se f_i ≤ f_max
+#   W_i = 0                   se f_i > f_max  (excluído — melhoria inviável)
+#
+# IC captura simultaneamente sensibilidade estrutural (Birnbaum) e frequência
+# de falha — não há necessidade de usar ambos separadamente.
+#
+# Dois outputs por bloco:
+#   λ_target → meta operacional: converte em MTBF e define periodicidade PM
+#   R_target → meta de projeto: indica se a melhoria requer redesign (CAPEX)
+#              ou pode ser atingida via manutenção (OPEX)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ARINCICBlockResult(BaseModel):
+    name:        str
+
+    # Critérios usados na ponderação
+    ic:          float   # Criticality Importance CI(t) = IB × F_i / F_sys
+    feasibility: float   # Dificuldade de melhoria (0=fácil, 1=impossível)
+    weight:      float   # W_i = IC_i × (1 - f_i) normalizado; 0 se excluído
+    excluded:    bool    # True se f_i > f_max — fora do escopo de otimização
+
+    # Estado atual
+    lambda_current: float   # λ atual = 1/MTTF
+    mtbf_current:   float   # MTTF atual (h)
+    R_current:      float   # R(t) atual
+
+    # Output 1 — meta operacional (manutenção / SAP PM)
+    lambda_target:     float   # λ alvo alocada
+    mtbf_target:       float   # 1 / lambda_target (h)
+    mtbf_gap:          float   # mtbf_target − mtbf_current
+    pm_interpretation: str     # interpretação direta para o planejador PM
+
+    # Output 2 — meta de projeto (CAPEX vs OPEX)
+    R_target:               float   # R(t) alvo = exp(-lambda_target × t)
+    delta_R:                float   # R_target − R_current
+    capex_signal:           bool    # True se delta_R sugere redesign
+    project_interpretation: str     # "manutenção suficiente" ou "avaliar redesign"
+
+
+class ARINCICResponse(BaseModel):
+    system:               str
+    t:                    float
+    feasibility_threshold: float   # f_max usado como limiar de exclusão
+
+    # Requisito do sistema
+    mtbf_system_req:   float
+    lambda_system_req: float
+
+    # Contexto do sistema em t
+    R_system: float
+    F_system: float
+
+    # Blocos separados por elegibilidade
+    blocks_active:   list[ARINCICBlockResult]   # participam da alocação
+    blocks_excluded: list[ARINCICBlockResult]   # feasibility > f_max
+
+    # Nota metodológica
+    method_note: str
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SIMULAÇÃO RAM — MCS
+# ─────────────────────────────────────────────────────────────────────────────
+
+class SimBlockResult(BaseModel):
+    name:                  str
+    mttf_sim:              float | None   # MTTF estimado via T_missao/ENF
+    mttf_analytic:         float          # MTTF analítico (validação cruzada)
+    mttf_delta_pct:        float | None   # None quando não houve falha simulada
+    enf:                   float          # Número esperado de falhas em T_missao
+    downtime_contrib_pct:  float          # % de iterações com pelo menos 1 falha
+
+
+class SimulationResponse(BaseModel):
+    system:     str
+    T_missao:   float
+    n_sim:      int
+    n_workers:  int
+    elapsed_s:  float
+    confidence: float
+
+    # Disponibilidade média
+    A_mean:  float
+    A_p_lo:  float   # percentil inferior do IC
+    A_p_hi:  float   # percentil superior do IC
+
+    # ENF e MTTR
+    ENF_system:     float   # falhas de sistema esperadas
+    enf_individual: float   # soma das falhas individuais
+    MTTR_sim:       float   # MTTR médio observado na simulação
+
+    # Curvas temporais (n_points pontos em [0, T_missao])
+    t_points:      list[float]
+    R_mean:        list[float]
+    R_p_lo:        list[float]
+    R_p_hi:        list[float]
+    A_mean_curve:  list[float]
+    A_p_lo_curve:  list[float]
+    A_p_hi_curve:  list[float]
+
+    # Maintainability CDF (amostra dos TTRs observados)
+    M_cdf_times:  list[float]
+    M_cdf_values: list[float]
+
+    # Por bloco
+    blocks: list[SimBlockResult]
+
+    method_note: str
