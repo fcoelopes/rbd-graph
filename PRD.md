@@ -369,6 +369,32 @@ rbd block add Selo -s SYS --model failure-modes
 - Novos comandos documentam a semântica.
 - CLI alerta quando combinações ambíguas forem usadas.
 
+### Status
+
+Concluída na branch `review-cli-api-model-contract`.
+
+Implementado:
+
+- `failure_process` e `repair_process` agora fazem parte do contrato de criação de bloco.
+- `failure_process` e `repair_process` são persistidos em `Block` no Neo4j.
+- Leitura de blocos antigos mantém fallback retrocompatível por inferência.
+- `list_blocks`, `append_block_ttf` e `load_graph` retornam os processos persistidos.
+- Engine, summary, calc e simulação RAM respeitam processos persistidos no grafo.
+- CLI aceita `--failure-process` e `--repair-process`.
+- CLI aceita aliases semânticos `--tbf` e `--ttr`.
+- CLI rejeita duplicidade `--ttf` + `--tbf` e `--repair-times` + `--ttr`.
+- CLI alerta quando `--repair-times` sem `--model` for interpretado como `replaceable`.
+- CLI rejeita combinações contraditórias, como `--model non_repairable` com TTR.
+- API valida combinações de `model_type`, `failure_process`, `repair_process`, `repair_policy` e `repair_effectiveness_q`.
+- Cenário 12 passou a usar o contrato explícito da Fase 5.
+
+Decisões:
+
+- Processos ausentes em dados legados continuam sendo inferidos para preservar compatibilidade.
+- A declaração explícita prevalece quando persistida, desde que passe pela validação semântica.
+- `failure_modes` ainda exige `repair_process=none`; reparável com modos de falha permanece para Fase 7.
+- Kijima/minimal repair só é aceito quando existe processo de reparo real.
+
 ## Fase 6 — Relatórios
 
 ### Objetivo
