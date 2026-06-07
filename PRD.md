@@ -116,9 +116,10 @@ Esta fase exige definição adicional:
 | 1 | Introduzir `model_type` explícito | Alto | Baixo/Médio | Alta |
 | 2 | Separar builder analítico e builder RAM | Alto | Médio | Alta |
 | 3 | Formalizar `failure_process` e `repair_process` | Alto | Médio/Alto | Alta |
-| 4 | Adequar CLI e API aos novos modelos | Médio/Alto | Médio | Média |
-| 5 | Revisar PDF/diagramas/summary por semântica | Médio | Médio | Média |
-| 6 | Implementar `repairable_failure_modes` | Alto | Alto | Baixa inicialmente |
+| 4 | Implementar políticas de reparo e idade virtual | Alto | Alto | Média/Alta |
+| 5 | Adequar CLI e API aos novos modelos | Médio/Alto | Médio | Média |
+| 6 | Revisar PDF/diagramas/summary por semântica | Médio | Médio | Média |
+| 7 | Implementar `repairable_failure_modes` | Alto | Alto | Baixa inicialmente |
 
 ## Fase 1 — `model_type` Explícito
 
@@ -209,7 +210,70 @@ repair_process:
 - Fallback de MTTR é explícito em resposta e relatório.
 - TTR por bloco é usado corretamente em itens substituíveis.
 
-## Fase 4 — CLI/API
+## Fase 4 — Políticas de Reparo e Idade Virtual
+
+### Objetivo
+
+Representar reparos perfeitos, mínimos e imperfeitos na simulação RAM.
+
+Hoje a simulação se aproxima de uma renovação perfeita para itens substituíveis/reparados. Em cenários reais, isso pode superestimar disponibilidade e confiabilidade operacional quando o reparo não restaura o item ao estado de novo.
+
+### Proposta
+
+Adicionar uma política explícita de reparo:
+
+```text
+repair_policy:
+- perfect_repair
+- minimal_repair
+- imperfect_kijima_i
+- imperfect_kijima_ii
+```
+
+Adicionar parâmetro de efetividade:
+
+```text
+repair_effectiveness_q:
+- q = 0      -> reparo perfeito
+- q = 1      -> reparo mínimo
+- 0 < q < 1  -> reparo imperfeito
+```
+
+### Kijima I
+
+Modelo de idade virtual em que o reparo reduz parcialmente o dano associado ao intervalo/falha atual.
+
+Uso esperado:
+
+- equipamento sofre degradação acumulada;
+- reparo reduz parte do dano recente;
+- item não volta completamente a novo.
+
+### Kijima II
+
+Modelo de idade virtual em que o reparo atua sobre a idade virtual total acumulada.
+
+Uso esperado:
+
+- reparos afetam o histórico total de degradação;
+- adequado para políticas em que cada intervenção rejuvenesce parcialmente o equipamento como um todo.
+
+### Critérios de Aceite
+
+- Simulação RAM mantém idade virtual por bloco quando a política exigir.
+- `perfect_repair` reproduz o comportamento atual de renovação.
+- `minimal_repair` preserva a tendência de envelhecimento operacional.
+- Kijima I e II têm testes determinísticos com seeds fixas.
+- Relatório e `method_note` mostram a política de reparo usada.
+- CLI/API rejeitam `repair_effectiveness_q` fora de `[0, 1]`.
+
+### Riscos
+
+- Implementar Kijima sem fechar a interpretação dos dados pode gerar resultados enganosos.
+- A política de reparo deve ser declarada pelo modelador; não deve ser inferida silenciosamente.
+- Para blocos com modos de falha, será necessário decidir se a idade virtual é global ou por modo.
+
+## Fase 5 — CLI/API
 
 ### Objetivo
 
@@ -237,7 +301,7 @@ rbd block add Selo -s SYS --model failure-modes
 - Novos comandos documentam a semântica.
 - CLI alerta quando combinações ambíguas forem usadas.
 
-## Fase 5 — Relatórios
+## Fase 6 — Relatórios
 
 ### Objetivo
 
@@ -249,7 +313,7 @@ Fazer PDF, summary e diagramas refletirem claramente se a análise é confiabili
 - Relatório mostra `model_type`, processo de falha e processo de reparo.
 - Sistemas simulados sem TTR explícito destacam o fallback.
 
-## Fase 6 — Reparável com Modos de Falha
+## Fase 7 — Reparável com Modos de Falha
 
 ### Objetivo
 
@@ -317,15 +381,18 @@ Motivo: `model_type` é uma decisão interna necessária de qualquer forma. A es
 3. Criar builder RAM separado.
 4. Reescrever `_build_block_specs()` para consumir `model_type`.
 5. Ajustar `simulate_ram` para aceitar mistura real.
-6. Atualizar CLI/API com `--model`.
-7. Revisar PDF/summary/diagramas.
-8. Só então partir para `repairable_failure_modes`.
+6. Introduzir `repair_policy` e idade virtual.
+7. Implementar Kijima I e II para blocos compatíveis.
+8. Atualizar CLI/API com `--model`, `--repair-policy` e `--repair-effectiveness-q`.
+9. Revisar PDF/summary/diagramas.
+10. Só então partir para `repairable_failure_modes`.
 
 ## Riscos
 
 - Quebrar compatibilidade com sistemas já criados no banco.
 - Misturar conceitos analíticos e RAM no relatório.
 - Criar CLI excessivamente complexa.
+- Usar política de reparo imperfeito sem dados suficientes para justificá-la.
 - Implementar reparável com modos sem fechar a semântica matemática.
 
 ## Decisão Técnica
