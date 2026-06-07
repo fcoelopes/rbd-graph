@@ -169,6 +169,8 @@ class SystemCreate(BaseModel):
 class BlockCreate(BaseModel):
     name:         str
     model_type:   BlockModelType | None = None
+    failure_process: FailureProcess | None = None
+    repair_process:  RepairProcess | None = None
     ttf:          list[float] = []
     suspended:    list[float] = []    # right-censored: itens ainda em operação
     repairable:   bool        = False
@@ -225,6 +227,14 @@ class BlockCreate(BaseModel):
             self.model_type = "repairable_crow"
         if self.model_type is None:
             self.model_type = infer_block_model_type(
+                repairable=self.repairable,
+                repair_times=self.repair_times,
+            )
+        if self.failure_process is None:
+            self.failure_process = infer_failure_process(model_type=self.model_type)
+        if self.repair_process is None:
+            self.repair_process = infer_repair_process(
+                model_type=self.model_type,
                 repairable=self.repairable,
                 repair_times=self.repair_times,
             )

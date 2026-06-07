@@ -138,7 +138,33 @@ def test_create_block_infers_replaceable_model_type(monkeypatch):
     assert response.json()["failure_process"] == "fitted_lifetime"
     assert response.json()["repair_process"] == "fitted_ttr"
     assert captured["args"][-1] == "replaceable"
-    assert captured["args"][6:8] == ("perfect_repair", 0.0)
+    assert captured["args"][6:10] == ("fitted_lifetime", "fitted_ttr", "perfect_repair", 0.0)
+
+
+def test_create_block_persists_explicit_failure_and_repair_process(monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: False)
+    monkeypatch.setattr(
+        "rbd.main.db.create_block",
+        lambda *args, **kwargs: captured.update({"args": args, "kwargs": kwargs}),
+    )
+
+    client = TestClient(app)
+    response = client.post("/systems/S1/blocks", json={
+        "name": "B1",
+        "model_type": "replaceable",
+        "failure_process": "fitted_lifetime",
+        "repair_process": "fixed_mttr",
+        "ttf": [10.0, 20.0],
+        "repair_times": [2.0],
+    })
+
+    assert response.status_code == 201
+    assert response.json()["failure_process"] == "fitted_lifetime"
+    assert response.json()["repair_process"] == "fixed_mttr"
+    assert captured["args"][6:8] == ("fitted_lifetime", "fixed_mttr")
 
 
 def test_create_block_rejects_invalid_repair_effectiveness_q(monkeypatch):
@@ -179,7 +205,7 @@ def test_create_block_accepts_explicit_kijima_policy(monkeypatch):
     assert response.status_code == 201
     assert response.json()["repair_policy"] == "imperfect_kijima_i"
     assert response.json()["repair_effectiveness_q"] == 0.35
-    assert captured["args"][6:8] == ("imperfect_kijima_i", 0.35)
+    assert captured["args"][8:10] == ("imperfect_kijima_i", 0.35)
 
 
 def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):

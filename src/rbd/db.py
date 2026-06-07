@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 from neo4j import GraphDatabase, Driver
 
-from rbd.models import infer_block_model_type
+from rbd.models import infer_block_model_type, infer_failure_process, infer_repair_process
 from rbd.snapshots import normalize_snapshot, require_snapshot
 
 
@@ -86,6 +86,8 @@ def delete_system(name: str):
 def create_block(system: str, name: str, ttf: list[float],
                  suspended: list[float] | None = None,
                  repairable: bool = False, repair_times: list[float] | None = None,
+                 failure_process: str | None = None,
+                 repair_process: str | None = None,
                  repair_policy: str = "perfect_repair",
                  repair_effectiveness_q: float = 0.0,
                  feasibility: float = 0.5, r_max: float = 1.0,
@@ -97,12 +99,20 @@ def create_block(system: str, name: str, ttf: list[float],
         repairable=repairable,
         repair_times=repair_times,
     )
+    failure_process = failure_process or infer_failure_process(model_type=model_type)
+    repair_process = repair_process or infer_repair_process(
+        model_type=model_type,
+        repairable=repairable,
+        repair_times=repair_times,
+    )
     with session() as s:
         s.run("""
             CREATE (:Block {
                 name:         $name,
                 system:       $system,
                 model_type:   $model_type,
+                failure_process: $failure_process,
+                repair_process:  $repair_process,
                 ttf:          $ttf,
                 suspended:    $suspended,
                 repairable:   $repairable,
@@ -115,6 +125,7 @@ def create_block(system: str, name: str, ttf: list[float],
                 codigo_bom:   $codigo_bom
             })
         """, name=name, system=system, model_type=model_type, ttf=ttf,
+             failure_process=failure_process, repair_process=repair_process,
              suspended=suspended or [],
              repairable=repairable, repair_times=repair_times,
              repair_policy=repair_policy, repair_effectiveness_q=repair_effectiveness_q,
@@ -149,6 +160,8 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
             SET b.ttf = coalesce(b.ttf, []) + $new_ttf
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
+                   b.failure_process AS failure_process,
+                   b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
                    b.repairable AS repairable,
                    coalesce(b.repair_times, []) AS repair_times,
@@ -169,6 +182,14 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
             repairable=bool(data.get("repairable")),
             repair_times=list(data.get("repair_times") or []),
         )
+        data["failure_process"] = data.get("failure_process") or infer_failure_process(
+            model_type=data["model_type"],
+        )
+        data["repair_process"] = data.get("repair_process") or infer_repair_process(
+            model_type=data["model_type"],
+            repairable=bool(data.get("repairable")),
+            repair_times=list(data.get("repair_times") or []),
+        )
         return data
 
 
@@ -179,6 +200,8 @@ def list_blocks(system: str) -> list[dict]:
             OPTIONAL MATCH (fm:FailureMode {block: b.name, system: $system})
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
+                   b.failure_process AS failure_process,
+                   b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
                    b.repairable AS repairable,
                    b.repair_times AS repair_times, b.feasibility AS feasibility,
@@ -194,11 +217,21 @@ def list_blocks(system: str) -> list[dict]:
         rows = []
         for r in result:
             data = dict(r)
+            failure_mode_count = int(data.pop("failure_mode_count") or 0)
             data["model_type"] = infer_block_model_type(
                 model_type=data.get("model_type"),
                 repairable=bool(data.get("repairable")),
                 repair_times=list(data.get("repair_times") or []),
-                failure_modes=[None] * int(data.pop("failure_mode_count") or 0),
+                failure_modes=[None] * failure_mode_count,
+            )
+            data["failure_process"] = data.get("failure_process") or infer_failure_process(
+                model_type=data["model_type"],
+                failure_modes=[None] * failure_mode_count,
+            )
+            data["repair_process"] = data.get("repair_process") or infer_repair_process(
+                model_type=data["model_type"],
+                repairable=bool(data.get("repairable")),
+                repair_times=list(data.get("repair_times") or []),
             )
             rows.append(data)
         return rows
@@ -449,6 +482,8 @@ def load_graph(system: str) -> dict:
                 END AS child_kind,
                 CASE WHEN child IS NOT NULL THEN child.name ELSE null END AS child_name,
                 CASE WHEN child:Block THEN child.model_type                 ELSE null END AS child_model_type,
+                CASE WHEN child:Block THEN child.failure_process            ELSE null END AS child_failure_process,
+                CASE WHEN child:Block THEN child.repair_process             ELSE null END AS child_repair_process,
                 CASE WHEN child:Block THEN child.ttf                        ELSE null END AS child_ttf,
                 CASE WHEN child:Block THEN coalesce(child.suspended, [])    ELSE null END AS child_suspended,
                 CASE WHEN child:Block THEN child.repairable                 ELSE null END AS child_repairable,
@@ -500,6 +535,25 @@ def load_graph(system: str) -> dict:
                         repairable=bool(row.get("child_repairable")),
                         repair_times=list(row.get("child_repair_times") or []),
                         failure_modes=failure_modes,
+                    ),
+                    "failure_process": row.get("child_failure_process") or infer_failure_process(
+                        model_type=infer_block_model_type(
+                            model_type=row.get("child_model_type"),
+                            repairable=bool(row.get("child_repairable")),
+                            repair_times=list(row.get("child_repair_times") or []),
+                            failure_modes=failure_modes,
+                        ),
+                        failure_modes=failure_modes,
+                    ),
+                    "repair_process": row.get("child_repair_process") or infer_repair_process(
+                        model_type=infer_block_model_type(
+                            model_type=row.get("child_model_type"),
+                            repairable=bool(row.get("child_repairable")),
+                            repair_times=list(row.get("child_repair_times") or []),
+                            failure_modes=failure_modes,
+                        ),
+                        repairable=bool(row.get("child_repairable")),
+                        repair_times=list(row.get("child_repair_times") or []),
                     ),
                     "ttf":           list(row["child_ttf"] or []),
                     "suspended":     list(row.get("child_suspended") or []),
