@@ -180,6 +180,19 @@ A RAM aceita mistura de blocos, porque combina estados booleanos `up/down`.
 - `simulate` aceita sistema misto com blocos reparáveis, substituíveis e não reparáveis.
 - Testes cobrem topologia mista.
 
+### Status
+
+Concluída na branch `review-builder-split`.
+
+Implementado:
+
+- `build_tree_analytic(raw)` mantém validações de homogeneidade.
+- `build_tree_ram(raw)` aceita topologias heterogêneas para simulação por estados `up/down`.
+- `build_tree(raw)` permanece como alias retrocompatível do builder analítico.
+- Simulação RAM usa o builder RAM em validação, geração de specs e métricas finais.
+- Fluxos analíticos usam explicitamente o builder analítico.
+- Classificação do bloco no builder passa a respeitar `model_type` com fallback para flags legadas.
+
 ## Fase 3 — Processos de Falha e Reparo
 
 ### Objetivo
