@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # criar_exemplo.sh
-# Script de validação do rbd-graph com 11 cenários progressivos
+# Script de validação do rbd-graph com 12 cenários progressivos
 #
 # Cenário 1: Componente único — métricas de confiabilidade (Weibull, MTTF, Bx)
 # Cenário 2: Componente reparável — Crow-AMSAA com tendência de deterioração
@@ -14,6 +14,7 @@
 # Cenário 9: Compressor_C101_Redundante — variação com instrumentação redundante
 # Cenário 10: Paralelo(3) em série com k-out-of-n(2/4) e bloco final
 # Cenário 11: Série de 3 exponenciais conhecidos — validação manual de R(t)
+# Cenário 12: Políticas de reparo e idade virtual — perfeito, mínimo e Kijima
 #
 # Uso:
 #   bash criar_exemplo.sh
@@ -54,7 +55,8 @@ if $LIMPAR; then
         Compressor_C101 \
         Compressor_C101_Redundante \
         VAL_C10_Paralelo_Koon_Serie \
-        VAL_C11_Serie_Exponencial_Known; do
+        VAL_C11_Serie_Exponencial_Known \
+        VAL_C12_Reparo_Virtual_Kijima; do
         rbd system delete "$SYS" 2>/dev/null && echo "  ✓ $SYS deletado" || echo "  — $SYS não existe"
     done
     echo ""
@@ -1023,12 +1025,125 @@ run_cenario_11() {
 }
 
 # =============================================================================
+# CENÁRIO 12 — Políticas de reparo e idade virtual
+# Objetivo: validar a Fase 4 comparando políticas de reparo em itens
+#           substituíveis/reparados com a mesma base de TTF/TTR.
+#
+# Topologia:
+#   Sistema = 4 blocos em série
+#
+# Blocos:
+#   - Item_Perfeito:       perfect_repair, q=0
+#   - Item_Minimo:         minimal_repair, q=1
+#   - Item_Kijima_I_q025:  Kijima I, q=0,25
+#   - Item_Kijima_II_q060: Kijima II, q=0,60
+#
+# Interpretação esperada:
+#   - perfect_repair renova o item após reparo;
+#   - minimal_repair preserva toda a idade virtual;
+#   - Kijima I rejuvenesce parcialmente o dano recente;
+#   - Kijima II rejuvenesce parcialmente a idade virtual total.
+# =============================================================================
+run_cenario_12() {
+    SYS="VAL_C12_Reparo_Virtual_Kijima"
+    echo ""
+    echo "$SEP"
+    echo " CENÁRIO 12 — Políticas de reparo e idade virtual"
+    echo " Sistema: $SYS"
+    echo "$SEP"
+
+    echo ""
+    echo "[1/4] Criando sistema e gate série..."
+    rbd system create "$SYS"
+
+    rbd gate add "G_ROOT" -s "$SYS" --type series
+    rbd gate connect "G_ROOT" -s "$SYS" --to "$SYS" --target-type system
+
+    echo ""
+    echo "[2/4] Criando blocos equivalentes com políticas diferentes..."
+
+    # TTFs com envelhecimento/desgaste suficiente para a idade virtual aparecer
+    # no RAM. repair-times único força TTR determinístico de 4h.
+    rbd block add "Item_Perfeito" -s "$SYS" \
+        --model replaceable \
+        --ttf 850,940,1040,1120,1260,1390 \
+        --repair-times 4 \
+        --repair-policy perfect_repair \
+        --repair-effectiveness-q 0 \
+        --feasibility 0.30 \
+        --r-max 0.99
+    rbd block connect "Item_Perfeito" -s "$SYS" --gate "G_ROOT"
+
+    rbd block add "Item_Minimo" -s "$SYS" \
+        --model replaceable \
+        --ttf 850,940,1040,1120,1260,1390 \
+        --repair-times 4 \
+        --repair-policy minimal_repair \
+        --repair-effectiveness-q 1 \
+        --feasibility 0.30 \
+        --r-max 0.99
+    rbd block connect "Item_Minimo" -s "$SYS" --gate "G_ROOT"
+
+    rbd block add "Item_Kijima_I_q025" -s "$SYS" \
+        --model replaceable \
+        --ttf 850,940,1040,1120,1260,1390 \
+        --repair-times 4 \
+        --repair-policy imperfect_kijima_i \
+        --repair-effectiveness-q 0.25 \
+        --feasibility 0.30 \
+        --r-max 0.99
+    rbd block connect "Item_Kijima_I_q025" -s "$SYS" --gate "G_ROOT"
+
+    rbd block add "Item_Kijima_II_q060" -s "$SYS" \
+        --model replaceable \
+        --ttf 850,940,1040,1120,1260,1390 \
+        --repair-times 4 \
+        --repair-policy imperfect_kijima_ii \
+        --repair-effectiveness-q 0.60 \
+        --feasibility 0.30 \
+        --r-max 0.99
+    rbd block connect "Item_Kijima_II_q060" -s "$SYS" --gate "G_ROOT"
+
+    echo ""
+    echo "[3/4] Cálculo analítico base em t=1.000h..."
+    echo "$SUBSEP"
+    rbd calc "$SYS" --t 1000 --bx 10 --curve 500,1000,2000,4000
+
+    echo ""
+    echo "$SUBSEP"
+    echo " Sumário hierárquico — conferir model_type e processos"
+    echo "$SUBSEP"
+    rbd summary "$SYS" --t 1000
+
+    echo ""
+    echo "[4/4] Simulação RAM comparando idade virtual..."
+    echo "$SUBSEP"
+    echo " Observe na tabela: Reparo, Política, A sim, ENF e downtime por bloco."
+    echo "$SUBSEP"
+    rbd simulate "$SYS" \
+        --T 5000 \
+        --n-sim 10000 \
+        --n-points 25 \
+        --workers 1 \
+        --seed 42
+
+    echo ""
+    echo "$SUBSEP"
+    echo " Relatório PDF com a seção RAM e políticas de reparo"
+    echo "$SUBSEP"
+    rbd report "$SYS" --t 5000 --n-sim 5000 --seed 42
+
+    echo ""
+    echo "✓ Cenário 12 concluído."
+}
+
+# =============================================================================
 # EXECUÇÃO
 # =============================================================================
 echo ""
 echo "$SEP"
 echo " rbd-graph — Script de Validação"
-echo " 11 cenários progressivos de confiabilidade e RAM"
+echo " 12 cenários progressivos de confiabilidade e RAM"
 echo "$SEP"
 echo ""
 echo " Cenário 1: Rolamento único          — métricas de confiabilidade"
@@ -1042,6 +1157,7 @@ echo " Cenário 8: Compressor_C101          — exemplo ARINC original"
 echo " Cenário 9: Compressor_C101_Redundante — variação com instrumentação ∥"
 echo " Cenário 10: Paralelo(3) + 2-out-of-4 + bloco final — série composta"
 echo " Cenário 11: Série(3) exponencial conhecida — validação manual de R(t)"
+echo " Cenário 12: Reparo perfeito/mínimo/Kijima — idade virtual RAM"
 echo ""
 echo " Uso: bash criar_exemplo.sh [--cenario N] [--limpar]"
 echo "$SEP"
@@ -1058,6 +1174,7 @@ case "$CENARIO" in
     9) run_cenario_9 ;;
     10) run_cenario_10 ;;
     11) run_cenario_11 ;;
+    12) run_cenario_12 ;;
     todos)
         run_cenario_1
         run_cenario_2
@@ -1070,9 +1187,10 @@ case "$CENARIO" in
         run_cenario_9
         run_cenario_10
         run_cenario_11
+        run_cenario_12
         ;;
     *)
-        echo "[ERROR] Cenário inválido: '$CENARIO'. Use 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ou omita para todos."
+        echo "[ERROR] Cenário inválido: '$CENARIO'. Use 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 ou omita para todos."
         exit 1
         ;;
 esac
@@ -1093,6 +1211,7 @@ echo "   Compressor_C101   — exemplo ARINC original"
 echo "   Compressor_C101_Redundante — variação com instrumentação redundante"
 echo "   VAL_C10_Paralelo_Koon_Serie — paralelo(3) + 2-out-of-4 + bloco final"
 echo "   VAL_C11_Serie_Exponencial_Known — série(3) com R(t) conhecido"
+echo "   VAL_C12_Reparo_Virtual_Kijima — políticas de reparo e idade virtual"
 echo ""
 echo " Para limpar: bash criar_exemplo.sh --limpar"
 echo "$SEP"
