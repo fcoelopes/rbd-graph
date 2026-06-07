@@ -1076,7 +1076,7 @@ def simulate(
     console.rule("[dim]Por componente[/dim]")
     t_blk = Table(
         "Rank", "Componente",
-        "Reparo", "A sim", "MTTF sim", "MTTF analítico", "Δ%",
+        "Reparo", "Política", "A sim", "MTTF sim", "MTTF analítico", "Δ%",
         "ENF", "Downtime contrib.",
         show_lines=True,
     )
@@ -1092,6 +1092,7 @@ def simulate(
             f"[{ic}]#{rank}[/{ic}]",
             b["name"],
             str(b.get("repair_source") or b.get("repair_process") or "—").replace("_", " "),
+            f"{str(b.get('repair_policy', 'perfect_repair')).replace('_', ' ')} q={float(b.get('repair_effectiveness_q', 0.0)):g}",
             a_s,
             mttf_s,
             f"{b['mttf_analytic']:,.0f} h",
