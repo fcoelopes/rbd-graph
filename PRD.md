@@ -234,7 +234,7 @@ repair_process:
 
 ### Status
 
-Em andamento na branch `review-failure-repair-process`.
+Concluída na branch `review-failure-repair-process`.
 
 Implementado:
 
@@ -244,7 +244,15 @@ Implementado:
 - Simulação RAM passa a decidir por `failure_process` e `repair_process`, não por `repairable` como regra principal.
 - Bloco `non_repairable` puro usa `repair_process=none` e não recebe reparo silencioso.
 - Item `replaceable` sem TTR explícito usa `repair_process=fallback_1h`.
+- Item com um único TTR usa `repair_process=fixed_mttr` com tempo determinístico.
 - Resposta de simulação, CLI e PDF mostram o processo/fonte de reparo por bloco.
+- CLI `calc` e `summary` mostram processos de falha e reparo.
+
+Decisão:
+
+- Nesta fase, `failure_process` e `repair_process` são derivados e expostos, não persistidos como campos editáveis.
+- Persistência declarativa fica para Fase 4/5, junto com política de reparo e idade virtual.
+- Motivo: persistir agora aumentaria o risco de migração/semântica errada antes de fechar reparo perfeito, mínimo e imperfeito.
 
 ## Fase 4 — Políticas de Reparo e Idade Virtual
 
