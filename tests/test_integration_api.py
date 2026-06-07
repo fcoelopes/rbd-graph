@@ -9,7 +9,7 @@ from rbd.engine_sim import simulate_ram
 from rbd.engine_sim import _virtual_age_after_repair
 from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
 from rbd.report import generate_report_pdf
-from rbd.report import _analysis_context, _color_for_availability, _rank_components
+from rbd.report import _analysis_context, _color_for_availability, _ram_curves_chart, _rank_components
 from rbd.snapshots import normalize_snapshot, require_snapshot
 
 
@@ -687,6 +687,20 @@ def test_report_ranks_components_by_criticality_then_unavailability():
     })
 
     assert [name for name, _ in ranked] == ["C", "B", "A"]
+
+
+def test_report_ram_curves_chart_is_generated_for_complete_series():
+    chart = _ram_curves_chart({
+        "t_points": [0.0, 1.0, 2.0],
+        "R_mean": [1.0, 0.9, 0.8],
+        "R_p_lo": [1.0, 0.8, 0.7],
+        "R_p_hi": [1.0, 0.95, 0.9],
+        "A_mean_curve": [1.0, 0.99, 0.98],
+        "A_p_lo_curve": [1.0, 0.98, 0.97],
+        "A_p_hi_curve": [1.0, 0.995, 0.99],
+    }, max_width=400)
+
+    assert chart is not None
 
 
 def test_report_pdf_includes_ram_analysis_when_sim_data_is_available():

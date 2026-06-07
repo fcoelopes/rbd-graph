@@ -150,6 +150,51 @@ def _reliability_curves_chart(curve_data: dict, max_width: float):
         return None
 
 
+def _ram_curves_chart(sim_data: dict, max_width: float):
+    """Gera gráfico RAM com R(t) e A(t), priorizando disponibilidade."""
+    t_points = sim_data.get("t_points") or []
+    r_mean = sim_data.get("R_mean") or []
+    a_mean = sim_data.get("A_mean_curve") or []
+    if len(t_points) < 2 or len(r_mean) != len(t_points) or len(a_mean) != len(t_points):
+        return None
+
+    try:
+        if not os.environ.get("MPLCONFIGDIR"):
+            os.environ["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="rbd-mpl-")
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots(figsize=(7.2, 3.8))
+        ax.plot(t_points, a_mean, color="#2d9e5f", linewidth=2.6, label="Disponibilidade A(t)", zorder=5)
+        ax.plot(t_points, r_mean, color="#1e3a5f", linewidth=1.8, label="Confiabilidade operacional R(t)", zorder=4)
+
+        r_lo = sim_data.get("R_p_lo") or []
+        r_hi = sim_data.get("R_p_hi") or []
+        a_lo = sim_data.get("A_p_lo_curve") or []
+        a_hi = sim_data.get("A_p_hi_curve") or []
+        if len(a_lo) == len(t_points) and len(a_hi) == len(t_points):
+            ax.fill_between(t_points, a_lo, a_hi, color="#2d9e5f", alpha=0.12, linewidth=0)
+        if len(r_lo) == len(t_points) and len(r_hi) == len(t_points):
+            ax.fill_between(t_points, r_lo, r_hi, color="#1e3a5f", alpha=0.10, linewidth=0)
+
+        ax.set_title("Simulação RAM — A(t) e R(t)", fontsize=11, fontweight="bold")
+        ax.set_xlabel("Tempo (h)", fontsize=9)
+        ax.set_ylabel("Probabilidade / disponibilidade", fontsize=9)
+        ax.set_ylim(0, 1.02)
+        ax.grid(True, color="#e2e8f0", linewidth=0.8)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.legend(loc="lower left", fontsize=7, frameon=True, framealpha=0.92)
+        ax.tick_params(labelsize=8)
+        fig.tight_layout()
+        try:
+            return _chart_image_from_matplotlib(fig, max_width, 8.0*cm)
+        finally:
+            plt.close(fig)
+    except Exception:
+        return None
+
+
 def _fmt_index(x: float | None) -> str:
     """Formata índices de importância sem esconder valores pequenos como 0.0000."""
     if x is None:
@@ -955,6 +1000,11 @@ def generate_report_pdf(
         story.append(Spacer(1, 0.4*cm))
 
         # Curvas R(t), A(t) e mantenabilidade
+        ram_chart = _ram_curves_chart(sim_data, CONTENT_W)
+        if ram_chart:
+            story.append(ram_chart)
+            story.append(Spacer(1, 0.35*cm))
+
         curves_table = _sim_curves_table(sim_data, s)
         if curves_table is not None:
             story.append(Paragraph("Curvas RAM — pontos representativos:", s["body"]))
