@@ -168,6 +168,97 @@ def _fmt_index(x: float | None) -> str:
     return f"{x:.4f}"
 
 
+def _fmt_pct(value: float | None, digits: int = 2) -> str:
+    if value is None:
+        return "—"
+    try:
+        return f"{float(value) * 100:.{digits}f}%"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _rank_components(metrics: dict[str, dict], limit: int = 5) -> list[tuple[str, dict]]:
+    """Ordena componentes críticos por CI, depois por pior métrica principal."""
+    def _key(item: tuple[str, dict]) -> tuple[float, float]:
+        _, m = item
+        ci = float(m.get("ci") or 0.0)
+        score = 1.0 - float(m.get("R_t", 1.0))
+        return (ci, score)
+
+    return sorted(metrics.items(), key=_key, reverse=True)[:limit]
+
+
+def _executive_summary_table(
+    *,
+    system_name: str,
+    t: float,
+    context: dict[str, str],
+    system_value: float,
+    metrics: dict[str, dict],
+    sim_data: dict | None,
+    s: dict,
+) -> Table:
+    """Quadro executivo de uma página com os principais sinais do estudo."""
+    top_components = _rank_components(metrics, limit=1)
+    top_name = top_components[0][0].replace("_", " ") if top_components else "—"
+    top_ci = _fmt_index(top_components[0][1].get("ci")) if top_components else "—"
+    ram_line = "—"
+    if sim_data:
+        ram_line = (
+            f"A={_fmt_pct(sim_data.get('A_mean'), 4)}; "
+            f"ENF={float(sim_data.get('ENF_system', 0.0)):.2f}; "
+            f"MTTR={float(sim_data.get('MTTR_sim', 0.0)):.1f} h"
+        )
+
+    rows = [
+        ["Sistema", system_name],
+        ["Contexto da análise", context["metric_name"]],
+        ["Horizonte avaliado", f"t = {t:.0f} h"],
+        [f"{context['metric_symbol']} do sistema", _fmt_pct(system_value, 2)],
+        ["Componente mais crítico", f"{top_name} (CI={top_ci})"],
+        ["Resumo RAM", ram_line],
+    ]
+    table = Table(rows, colWidths=[5.2*cm, CONTENT_W - 5.2*cm])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8eef6")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, LGRAY]),
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME", (1, 0), (1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("TEXTCOLOR", (0, 0), (0, -1), NAVY),
+        ("TEXTCOLOR", (1, 0), (1, -1), DGRAY),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#dbe5f0")),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    return table
+
+
+def _critical_components_table(metrics: dict[str, dict], s: dict, limit: int = 5) -> Table | None:
+    ranked = _rank_components(metrics, limit=limit)
+    if not ranked:
+        return None
+
+    rows = [["Rank", "Componente", "Modelo", "Métrica", "CI", "Feasibility"]]
+    for idx, (name, m) in enumerate(ranked, 1):
+        value = float(m.get("R_t", 1.0))
+        metric_kind = "A" if m.get("repairable") else "R"
+        rows.append([
+            Paragraph(str(idx), s["td"]),
+            Paragraph(name.replace("_", " "), s["td_l"]),
+            Paragraph(str(m.get("model_type", "—")).replace("_", " "), s["td"]),
+            Paragraph(f"{metric_kind}={_fmt_pct(value, 2)}", s["td"]),
+            Paragraph(_fmt_index(m.get("ci")), s["td"]),
+            Paragraph(f"{float(m.get('feasibility', 0.0)):.2f}" if m.get("feasibility") is not None else "—", s["td"]),
+        ])
+
+    table = Table(rows, colWidths=[1.2*cm, 4.0*cm, 2.6*cm, 2.6*cm, 2.0*cm, 2.2*cm], repeatRows=1)
+    table.setStyle(_TABLE_STYLE_BASE)
+    return table
+
+
 def _styles() -> dict:
     base = getSampleStyleSheet()
     return {
@@ -678,7 +769,19 @@ def generate_report_pdf(
         ("GRID",        (0, 0), (-1, -1), 0.3, colors.HexColor("#e2e8f0")),
     ]))
     story.append(id_table)
-    story.append(Spacer(1, 1.0*cm))
+    story.append(Spacer(1, 0.55*cm))
+
+    story.append(Paragraph("Resumo executivo", s["section"]))
+    story.append(_executive_summary_table(
+        system_name=system_name,
+        t=t,
+        context=context,
+        system_value=R_sys,
+        metrics=metrics,
+        sim_data=sim_data,
+        s=s,
+    ))
+    story.append(Spacer(1, 0.65*cm))
 
     # Sumário do conteúdo
     story.append(Paragraph("Conteúdo deste relatório:", s["section"]))
@@ -752,6 +855,13 @@ def generate_report_pdf(
     reliability_chart = _reliability_curves_chart(reliability_chart_data or {}, CONTENT_W)
     if reliability_chart:
         story.append(reliability_chart)
+        story.append(Spacer(1, 0.35*cm))
+
+    critical_table = _critical_components_table(metrics, s)
+    if critical_table:
+        story.append(Paragraph("Componentes críticos por CI:", s["body"]))
+        story.append(Spacer(1, 0.15*cm))
+        story.append(critical_table)
         story.append(Spacer(1, 0.35*cm))
 
     story.append(_metrics_table(metrics, t, s, metric_kind=context["color_metric"]))
