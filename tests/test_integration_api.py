@@ -231,6 +231,39 @@ def test_block_bocpd_accepts_beta_crow_metric(monkeypatch):
     assert body["n_points"] == 4
 
 
+def test_block_bocpd_accepts_persisted_ttf_metric(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db.load_graph", lambda system: {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Motor",
+                        "ttf": [3200.0, 2800.0, 2400.0, 900.0, 750.0],
+                        "repairable": True,
+                        "repair_times": [8.0, 9.0, 10.0],
+                    },
+                ],
+            },
+        },
+    })
+
+    client = TestClient(app)
+    response = client.get(
+        "/systems/S1/blocks/Motor/bocpd",
+        params={"metric": "ttf", "hazard_lambda": 3},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["metric"] == "ttf"
+    assert body["n_points"] == 5
+
+
 def test_calc_route_persists_snapshots_and_prior_updates(monkeypatch):
     saved_neo4j = []
     saved_tsdb = []

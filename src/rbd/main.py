@@ -591,7 +591,7 @@ def block_bocpd(
     system:         str,
     block:          str,
     metric:         str   = Query("criticality_importance",
-                                  description="Métrica para análise: criticality_importance, birnbaum_importance, R_componente, mttf, beta_crow"),
+                                  description="Métrica para análise: criticality_importance, birnbaum_importance, R_componente, mttf, beta_crow, ttf"),
     hazard_lambda:  float = Query(50.0, gt=1.0,
                                   description="Duração esperada do run em nº de observações"),
 ):
@@ -604,19 +604,25 @@ def block_bocpd(
         raise HTTPException(404, f"Bloco '{block}' não existe.")
 
     allowed = {"criticality_importance", "birnbaum_importance",
-               "R_componente", "R_equipamento", "R_sistema", "mttf", "hazard_t", "beta_crow"}
+               "R_componente", "R_equipamento", "R_sistema", "mttf", "hazard_t", "beta_crow", "ttf"}
     if metric not in allowed:
         raise HTTPException(400, f"Métrica '{metric}' não permitida. Use: {allowed}")
 
-    # Tenta TimescaleDB primeiro
-    series_raw = db_tsdb.load_series(system, block)
-    if series_raw is None:
-        series_raw = db.list_snapshots(system, block)
+    if metric == "ttf":
+        raw = db.load_graph(system)
+        values = _block_ttf_series(raw, block)
+        if not values:
+            raise HTTPException(404, f"Nenhum TTF persistido para o bloco '{block}'.")
+    else:
+        # Tenta TimescaleDB primeiro
+        series_raw = db_tsdb.load_series(system, block)
+        if series_raw is None:
+            series_raw = db.list_snapshots(system, block)
 
-    if not series_raw:
-        raise HTTPException(404, "Nenhum snapshot encontrado. Execute rbd calc primeiro.")
+        if not series_raw:
+            raise HTTPException(404, "Nenhum snapshot encontrado. Execute rbd calc primeiro.")
 
-    values = [float(r[metric]) for r in series_raw if r.get(metric) is not None]
+        values = [float(r[metric]) for r in series_raw if r.get(metric) is not None]
 
     if len(values) < 3:
         raise HTTPException(400, f"Mínimo 3 snapshots para BOCPD (atual: {len(values)}).")
@@ -650,20 +656,26 @@ def system_bocpd(
     """BOCPD para todos os blocos de um sistema — identifica qual componente mudou de regime."""
     _require_system(system)
 
-    allowed = {"criticality_importance", "birnbaum_importance", "R_componente", "mttf", "beta_crow"}
+    allowed = {"criticality_importance", "birnbaum_importance", "R_componente", "mttf", "beta_crow", "ttf"}
     if metric not in allowed:
         raise HTTPException(400, f"Métrica '{metric}' não permitida.")
 
-    series_all = db_tsdb.load_system_series(system, metric=metric)
-    if not series_all:
-        raise HTTPException(404, "Nenhum snapshot encontrado. Execute rbd calc primeiro.")
+    if metric == "ttf":
+        raw = db.load_graph(system)
+        by_block = _all_block_ttf_series(raw)
+        if not by_block:
+            raise HTTPException(404, "Nenhum TTF persistido no sistema.")
+    else:
+        series_all = db_tsdb.load_system_series(system, metric=metric)
+        if not series_all:
+            raise HTTPException(404, "Nenhum snapshot encontrado. Execute rbd calc primeiro.")
 
-    # Agrupa por bloco
-    from collections import defaultdict
-    by_block: dict[str, list[float]] = defaultdict(list)
-    for row in series_all:
-        if row.get(metric) is not None:
-            by_block[row["block"]].append(float(row[metric]))
+        # Agrupa por bloco
+        from collections import defaultdict
+        by_block: dict[str, list[float]] = defaultdict(list)
+        for row in series_all:
+            if row.get(metric) is not None:
+                by_block[row["block"]].append(float(row[metric]))
 
     results = {}
     for blk, values in by_block.items():
@@ -677,6 +689,21 @@ def system_bocpd(
             }
 
     return {"system": system, "metric": metric, "blocks": results}
+
+
+def _all_block_ttf_series(raw: dict) -> dict[str, list[float]]:
+    by_block: dict[str, list[float]] = {}
+    for gate in raw.get("gates", {}).values():
+        for child in gate.get("children", []):
+            if child.get("kind") == "block":
+                values = [float(v) for v in child.get("ttf") or []]
+                if values:
+                    by_block[child["name"]] = values
+    return by_block
+
+
+def _block_ttf_series(raw: dict, block: str) -> list[float]:
+    return _all_block_ttf_series(raw).get(block, [])
 
 @app.get("/systems/{system}/summary", response_model=SummaryResponse)
 def system_summary(

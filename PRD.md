@@ -193,6 +193,15 @@ Implementado:
 - Fluxos analíticos usam explicitamente o builder analítico.
 - Classificação do bloco no builder passa a respeitar `model_type` com fallback para flags legadas.
 
+### Decisão BOCPD/RGA
+
+- Snapshots de RGA continuam sendo a trilha histórica do modelo recalculado:
+  `beta_crow`, intensidade, MTTF atual, disponibilidade e criticidade.
+- BOCPD sobre métricas de snapshot (`beta_crow`, `criticality_importance`, etc.) é mantido para auditoria da evolução do modelo.
+- BOCPD sobre `ttf` deve usar os TTFs persistidos no bloco, não uma lista avulsa passada na CLI.
+- Para blocos `repairable_crow`, `ttf` representa TBF sequencial do ativo e é o sinal mais direto para mudança de regime de manutenção.
+- Para blocos não reparáveis, BOCPD em `ttf` só deve ser interpretado como série temporal se os dados foram registrados nessa ordem operacional.
+
 ## Fase 3 — Processos de Falha e Reparo
 
 ### Objetivo
