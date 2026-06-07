@@ -73,6 +73,46 @@ def infer_repair_process(
     return "none"
 
 
+def validate_block_semantics(
+    *,
+    model_type: str,
+    failure_process: str,
+    repair_process: str,
+    repair_policy: str = "perfect_repair",
+    repair_effectiveness_q: float = 0.0,
+) -> None:
+    """Valida combinações declarativas de modelo, falha, reparo e política."""
+    expected_failure = infer_failure_process(model_type=model_type)
+    if failure_process != expected_failure:
+        raise ValueError(
+            f"model_type={model_type} exige failure_process={expected_failure}."
+        )
+
+    if model_type == "non_repairable" and repair_process != "none":
+        raise ValueError("model_type=non_repairable exige repair_process=none.")
+
+    if model_type == "failure_modes" and repair_process != "none":
+        raise ValueError("model_type=failure_modes ainda exige repair_process=none.")
+
+    if model_type in {"replaceable", "repairable_crow"} and repair_process == "none":
+        raise ValueError(f"model_type={model_type} exige processo de reparo.")
+
+    if repair_process == "none":
+        if repair_policy != "perfect_repair" or repair_effectiveness_q != 0.0:
+            raise ValueError("repair_process=none exige perfect_repair com q=0.")
+        return
+
+    if repair_policy == "perfect_repair" and repair_effectiveness_q != 0.0:
+        raise ValueError("perfect_repair exige repair_effectiveness_q=0.")
+
+    if repair_policy == "minimal_repair" and repair_effectiveness_q != 1.0:
+        raise ValueError("minimal_repair exige repair_effectiveness_q=1.")
+
+    if repair_policy in {"imperfect_kijima_i", "imperfect_kijima_ii"}:
+        if not 0.0 < repair_effectiveness_q < 1.0:
+            raise ValueError("Kijima exige repair_effectiveness_q em (0, 1).")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # DISTRIBUIÇÃO — não reparável (interna)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -250,6 +290,13 @@ class BlockCreate(BaseModel):
             self.repair_effectiveness_q = 1.0
         elif self.repair_effectiveness_q is None or not 0.0 < self.repair_effectiveness_q < 1.0:
             raise ValueError("Kijima exige repair_effectiveness_q em (0, 1).")
+        validate_block_semantics(
+            model_type=self.model_type,
+            failure_process=self.failure_process,
+            repair_process=self.repair_process,
+            repair_policy=self.repair_policy,
+            repair_effectiveness_q=self.repair_effectiveness_q,
+        )
         return self
 
 

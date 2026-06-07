@@ -183,6 +183,60 @@ def test_create_block_rejects_invalid_repair_effectiveness_q(monkeypatch):
     assert "repair_effectiveness_q" in response.text
 
 
+def test_create_block_rejects_incompatible_failure_process(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: False)
+
+    client = TestClient(app)
+    response = client.post("/systems/S1/blocks", json={
+        "name": "B1",
+        "model_type": "repairable_crow",
+        "failure_process": "fitted_lifetime",
+        "ttf": [10.0, 20.0],
+        "repair_times": [1.0, 2.0],
+    })
+
+    assert response.status_code == 422
+    assert "failure_process=crow_amsaa" in response.text
+
+
+def test_create_block_rejects_repair_process_on_non_repairable(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: False)
+
+    client = TestClient(app)
+    response = client.post("/systems/S1/blocks", json={
+        "name": "B1",
+        "model_type": "non_repairable",
+        "failure_process": "fitted_lifetime",
+        "repair_process": "fixed_mttr",
+        "ttf": [10.0, 20.0],
+        "repair_times": [1.0],
+    })
+
+    assert response.status_code == 422
+    assert "repair_process=none" in response.text
+
+
+def test_create_block_rejects_kijima_without_repair_process(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: False)
+
+    client = TestClient(app)
+    response = client.post("/systems/S1/blocks", json={
+        "name": "B1",
+        "model_type": "non_repairable",
+        "failure_process": "fitted_lifetime",
+        "repair_process": "none",
+        "repair_policy": "imperfect_kijima_i",
+        "repair_effectiveness_q": 0.5,
+        "ttf": [10.0, 20.0],
+    })
+
+    assert response.status_code == 422
+    assert "repair_process=none" in response.text
+
+
 def test_create_block_accepts_explicit_kijima_policy(monkeypatch):
     captured = {}
 
