@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # criar_exemplo.sh
-# Script de validação do rbd-graph com 10 cenários progressivos
+# Script de validação do rbd-graph com 11 cenários progressivos
 #
 # Cenário 1: Componente único — métricas de confiabilidade (Weibull, MTTF, Bx)
 # Cenário 2: Componente reparável — Crow-AMSAA com tendência de deterioração
@@ -13,6 +13,7 @@
 # Cenário 8: Compressor_C101 — exemplo ARINC clássico do arinc_sample.sh
 # Cenário 9: Compressor_C101_Redundante — variação com instrumentação redundante
 # Cenário 10: Paralelo(3) em série com k-out-of-n(2/4) e bloco final
+# Cenário 11: Série de 3 exponenciais conhecidos — validação manual de R(t)
 #
 # Uso:
 #   bash criar_exemplo.sh
@@ -52,7 +53,8 @@ if $LIMPAR; then
         VAL_C7_Geradores_Paralelo \
         Compressor_C101 \
         Compressor_C101_Redundante \
-        VAL_C10_Paralelo_Koon_Serie; do
+        VAL_C10_Paralelo_Koon_Serie \
+        VAL_C11_Serie_Exponencial_Known; do
         rbd system delete "$SYS" 2>/dev/null && echo "  ✓ $SYS deletado" || echo "  — $SYS não existe"
     done
     echo ""
@@ -944,12 +946,89 @@ run_cenario_10() {
 }
 
 # =============================================================================
+# CENÁRIO 11 — 3 componentes em série com R(t) conhecido
+# Objetivo: validar manualmente a confiabilidade de uma série simples.
+#
+# Cada bloco usa TTFs idênticos para forçar ajuste exponencial:
+#   Sensor_A:      MTTF = 10.000h  -> λ = 0,00010
+#   Controlador_B: MTTF = 20.000h  -> λ = 0,00005
+#   Atuador_C:     MTTF = 50.000h  -> λ = 0,00002
+#
+# Série:
+#   R_sys(t) = exp[-t * (0,00010 + 0,00005 + 0,00002)]
+#            = exp(-0,00017 t)
+#
+# Valores esperados:
+#   t=1.000h   R ≈ 0,843665
+#   t=5.000h   R ≈ 0,427415
+#   t=10.000h  R ≈ 0,182684
+# =============================================================================
+run_cenario_11() {
+    SYS="VAL_C11_Serie_Exponencial_Known"
+    echo ""
+    echo "$SEP"
+    echo " CENÁRIO 11 — Série(3) com exponenciais conhecidos"
+    echo " Sistema: $SYS"
+    echo "$SEP"
+
+    echo ""
+    echo "[1/3] Criando sistema e gate série..."
+    rbd system create "$SYS"
+
+    rbd gate add "G_ROOT" -s "$SYS" --type series
+    rbd gate connect "G_ROOT" -s "$SYS" --to "$SYS" --target-type system
+
+    echo ""
+    echo "[2/3] Criando 3 blocos com MTTFs conhecidos..."
+
+    rbd block add "Sensor_A" -s "$SYS" \
+        --model non_repairable \
+        --ttf 10000,10000,10000,10000,10000 \
+        --feasibility 0.20 \
+        --r-max 0.995
+    rbd block connect "Sensor_A" -s "$SYS" --gate "G_ROOT"
+
+    rbd block add "Controlador_B" -s "$SYS" \
+        --model non_repairable \
+        --ttf 20000,20000,20000,20000,20000 \
+        --feasibility 0.20 \
+        --r-max 0.995
+    rbd block connect "Controlador_B" -s "$SYS" --gate "G_ROOT"
+
+    rbd block add "Atuador_C" -s "$SYS" \
+        --model non_repairable \
+        --ttf 50000,50000,50000,50000,50000 \
+        --feasibility 0.20 \
+        --r-max 0.995
+    rbd block connect "Atuador_C" -s "$SYS" --gate "G_ROOT"
+
+    echo ""
+    echo "[3/3] Calculando e confrontando R(t)..."
+    echo "$SUBSEP"
+    echo " Esperado: R_sys(t) = exp(-0,00017 t)"
+    echo "   t=1.000h   R ≈ 0,843665"
+    echo "   t=5.000h   R ≈ 0,427415"
+    echo "   t=10.000h  R ≈ 0,182684"
+    echo "$SUBSEP"
+    rbd calc "$SYS" --t 1000 --bx 10 --curve 1000,5000,10000
+
+    echo ""
+    echo "$SUBSEP"
+    echo " Sumário hierárquico em t=5.000h"
+    echo "$SUBSEP"
+    rbd summary "$SYS" --t 5000
+
+    echo ""
+    echo "✓ Cenário 11 concluído."
+}
+
+# =============================================================================
 # EXECUÇÃO
 # =============================================================================
 echo ""
 echo "$SEP"
 echo " rbd-graph — Script de Validação"
-echo " 10 cenários progressivos de confiabilidade e RAM"
+echo " 11 cenários progressivos de confiabilidade e RAM"
 echo "$SEP"
 echo ""
 echo " Cenário 1: Rolamento único          — métricas de confiabilidade"
@@ -962,6 +1041,7 @@ echo " Cenário 7: Geradores em paralelo    — reparáveis redundantes"
 echo " Cenário 8: Compressor_C101          — exemplo ARINC original"
 echo " Cenário 9: Compressor_C101_Redundante — variação com instrumentação ∥"
 echo " Cenário 10: Paralelo(3) + 2-out-of-4 + bloco final — série composta"
+echo " Cenário 11: Série(3) exponencial conhecida — validação manual de R(t)"
 echo ""
 echo " Uso: bash criar_exemplo.sh [--cenario N] [--limpar]"
 echo "$SEP"
@@ -977,6 +1057,7 @@ case "$CENARIO" in
     8) run_cenario_8 ;;
     9) run_cenario_9 ;;
     10) run_cenario_10 ;;
+    11) run_cenario_11 ;;
     todos)
         run_cenario_1
         run_cenario_2
@@ -988,9 +1069,10 @@ case "$CENARIO" in
         run_cenario_8
         run_cenario_9
         run_cenario_10
+        run_cenario_11
         ;;
     *)
-        echo "[ERROR] Cenário inválido: '$CENARIO'. Use 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ou omita para todos."
+        echo "[ERROR] Cenário inválido: '$CENARIO'. Use 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ou omita para todos."
         exit 1
         ;;
 esac
@@ -1010,6 +1092,7 @@ echo "   VAL_C7_Geradores_Paralelo — reparáveis em paralelo"
 echo "   Compressor_C101   — exemplo ARINC original"
 echo "   Compressor_C101_Redundante — variação com instrumentação redundante"
 echo "   VAL_C10_Paralelo_Koon_Serie — paralelo(3) + 2-out-of-4 + bloco final"
+echo "   VAL_C11_Serie_Exponencial_Known — série(3) com R(t) conhecido"
 echo ""
 echo " Para limpar: bash criar_exemplo.sh --limpar"
 echo "$SEP"

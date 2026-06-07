@@ -330,10 +330,7 @@ def _render_block(node: LayoutNode, lines: list[str], t: float) -> None:
     if node.repairable and node.availability is not None:
         metric_label = f"A = {node.availability*100:.2f}%"
     elif node.mttf > 0:
-        if node.mttf >= 10000:
-            metric_label = f"MTTF {node.mttf/1000:.1f}kh"
-        else:
-            metric_label = f"MTTF {node.mttf:.0f}h"
+        metric_label = f"MTTF {node.mttf:,.0f}h".replace(",", ".")
     else:
         metric_label = "MTTF —"
     metric_label = escape(metric_label)
