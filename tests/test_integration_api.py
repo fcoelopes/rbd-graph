@@ -209,6 +209,28 @@ def test_block_history_fallback_returns_canonical_snapshot(monkeypatch):
     assert body[0]["t_analise"] == 100.0
 
 
+def test_block_bocpd_accepts_beta_crow_metric(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db_tsdb.load_series", lambda system, block: [
+        {"block": block, "beta_crow": 1.05},
+        {"block": block, "beta_crow": 1.08},
+        {"block": block, "beta_crow": 1.62},
+        {"block": block, "beta_crow": 1.70},
+    ])
+
+    client = TestClient(app)
+    response = client.get(
+        "/systems/S1/blocks/Motor/bocpd",
+        params={"metric": "beta_crow", "hazard_lambda": 3},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["metric"] == "beta_crow"
+    assert body["n_points"] == 4
+
+
 def test_calc_route_persists_snapshots_and_prior_updates(monkeypatch):
     saved_neo4j = []
     saved_tsdb = []

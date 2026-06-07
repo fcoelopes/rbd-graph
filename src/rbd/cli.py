@@ -808,7 +808,7 @@ def bocpd(
     system:        str   = typer.Argument(...,                   help="Nome do sistema"),
     block:         str   = typer.Option(...,  "--block",  "-b",  help="Nome do bloco"),
     metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
-                                        help="criticality_importance | birnbaum_importance | R_componente | mttf"),
+                                        help="criticality_importance | birnbaum_importance | R_componente | mttf | beta_crow"),
     hazard_lambda: float = typer.Option(50.0, "--lambda",        help="Duração esperada do run (nº observações)"),
 ):
     """Detecta mudanças de regime de degradação (BOCPD) na série temporal de um bloco."""

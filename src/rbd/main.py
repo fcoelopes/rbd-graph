@@ -591,7 +591,7 @@ def block_bocpd(
     system:         str,
     block:          str,
     metric:         str   = Query("criticality_importance",
-                                  description="Métrica para análise: criticality_importance, birnbaum_importance, R_componente, mttf"),
+                                  description="Métrica para análise: criticality_importance, birnbaum_importance, R_componente, mttf, beta_crow"),
     hazard_lambda:  float = Query(50.0, gt=1.0,
                                   description="Duração esperada do run em nº de observações"),
 ):
@@ -604,7 +604,7 @@ def block_bocpd(
         raise HTTPException(404, f"Bloco '{block}' não existe.")
 
     allowed = {"criticality_importance", "birnbaum_importance",
-               "R_componente", "R_equipamento", "R_sistema", "mttf", "hazard_t"}
+               "R_componente", "R_equipamento", "R_sistema", "mttf", "hazard_t", "beta_crow"}
     if metric not in allowed:
         raise HTTPException(400, f"Métrica '{metric}' não permitida. Use: {allowed}")
 
@@ -650,7 +650,7 @@ def system_bocpd(
     """BOCPD para todos os blocos de um sistema — identifica qual componente mudou de regime."""
     _require_system(system)
 
-    allowed = {"criticality_importance", "birnbaum_importance", "R_componente", "mttf"}
+    allowed = {"criticality_importance", "birnbaum_importance", "R_componente", "mttf", "beta_crow"}
     if metric not in allowed:
         raise HTTPException(400, f"Métrica '{metric}' não permitida.")
 
