@@ -6,6 +6,7 @@ from rbd import engine
 from rbd import cli
 from rbd.main import app
 from rbd.engine_sim import simulate_ram
+from rbd.engine_sim import _virtual_age_after_repair
 from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
 from rbd.report import generate_report_pdf
 from rbd.snapshots import normalize_snapshot, require_snapshot
@@ -761,6 +762,56 @@ def test_simulate_ram_uses_fixed_mttr_for_single_repair_time():
     assert result["blocks"][0]["repair_process"] == "fixed_mttr"
     assert result["blocks"][0]["repair_source"] == "fixed_mttr"
     assert set(result["M_cdf_times"]) == {0.25}
+
+
+def test_virtual_age_repair_policies_are_deterministic():
+    previous_age = 100.0
+    interval = 40.0
+
+    assert _virtual_age_after_repair("perfect_repair", 0.0, previous_age, interval) == 0.0
+    assert _virtual_age_after_repair("minimal_repair", 1.0, previous_age, interval) == 140.0
+    assert _virtual_age_after_repair("imperfect_kijima_i", 0.25, previous_age, interval) == 110.0
+    assert _virtual_age_after_repair("imperfect_kijima_ii", 0.25, previous_age, interval) == 35.0
+
+
+def test_simulate_ram_reports_kijima_repair_policy():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Kijima_Item",
+                        "model_type": "replaceable",
+                        "repairable": False,
+                        "ttf": [0.8, 1.0, 1.2, 0.9, 1.1],
+                        "repair_times": [0.25],
+                        "repair_policy": "imperfect_kijima_i",
+                        "repair_effectiveness_q": 0.35,
+                        "feasibility": 0.1,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "KijimaPolicy",
+        raw,
+        T_missao=5.0,
+        n_sim=50,
+        n_points=1,
+        n_workers=1,
+        seed=123,
+    )
+
+    block = result["blocks"][0]
+    assert block["repair_policy"] == "imperfect_kijima_i"
+    assert block["repair_effectiveness_q"] == 0.35
+    assert "imperfect_kijima_i(q=0.35)" in result["method_note"]
 
 
 def test_simulate_ram_does_not_repair_pure_nonrepairable_without_ttr():

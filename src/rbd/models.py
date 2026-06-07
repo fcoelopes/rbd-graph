@@ -754,6 +754,8 @@ class SimBlockResult(BaseModel):
     failure_process:       FailureProcess | None = None
     repair_process:        RepairProcess | None = None
     repair_source:         RepairProcess | str | None = None
+    repair_policy:         RepairPolicy = "perfect_repair"
+    repair_effectiveness_q: float = 0.0
     availability_mean:     float          # Disponibilidade média simulada do bloco
     mttf_sim:              float | None   # MTTF estimado via T_missao/ENF
     mttf_analytic:         float          # MTTF analítico (validação cruzada)

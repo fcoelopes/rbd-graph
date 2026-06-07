@@ -365,6 +365,8 @@ class _BlockSpec:
     repairable:  bool
     failure_process: str
     repair_process:  str
+    repair_policy:   str = "perfect_repair"
+    repair_effectiveness_q: float = 0.0
     # Não reparável
     dist_type:   str | None = None
     dist_params: dict | None = None
@@ -376,6 +378,71 @@ class _BlockSpec:
     repair_dist_params: dict | None = None
     repair_mean:        float = 1.0   # MTTR fallback se dist ausente
     repair_source:      str = "fallback_1h"
+
+
+def _virtual_age_after_repair(
+    policy: str,
+    q: float,
+    previous_virtual_age: float,
+    operating_interval: float,
+) -> float:
+    """Atualiza a idade virtual após o reparo/substituição do bloco."""
+    age_at_failure = max(0.0, previous_virtual_age) + max(0.0, operating_interval)
+    if policy == "perfect_repair":
+        return 0.0
+    if policy == "minimal_repair":
+        return age_at_failure
+    if policy == "imperfect_kijima_i":
+        return max(0.0, previous_virtual_age) + q * max(0.0, operating_interval)
+    if policy == "imperfect_kijima_ii":
+        return q * age_at_failure
+    raise ValueError(f"Política de reparo desconhecida: {policy}")
+
+
+def _sample_lifetime_from_virtual_age(
+    dist: Distribution,
+    virtual_age: float,
+    rng: np.random.Generator,
+) -> float:
+    """
+    Amostra tempo até próxima falha condicionado à idade virtual atual.
+
+    Usa incremento de risco acumulado: H(T) - H(v) = Exp(1).
+    Para Weibull/Exponencial a inversão é fechada; para Normal/Lognormal
+    usa brentq sobre a sobrevivência já disponível em Distribution.R().
+    """
+    v = max(0.0, float(virtual_age))
+    e = float(rng.exponential(1.0))
+    p = dist.params
+
+    if dist.dist_type == "weibull":
+        beta = p["beta"]
+        eta = p["eta"]
+        h_target = (v / eta) ** beta + e
+        return max((eta * (h_target ** (1.0 / beta))) - v, 0.0)
+
+    if dist.dist_type == "exponential":
+        return e / p["lambda_"]
+
+    def _cum_hazard(t: float) -> float:
+        r = min(max(dist.R(t), 1e-300), 1.0)
+        return -math.log(r)
+
+    h_target = _cum_hazard(v) + e
+
+    def _root(t: float) -> float:
+        return _cum_hazard(t) - h_target
+
+    lo = v
+    hi = max(v + 1.0, 1.0)
+    for _ in range(80):
+        if _root(hi) >= 0:
+            break
+        hi *= 2.0
+    else:
+        return max(hi - v, 0.0)
+
+    return max(brentq(_root, lo, hi) - v, 0.0)
 
 
 def _build_block_specs(raw: dict) -> list[_BlockSpec]:
@@ -447,6 +514,8 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
             repairable  = False,
             failure_process = failure_process,
             repair_process  = repair_process,
+            repair_policy   = getattr(b, "repair_policy", "perfect_repair"),
+            repair_effectiveness_q = getattr(b, "repair_effectiveness_q", 0.0),
             dist_type   = b.dist.dist_type,
             dist_params = b.dist.params,
             repair_dist_type   = rd_type,
@@ -474,6 +543,8 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
             repairable  = True,
             failure_process = infer_failure_process(model_type=b.model_type),
             repair_process  = repair_process,
+            repair_policy   = getattr(b, "repair_policy", "perfect_repair"),
+            repair_effectiveness_q = getattr(b, "repair_effectiveness_q", 0.0),
             crow_beta   = b.model.beta,
             crow_lambda = b.model.lambda_,
             repair_dist_type   = rd_type,
@@ -503,6 +574,7 @@ def _run_chunk(args: tuple) -> dict:
     from rbd.engine_sim import (
         _make_sampler, _make_crow_sampler,
         _make_repair_sampler_from_spec, _make_system_state_fn,
+        _sample_lifetime_from_virtual_age, _virtual_age_after_repair,
     )
     from rbd.models import Distribution
 
@@ -520,17 +592,20 @@ def _run_chunk(args: tuple) -> dict:
     ttf_samplers   = []
     ttr_samplers   = []
     crow_samplers  = []
+    lifetime_dists  = []
 
     for sp in specs:
         if sp.failure_process == "fitted_lifetime" or sp.failure_process == "competing_modes":
             dist = Distribution(sp.dist_type, sp.dist_params, aicc=0)
             ttf_samplers.append(_make_sampler(dist))
+            lifetime_dists.append(dist)
             ttr_samplers.append(
                 _make_repair_sampler_from_spec(sp) if sp.repair_process != "none" else None
             )
             crow_samplers.append(None)
         elif sp.failure_process == "crow_amsaa":
             ttf_samplers.append(None)
+            lifetime_dists.append(None)
             ttr_samplers.append(
                 _make_repair_sampler_from_spec(sp) if sp.repair_process != "none" else None
             )
@@ -552,11 +627,16 @@ def _run_chunk(args: tuple) -> dict:
         states     = {name: True for name in block_names}
         t_next_fail = np.full(n_blocks, np.inf)
         t_next_rep  = np.full(n_blocks, np.inf)
+        virtual_age = np.zeros(n_blocks)
+        operating_start = np.zeros(n_blocks)
+        pending_virtual_age_after_repair = np.zeros(n_blocks)
 
         # Sorteia primeiro TTF de cada bloco
         for j, sp in enumerate(specs):
             if sp.failure_process != "crow_amsaa":
-                t_next_fail[j] = t_sim + ttf_samplers[j](1, rng)[0]
+                t_next_fail[j] = t_sim + _sample_lifetime_from_virtual_age(
+                    lifetime_dists[j], virtual_age[j], rng
+                )
             else:
                 beta, lam = crow_samplers[j]
                 # Para reparáveis: TBF a partir de t=0
@@ -614,6 +694,14 @@ def _run_chunk(args: tuple) -> dict:
             if t_next_any_fail <= t_next_any_rep:
                 # Falha
                 j = int(np.argmin(t_next_fail))
+                sp = specs[j]
+                operating_interval = max(0.0, t_sim - operating_start[j])
+                pending_virtual_age_after_repair[j] = _virtual_age_after_repair(
+                    sp.repair_policy,
+                    sp.repair_effectiveness_q,
+                    virtual_age[j],
+                    operating_interval,
+                )
                 states[block_names[j]] = False
                 enf_arr[i, j]  += 1
                 t_next_fail[j]  = np.inf
@@ -634,7 +722,11 @@ def _run_chunk(args: tuple) -> dict:
                 # Sorteia próximo TTF
                 sp = specs[j]
                 if sp.failure_process != "crow_amsaa":
-                    t_next_fail[j] = t_sim + ttf_samplers[j](1, rng)[0]
+                    virtual_age[j] = pending_virtual_age_after_repair[j]
+                    operating_start[j] = t_sim
+                    t_next_fail[j] = t_sim + _sample_lifetime_from_virtual_age(
+                        lifetime_dists[j], virtual_age[j], rng
+                    )
                 else:
                     beta, lam = crow_samplers[j]
                     inv_b    = 1.0 / beta
@@ -860,6 +952,8 @@ def simulate_ram(
             "failure_process": spec_map[name].failure_process,
             "repair_process":  spec_map[name].repair_process,
             "repair_source":   spec_map[name].repair_source,
+            "repair_policy":   spec_map[name].repair_policy,
+            "repair_effectiveness_q": round(spec_map[name].repair_effectiveness_q, 6),
             "availability_mean": round(availability_mean, 6),
             "mttf_sim":        round(mttf_sim, 2) if mttf_sim is not None else None,
             "mttf_analytic":   round(mttf_analytic, 2),
@@ -871,12 +965,15 @@ def simulate_ram(
     elapsed = time.perf_counter() - t_start
 
     method_note = (
-        f"MCS RAM Fase 1 — renovação perfeita, capacidade de reparo ilimitada. "
+        f"MCS RAM — políticas de reparo com idade virtual para distribuições de vida, "
+        f"capacidade de reparo ilimitada. "
         f"N={n_sim} iterações, {n_workers} worker(s), T={T_missao:.0f}h. "
         f"IC {confidence*100:.0f}% (percentis {p_lo:.1f}%/{p_hi:.1f}%). "
         f"Distribuições: ajustadas via MLE/Bayesiano dos TTFs do sistema. "
         f"Referência: Zio (2013); Brauning et al. (2025)."
     )
+    policies = sorted({f"{sp.repair_policy}(q={sp.repair_effectiveness_q:g})" for sp in specs})
+    method_note += f" Políticas de reparo: {', '.join(policies)}."
     fallback_blocks = [sp.name for sp in specs if sp.repair_source == "fallback_1h"]
     if fallback_blocks:
         shown = ", ".join(fallback_blocks[:6])

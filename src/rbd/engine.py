@@ -414,6 +414,8 @@ class BlockNode:
     r_max:         float                     = 1.0
     custo_pmm:     float | None              = None
     codigo_bom:    str | None                = None
+    repair_policy: str                       = "perfect_repair"
+    repair_effectiveness_q: float            = 0.0
     failure_modes: list[FailureModeNode]     = field(default_factory=list)
     _override_r:   float | None              = field(default=None, repr=False)
 
@@ -469,6 +471,8 @@ class RepairableBlockNode:
     ttf:          list[float]
     repair_times: list[float]
     model_type:   str = "repairable_crow"
+    repair_policy: str = "perfect_repair"
+    repair_effectiveness_q: float = 0.0
     model:        CrowAMSAA | None = None
     repair_dist:  RepairDistribution | None = None
     _override_a:  float | None = field(default=None, repr=False)
@@ -608,6 +612,8 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
                         ttf=child["ttf"],
                         repair_times=child["repair_times"],
                         model_type=model_type,
+                        repair_policy=child.get("repair_policy") or "perfect_repair",
+                        repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
                     )
                 else:
                     failure_modes = [
@@ -628,6 +634,8 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
                         r_max=float(child.get("r_max") or 1.0),
                         custo_pmm=child.get("custo_pmm"),
                         codigo_bom=child.get("codigo_bom"),
+                        repair_policy=child.get("repair_policy") or "perfect_repair",
+                        repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
                         failure_modes=failure_modes,
                     )
                 b.fit()
