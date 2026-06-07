@@ -515,6 +515,7 @@ def _run_chunk(args: tuple) -> dict:
     sys_fail_arr = np.zeros((n_chunk, n_points), dtype=bool)
     avail_arr    = np.zeros((n_chunk, n_points))
     enf_arr      = np.zeros((n_chunk, n_blocks))
+    block_uptime_arr = np.zeros((n_chunk, n_blocks))
     repair_times = []
 
     for i in range(n_chunk):
@@ -538,6 +539,7 @@ def _run_chunk(args: tuple) -> dict:
                 t_next_fail[j] = (Lambda_T / lam) ** inv_b
 
         uptime_accum  = 0.0
+        block_uptime  = np.zeros(n_blocks)
         t_prev        = 0.0
         chk_idx       = 0
         system_failed = False
@@ -560,16 +562,24 @@ def _run_chunk(args: tuple) -> dict:
 
             if t_event >= T_missao:
                 # Acumula uptime final e encerra
+                dt_final = T_missao - t_prev
                 if system_fn(states):
-                    uptime_accum += T_missao - t_prev
+                    uptime_accum += dt_final
+                for j, name in enumerate(block_names):
+                    if states[name]:
+                        block_uptime[j] += dt_final
                 t_sim = T_missao
                 break
 
             t_sim = t_event
 
             # Acumula uptime até este evento
+            dt = t_sim - t_prev
             if system_fn(states):
-                uptime_accum += t_sim - t_prev
+                uptime_accum += dt
+            for j, name in enumerate(block_names):
+                if states[name]:
+                    block_uptime[j] += dt
             t_prev = t_sim
 
             # Processa evento
@@ -613,12 +623,14 @@ def _run_chunk(args: tuple) -> dict:
             chk_idx += 1
 
         uptime_arr[i] = uptime_accum
+        block_uptime_arr[i] = block_uptime
 
     return {
         "uptime":       uptime_arr,
         "sys_fail":     sys_fail_arr,
         "avail":        avail_arr,
         "enf":          enf_arr,
+        "block_uptime": block_uptime_arr,
         "repair_times": repair_times,
     }
 
@@ -703,6 +715,7 @@ def simulate_ram(
     all_sys_fail    = []
     all_avail       = []
     all_enf         = []
+    all_block_uptime = []
     all_repair_times = []
 
     if n_workers == 1:
@@ -713,6 +726,7 @@ def simulate_ram(
             all_sys_fail.append(r["sys_fail"])
             all_avail.append(r["avail"])
             all_enf.append(r["enf"])
+            all_block_uptime.append(r["block_uptime"])
             all_repair_times.extend(r["repair_times"])
     else:
         with ProcessPoolExecutor(max_workers=n_workers) as pool:
@@ -723,6 +737,7 @@ def simulate_ram(
                 all_sys_fail.append(r["sys_fail"])
                 all_avail.append(r["avail"])
                 all_enf.append(r["enf"])
+                all_block_uptime.append(r["block_uptime"])
                 all_repair_times.extend(r["repair_times"])
 
     # Agrega resultados
@@ -730,6 +745,7 @@ def simulate_ram(
     sys_fail_all = np.vstack(all_sys_fail)            # (n_sim, n_points)
     avail_all    = np.vstack(all_avail)               # (n_sim, n_points)
     enf_all      = np.vstack(all_enf)                 # (n_sim, n_blocks)
+    block_uptime_all = np.vstack(all_block_uptime)     # (n_sim, n_blocks)
     repair_arr   = np.array(all_repair_times) if all_repair_times else np.array([0.0])
 
     alpha = (1.0 - confidence) / 2.0
@@ -753,6 +769,7 @@ def simulate_ram(
 
     # ENF
     ENF_per_block   = enf_all.mean(axis=0).tolist()
+    A_per_block     = (block_uptime_all / T_missao).mean(axis=0).tolist()
     ENF_system      = float(np.mean(enf_all.sum(axis=1)))
     enf_individual  = float(np.mean(enf_all.sum(axis=1)))
 
@@ -777,6 +794,7 @@ def simulate_ram(
     blocks_result = []
     for j, name in enumerate(block_names):
         enf_mean = float(ENF_per_block[j])
+        availability_mean = float(A_per_block[j])
         dt_contrib = float(
             np.mean((enf_all[:, j] > 0).astype(float))
         )
@@ -801,6 +819,7 @@ def simulate_ram(
 
         blocks_result.append({
             "name":            name,
+            "availability_mean": round(availability_mean, 6),
             "mttf_sim":        round(mttf_sim, 2) if mttf_sim is not None else None,
             "mttf_analytic":   round(mttf_analytic, 2),
             "mttf_delta_pct":  mttf_delta_pct,

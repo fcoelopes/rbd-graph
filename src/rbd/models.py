@@ -600,6 +600,7 @@ class ARINCICResponse(BaseModel):
 
 class SimBlockResult(BaseModel):
     name:                  str
+    availability_mean:     float          # Disponibilidade média simulada do bloco
     mttf_sim:              float | None   # MTTF estimado via T_missao/ENF
     mttf_analytic:         float          # MTTF analítico (validação cruzada)
     mttf_delta_pct:        float | None   # None quando não houve falha simulada

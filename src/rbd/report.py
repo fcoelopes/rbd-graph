@@ -327,7 +327,7 @@ def _arinc_table(arinc_data: dict, s: dict) -> Table:
 
 def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
     """Tabela de resultados de simulação por bloco."""
-    headers = ["Componente", "MTTF sim (h)", "MTTF analítico (h)", "Δ%", "ENF", "Downtime contrib."]
+    headers = ["Componente", "A sim", "MTTF sim (h)", "MTTF analítico (h)", "Δ%", "ENF", "Iter. c/ falha"]
     rows = [headers]
 
     for b in sim_data.get("blocks", []):
@@ -335,8 +335,15 @@ def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
         c_d   = RED if delta is not None and delta > 30 else YELLOW if delta is not None and delta > 10 else GREEN
         delta_s = f'<font color="{c_d.hexval()}">{delta:.1f}%</font>' if delta is not None else "—"
         mttf_s = f"{b['mttf_sim']:,.0f}" if b.get("mttf_sim") else "∞"
+        a_sim = b.get("availability_mean")
+        if a_sim is None:
+            a_s = "—"
+        else:
+            c_a = _color_for_r(float(a_sim))
+            a_s = f'<font color="{c_a.hexval()}">{float(a_sim)*100:.4f}%</font>'
         rows.append([
             Paragraph(b["name"].replace("_", " "), s["td_l"]),
+            Paragraph(a_s, s["td"]),
             Paragraph(mttf_s, s["td"]),
             Paragraph(f"{b.get('mttf_analytic', 0):,.0f}", s["td"]),
             Paragraph(delta_s, s["td"]),
@@ -344,7 +351,7 @@ def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
             Paragraph(f"{b.get('downtime_contrib_pct', 0):.1f}%", s["td"]),
         ])
 
-    col_w = [3.8*cm, 2.5*cm, 2.8*cm, 1.8*cm, 1.8*cm, 2.8*cm]
+    col_w = [3.0*cm, 2.0*cm, 2.1*cm, 2.5*cm, 1.4*cm, 1.4*cm, 2.5*cm]
     t_obj = Table(rows, colWidths=col_w, repeatRows=1)
     t_obj.setStyle(_TABLE_STYLE_BASE)
     return t_obj
@@ -750,10 +757,11 @@ def generate_report_pdf(
         story.append(_sim_blocks_table(sim_data, s))
         story.append(Spacer(1, 0.3*cm))
         story.append(Paragraph(
+            "A sim = disponibilidade média simulada do componente durante a missão  |  "
             "MTTF sim = T_missao / ENF  |  "
             "Δ% = |MTTF_sim − MTTF_analítico| / MTTF_analítico × 100  |  "
             "ENF = número esperado de falhas em T_missao  |  "
-            "Downtime contrib. = % de iterações com ≥ 1 falha no componente",
+            "Iter. c/ falha = % de iterações com ≥ 1 falha no componente",
             s["note"]
         ))
         story.append(Spacer(1, 0.3*cm))

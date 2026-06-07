@@ -305,6 +305,7 @@ def test_report_pdf_includes_ram_analysis_when_sim_data_is_available():
             "blocks": [
                 {
                     "name": "Bomba_A",
+                    "availability_mean": 0.996,
                     "mttf_sim": 9000.0,
                     "mttf_analytic": 10000.0,
                     "mttf_delta_pct": 10.0,
@@ -422,6 +423,7 @@ def test_simulate_ram_parallel_workers_accept_nested_topology():
     assert result["system"] == "SimParallel"
     assert result["n_workers"] == 2
     assert len(result["blocks"]) == 3
+    assert all("availability_mean" in block for block in result["blocks"])
 
 
 def test_simulate_ram_uses_null_delta_when_block_has_no_simulated_failures():
@@ -545,3 +547,28 @@ def test_cli_req_reports_non_json_error(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert "Internal Server Error" in captured.out
+
+
+def test_cli_report_saves_default_pdf_under_reports(monkeypatch, tmp_path):
+    def fake_get(url, params=None, timeout=300):
+        return httpx.Response(
+            200,
+            content=b"%PDF-1.4\n%%EOF",
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("rbd.cli.httpx.get", fake_get)
+
+    cli.report(
+        "S1",
+        t=1000.0,
+        mtbf_target=None,
+        f_max=0.75,
+        n_sim=0,
+        analyst="",
+        company="",
+        output=None,
+    )
+
+    assert (tmp_path / "reports" / "S1_t1000.pdf").read_bytes().startswith(b"%PDF")

@@ -1054,19 +1054,22 @@ def simulate(
     console.rule("[dim]Por componente[/dim]")
     t_blk = Table(
         "Rank", "Componente",
-        "MTTF sim", "MTTF analítico", "Δ%",
+        "A sim", "MTTF sim", "MTTF analítico", "Δ%",
         "ENF", "Downtime contrib.",
         show_lines=True,
     )
     for rank, b in enumerate(data["blocks"], 1):
         ic  = "red" if rank == 1 else "yellow" if rank == 2 else "white"
         mttf_s = f"{b['mttf_sim']:,.0f} h" if b["mttf_sim"] else "∞"
+        a_sim = b.get("availability_mean")
+        a_s = f"[{_color(a_sim)}]{a_sim*100:.4f}%[/{_color(a_sim)}]" if a_sim is not None else "—"
         delta  = b["mttf_delta_pct"]
         c_d    = "red" if delta is not None and delta > 30 else "yellow" if delta is not None and delta > 10 else "green"
         delta_s = f"[{c_d}]{delta:.1f}%[/{c_d}]" if delta is not None else "—"
         t_blk.add_row(
             f"[{ic}]#{rank}[/{ic}]",
             b["name"],
+            a_s,
             mttf_s,
             f"{b['mttf_analytic']:,.0f} h",
             delta_s,
@@ -1174,7 +1177,11 @@ def report(
 ):
     """Gera relatório PDF completo — diagrama RBD, métricas, ARINC-IC e simulação RAM."""
     import os
-    out_file = output or f"{system}_t{int(t)}.pdf"
+    if output:
+        out_file = output
+    else:
+        os.makedirs("reports", exist_ok=True)
+        out_file = os.path.join("reports", f"{system}_t{int(t)}.pdf")
 
     params: dict = {"t": t, "f_max": f_max, "n_sim": n_sim}
     if mtbf_target:
