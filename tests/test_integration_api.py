@@ -648,6 +648,7 @@ def test_simulate_ram_notes_mttr_fallback_when_repair_times_are_missing():
                     {
                         "kind": "block",
                         "name": "Sem_TTR",
+                        "model_type": "replaceable",
                         "repairable": False,
                         "ttf": [1000.0, 1200.0, 900.0],
                         "repair_times": [],
@@ -671,6 +672,42 @@ def test_simulate_ram_notes_mttr_fallback_when_repair_times_are_missing():
 
     assert "MTTR fallback de 1h" in result["method_note"]
     assert "Sem_TTR" in result["method_note"]
+
+
+def test_simulate_ram_does_not_repair_pure_nonrepairable_without_ttr():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Nao_Reparavel",
+                        "model_type": "non_repairable",
+                        "repairable": False,
+                        "ttf": [0.8, 1.0, 1.2, 0.9, 1.1],
+                        "repair_times": [],
+                        "feasibility": 0.1,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "PureNonRepairable",
+        raw,
+        T_missao=10.0,
+        n_sim=200,
+        n_points=1,
+        n_workers=1,
+        seed=123,
+    )
+
+    assert result["A_mean_curve"][-1] < 0.3
+    assert "Nao_Reparavel" not in result["method_note"]
 
 
 def test_cli_req_reports_non_json_error(monkeypatch, capsys):

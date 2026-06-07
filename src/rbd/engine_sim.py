@@ -363,6 +363,8 @@ class _BlockSpec:
     """
     name:        str
     repairable:  bool
+    failure_process: str
+    repair_process:  str
     # Não reparável
     dist_type:   str | None = None
     dist_params: dict | None = None
@@ -385,6 +387,7 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
     Isso garante que TTRs informados pelo usuário sejam usados na simulação.
     """
     from rbd.engine import build_tree_ram, _collect_nodes, fit_repair
+    from rbd.models import infer_failure_process, infer_repair_process
 
     root    = build_tree_ram(raw)
     all_nr, all_r = [], []
@@ -411,27 +414,39 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
                 f"Bloco '{b.name}' sem distribuição ajustada. "
                 "Rode rbd calc antes de simular."
             )
+        failure_process = infer_failure_process(
+            model_type=b.model_type,
+            failure_modes=b.failure_modes,
+        )
         # Tenta ajustar distribuição de reparo se repair_times disponíveis
         rts = repair_times_map.get(b.name, [])
+        repair_process = infer_repair_process(
+            model_type=b.model_type,
+            repairable=False,
+            repair_times=rts,
+        )
+
         rd_type, rd_params, rd_mean = None, None, 1.0
-        repair_source = "fallback_1h"
+        repair_source = repair_process
         if len(rts) >= 2:
             try:
                 rd = fit_repair(rts)
                 rd_type   = rd.dist_type
                 rd_params = rd.params
                 rd_mean   = rd.mean
-                repair_source = "fitted"
+                repair_source = "fitted_ttr"
             except Exception:
                 rd_mean = float(sum(rts) / len(rts))
-                repair_source = "mean_fallback"
+                repair_source = "fixed_mttr"
         elif len(rts) == 1:
             rd_mean = float(rts[0])
-            repair_source = "single_observation"
+            repair_source = "fixed_mttr"
 
         specs.append(_BlockSpec(
             name        = b.name,
             repairable  = False,
+            failure_process = failure_process,
+            repair_process  = repair_process,
             dist_type   = b.dist.dist_type,
             dist_params = b.dist.params,
             repair_dist_type   = rd_type,
@@ -449,15 +464,22 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
         rd_type   = b.repair_dist.dist_type   if b.repair_dist else None
         rd_params = b.repair_dist.params      if b.repair_dist else None
         rd_mean   = b.repair_dist.mean        if b.repair_dist else b.mttr
+        repair_process = infer_repair_process(
+            model_type=b.model_type,
+            repairable=True,
+            repair_times=b.repair_times,
+        )
         specs.append(_BlockSpec(
             name        = b.name,
             repairable  = True,
+            failure_process = infer_failure_process(model_type=b.model_type),
+            repair_process  = repair_process,
             crow_beta   = b.model.beta,
             crow_lambda = b.model.lambda_,
             repair_dist_type   = rd_type,
             repair_dist_params = rd_params,
             repair_mean        = rd_mean,
-            repair_source      = "fitted",
+            repair_source      = repair_process,
         ))
 
     return specs
@@ -500,15 +522,21 @@ def _run_chunk(args: tuple) -> dict:
     crow_samplers  = []
 
     for sp in specs:
-        if not sp.repairable:
+        if sp.failure_process == "fitted_lifetime" or sp.failure_process == "competing_modes":
             dist = Distribution(sp.dist_type, sp.dist_params, aicc=0)
             ttf_samplers.append(_make_sampler(dist))
-            ttr_samplers.append(_make_repair_sampler_from_spec(sp))
+            ttr_samplers.append(
+                _make_repair_sampler_from_spec(sp) if sp.repair_process != "none" else None
+            )
             crow_samplers.append(None)
-        else:
+        elif sp.failure_process == "crow_amsaa":
             ttf_samplers.append(None)
-            ttr_samplers.append(_make_repair_sampler_from_spec(sp))
+            ttr_samplers.append(
+                _make_repair_sampler_from_spec(sp) if sp.repair_process != "none" else None
+            )
             crow_samplers.append((sp.crow_beta, sp.crow_lambda))
+        else:
+            raise ValueError(f"Processo de falha sem sampler: {sp.failure_process}")
 
     # Arrays de resultado
     uptime_arr   = np.zeros(n_chunk)
@@ -527,7 +555,7 @@ def _run_chunk(args: tuple) -> dict:
 
         # Sorteia primeiro TTF de cada bloco
         for j, sp in enumerate(specs):
-            if not sp.repairable:
+            if sp.failure_process != "crow_amsaa":
                 t_next_fail[j] = t_sim + ttf_samplers[j](1, rng)[0]
             else:
                 beta, lam = crow_samplers[j]
@@ -592,10 +620,11 @@ def _run_chunk(args: tuple) -> dict:
                 if not system_fn(states):
                     system_failed = True
 
-                # Sorteia TTR
-                ttr = ttr_samplers[j](1, rng)[0]
-                repair_times.append(ttr)
-                t_next_rep[j] = t_sim + ttr
+                # Sorteia TTR se o bloco tem processo de reparo/substituição.
+                if specs[j].repair_process != "none":
+                    ttr = ttr_samplers[j](1, rng)[0]
+                    repair_times.append(ttr)
+                    t_next_rep[j] = t_sim + ttr
             else:
                 # Reparo concluído
                 j = int(np.argmin(t_next_rep))
@@ -604,7 +633,7 @@ def _run_chunk(args: tuple) -> dict:
 
                 # Sorteia próximo TTF
                 sp = specs[j]
-                if not sp.repairable:
+                if sp.failure_process != "crow_amsaa":
                     t_next_fail[j] = t_sim + ttf_samplers[j](1, rng)[0]
                 else:
                     beta, lam = crow_samplers[j]
