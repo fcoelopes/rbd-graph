@@ -9,7 +9,7 @@ import pytest
 from rbd.engine import (
     BlockNode, GateNode, RepairableBlockNode, FailureModeNode,
     _birnbaum, _birnbaum_avail, _bx_life, _event_space,
-    _koon_binomial, _all_identical, _mttf, build_tree, calc,
+    _koon_binomial, _all_identical, _mttf, build_tree, build_tree_ram, calc,
     fit_crow_amsaa,
 )
 from rbd.models import Distribution, CrowAMSAA
@@ -538,15 +538,37 @@ class TestMixedSystem:
             "root_gate": {"name": "G", "type": "series", "k": 1},
             "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
                 {"kind": "block", "name": "A",
-                 "ttf": [100, 200], "repairable": False, "repair_times": [],
+                 "ttf": [100, 140, 180, 220, 260], "repairable": False, "repair_times": [],
                  "feasibility": 0.5, "r_max": 1.0},
                 {"kind": "block", "name": "B",
-                 "ttf": [100, 200], "repairable": True,
-                 "repair_times": [10, 12], "feasibility": 0.5, "r_max": 1.0},
+                 "ttf": [100, 140, 180, 220, 260], "repairable": True,
+                 "repair_times": [10, 12, 11, 13], "feasibility": 0.5, "r_max": 1.0},
             ]}},
         }
         with pytest.raises(ValueError, match="mistura"):
             build_tree(raw)
+
+    def test_ram_builder_allows_repairable_nonrepairable_mix(self):
+        """Builder RAM aceita topologia mista para simulação por estados."""
+        raw = {
+            "root_gate": {"name": "G", "type": "series", "k": 1},
+            "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
+                {"kind": "block", "name": "A",
+                 "ttf": [100, 140, 180, 220, 260], "repairable": False, "repair_times": [],
+                 "feasibility": 0.5, "r_max": 1.0},
+                {"kind": "block", "name": "B",
+                 "ttf": [100, 140, 180, 220, 260], "repairable": True,
+                 "repair_times": [10, 12, 11, 13], "feasibility": 0.5, "r_max": 1.0},
+            ]}},
+        }
+
+        root = build_tree_ram(raw)
+        all_nr, all_r = [], []
+        from rbd.engine import _collect_nodes
+        _collect_nodes(root, all_nr, all_r)
+
+        assert [b.name for b in all_nr] == ["A"]
+        assert [b.name for b in all_r] == ["B"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

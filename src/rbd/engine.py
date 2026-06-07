@@ -546,7 +546,7 @@ class GateNode:
 # BUILDER
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_tree(raw: dict) -> GateNode:
+def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
     gates_raw = raw["gates"]
 
     def _get_raw_kinds(name: str) -> set:
@@ -577,7 +577,8 @@ def build_tree(raw: dict) -> GateNode:
                 "Separe em subsistemas homogêneos."
             )
 
-    _check_raw(raw["root_gate"]["name"], set())
+    if validate_homogeneous:
+        _check_raw(raw["root_gate"]["name"], set())
 
     cache: dict[str, GateNode] = {}
 
@@ -633,6 +634,21 @@ def build_tree(raw: dict) -> GateNode:
         return node
 
     return resolve_gate(raw["root_gate"]["name"])
+
+
+def build_tree_analytic(raw: dict) -> GateNode:
+    """Constrói árvore para cálculo analítico, exigindo gates homogêneos."""
+    return _build_tree(raw, validate_homogeneous=True)
+
+
+def build_tree_ram(raw: dict) -> GateNode:
+    """Constrói árvore para simulação RAM, permitindo mistura de tipos."""
+    return _build_tree(raw, validate_homogeneous=False)
+
+
+def build_tree(raw: dict) -> GateNode:
+    """Alias retrocompatível para o builder analítico."""
+    return build_tree_analytic(raw)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
