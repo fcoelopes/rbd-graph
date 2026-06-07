@@ -9,6 +9,7 @@ from rbd.engine_sim import simulate_ram
 from rbd.engine_sim import _virtual_age_after_repair
 from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
 from rbd.report import generate_report_pdf
+from rbd.report import _analysis_context, _color_for_availability
 from rbd.snapshots import normalize_snapshot, require_snapshot
 
 
@@ -659,6 +660,23 @@ def test_report_pdf_allows_arinc_note_for_repairable_system():
     )
 
     assert pdf.startswith(b"%PDF")
+
+
+def test_report_context_prefers_ram_availability_when_sim_data_exists():
+    context = _analysis_context(
+        {"B1": {"repairable": False, "R_t": 0.9}},
+        sim_data={"A_mean": 0.99},
+    )
+
+    assert context["kind"] == "ram"
+    assert context["metric_symbol"] == "A_sim"
+    assert context["color_metric"] == "availability"
+
+
+def test_report_availability_color_thresholds_are_stricter_than_reliability():
+    assert _color_for_availability(0.996).hexval() == "0x2d9e5f"
+    assert _color_for_availability(0.990).hexval() == "0xd4920a"
+    assert _color_for_availability(0.970).hexval() == "0xc0392b"
 
 
 def test_report_pdf_includes_ram_analysis_when_sim_data_is_available():

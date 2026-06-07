@@ -56,6 +56,47 @@ def _color_for_r(r: float) -> Any:
     return RED
 
 
+def _color_for_availability(a: float) -> Any:
+    if a >= 0.995:
+        return GREEN
+    elif a >= 0.980:
+        return YELLOW
+    return RED
+
+
+def _analysis_context(metrics: dict[str, dict], sim_data: dict | None = None) -> dict[str, str]:
+    """Define a semântica principal do relatório."""
+    if sim_data:
+        return {
+            "kind": "ram",
+            "metric_name": "Disponibilidade RAM",
+            "metric_symbol": "A_sim",
+            "complement_name": "Indisponibilidade operacional",
+            "color_metric": "availability",
+        }
+    if metrics and all(m.get("repairable") for m in metrics.values()):
+        return {
+            "kind": "availability",
+            "metric_name": "Disponibilidade",
+            "metric_symbol": "A",
+            "complement_name": "Indisponibilidade",
+            "color_metric": "availability",
+        }
+    return {
+        "kind": "reliability",
+        "metric_name": "Confiabilidade",
+        "metric_symbol": "R",
+        "complement_name": "Falha",
+        "color_metric": "reliability",
+    }
+
+
+def _color_for_metric(value: float, metric_kind: str) -> Any:
+    if metric_kind == "availability":
+        return _color_for_availability(value)
+    return _color_for_r(value)
+
+
 def _chart_image_from_matplotlib(fig, max_width: float, max_height: float):
     """Renderiza figura matplotlib para Image flowable."""
     buf = io.BytesIO()
@@ -305,7 +346,7 @@ def _format_dist_for_table(dist: Any) -> str:
     return txt
 
 
-def _metrics_table(metrics: dict[str, dict], t: float, s: dict) -> Table:
+def _metrics_table(metrics: dict[str, dict], t: float, s: dict, *, metric_kind: str = "reliability") -> Table:
     """Tabela de métricas analíticas por componente."""
     headers = ["Componente", "Modelo", "Distribuição", f"R(t={t:.0f}h) [%]", "MTTF (h)",
                "B10 (h)", "IB", "CI", "Feasibility"]
@@ -313,7 +354,7 @@ def _metrics_table(metrics: dict[str, dict], t: float, s: dict) -> Table:
 
     for name, m in metrics.items():
         r = m.get("R_t", 1.0)
-        c = _color_for_r(r)
+        c = _color_for_metric(r, metric_kind)
         dist = _format_dist_for_table(m.get("dist_str", "—"))
         mttf = m.get("mttf", 0)
         b10  = m.get("bx_life", None)
@@ -393,7 +434,7 @@ def _sim_blocks_table(sim_data: dict, s: dict) -> Table:
         if a_sim is None:
             a_s = "—"
         else:
-            c_a = _color_for_r(float(a_sim))
+            c_a = _color_for_availability(float(a_sim))
             a_s = f'<font color="{c_a.hexval()}">{float(a_sim)*100:.4f}%</font>'
         rows.append([
             Paragraph(b["name"].replace("_", " "), s["td_l"]),
@@ -452,7 +493,7 @@ def _sim_curves_table(sim_data: dict, s: dict) -> Table | None:
 
     for idx in _sample_curve_indexes(n):
         c_r = _color_for_r(float(r_mean[idx]))
-        c_a = _color_for_r(float(a_mean[idx]))
+        c_a = _color_for_availability(float(a_mean[idx]))
         rows.append([
             Paragraph(f"{float(t_pts[idx]):,.0f}", s["td"]),
             Paragraph(f'<font color="{c_r.hexval()}">{float(r_mean[idx]):.4f}</font>', s["td"]),
@@ -524,10 +565,10 @@ def generate_report_pdf(
     buf = io.BytesIO()
     s   = _styles()
     now = datetime.now().strftime("%d/%m/%Y %H:%M")
-    is_availability_report = bool(metrics) and all(m.get("repairable") for m in metrics.values())
-    metric_name = "Disponibilidade" if is_availability_report else "Confiabilidade"
-    metric_symbol = "A" if is_availability_report else "R"
-    complement_name = "Indisponibilidade" if is_availability_report else "Falha"
+    context = _analysis_context(metrics, sim_data)
+    metric_name = context["metric_name"]
+    metric_symbol = context["metric_symbol"]
+    complement_name = context["complement_name"]
 
     # ── Template de página com cabeçalho e rodapé ─────────────────────────────
     def _header_footer(canvas, doc):
@@ -688,7 +729,7 @@ def generate_report_pdf(
     story.append(Spacer(1, 0.3*cm))
 
     # KPIs do sistema
-    c_sys = _color_for_r(R_sys)
+    c_sys = _color_for_metric(R_sys, context["color_metric"])
     sys_kpis = [
         [f"{metric_name} do sistema", f"{metric_symbol}(t={t:.0f}h) = {R_sys*100:.2f}%"],
         [f"{complement_name} do sistema", f"{1-R_sys:.2%}"],
@@ -713,7 +754,7 @@ def generate_report_pdf(
         story.append(reliability_chart)
         story.append(Spacer(1, 0.35*cm))
 
-    story.append(_metrics_table(metrics, t, s))
+    story.append(_metrics_table(metrics, t, s, metric_kind=context["color_metric"]))
     story.append(Spacer(1, 0.3*cm))
     story.append(Paragraph(
         "IB = Índice de Birnbaum (sensibilidade estrutural)  |  "
@@ -779,7 +820,7 @@ def generate_report_pdf(
         # KPIs de disponibilidade
         ic_pct = int(sim_data.get("confidence", 0.90) * 100)
         A      = sim_data.get("A_mean", 0)
-        c_a    = _color_for_r(A)
+        c_a    = _color_for_availability(A)
         sim_kpis = [
             ["Disponibilidade média",   f"A = {A*100:.4f}%"],
             [f"IC {ic_pct}%",           f"[{sim_data.get('A_p_lo',0)*100:.4f}%, {sim_data.get('A_p_hi',0)*100:.4f}%]"],
