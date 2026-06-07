@@ -674,9 +674,9 @@ def collect_diagram_metrics(raw: dict, t: float) -> tuple[dict[str, dict], float
     Isso evita falsos zeros causados por derivada numérica, passo inadequado
     ou arredondamento em topologias simples como série.
     """
-    from rbd.engine import build_tree, _collect_nodes, _mttf
+    from rbd.engine import build_tree_analytic, _collect_nodes, _mttf
 
-    root    = build_tree(raw)
+    root    = build_tree_analytic(raw)
     dominant = root._dominant_type()
     all_nr, all_r = [], []
     _collect_nodes(root, all_nr, all_r)

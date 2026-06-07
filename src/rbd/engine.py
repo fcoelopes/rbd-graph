@@ -663,7 +663,7 @@ def calc(
     curve_ts:    list[float] | None = None,
 ) -> CalcResponse:
 
-    root     = build_tree(raw)
+    root     = build_tree_analytic(raw)
     dominant = root._dominant_type()
 
     all_nr: list[BlockNode]           = []
@@ -853,7 +853,7 @@ def optimize_allocation(
     """
     from rbd.models import BlockAllocationResult, OptimizeResponse
 
-    root = build_tree(raw)
+    root = build_tree_analytic(raw)
     all_blocks: list[BlockNode] = []
     _collect_nodes(root, all_blocks, [])
 
@@ -998,7 +998,7 @@ def importance_curve(
 ) -> "ImportanceCurveResponse":
     from rbd.models import BlockImportanceCurve, ImportanceCurveResponse, ImportancePoint
 
-    root = build_tree(raw)
+    root = build_tree_analytic(raw)
     all_blocks: list[BlockNode] = []
     _collect_nodes(root, all_blocks, [])
 
@@ -1031,7 +1031,7 @@ def importance_curve(
 def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
     from rbd.models import BlockSummary, FailureModeSummary, GateSummary, SummaryResponse
 
-    root = build_tree(raw)
+    root = build_tree_analytic(raw)
 
     def render_gate(node: GateNode) -> GateSummary:
         blocks   = []
@@ -1586,7 +1586,7 @@ def arinc_allocation(
 ) -> "ARINCResponse":
     from rbd.models import ARINCAllocationResult, ARINCResponse
 
-    root    = build_tree(raw)
+    root    = build_tree_analytic(raw)
     all_nr: list[BlockNode]           = []
     all_r:  list[RepairableBlockNode] = []
     _collect_nodes(root, all_nr, all_r)
@@ -1687,7 +1687,7 @@ def arinc_ic_allocation(
 ) -> "ARINCICResponse":
     from rbd.models import ARINCICBlockResult, ARINCICResponse
 
-    root    = build_tree(raw)
+    root    = build_tree_analytic(raw)
     all_nr: list[BlockNode]           = []
     all_r:  list[RepairableBlockNode] = []
     _collect_nodes(root, all_nr, all_r)

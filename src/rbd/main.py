@@ -375,7 +375,7 @@ def report(
     try:
         from rbd.diagram import generate_rbd_svg, collect_diagram_metrics
         from rbd.report  import generate_report_pdf
-        from rbd.engine  import arinc_ic_allocation, build_tree, _collect_nodes
+        from rbd.engine  import arinc_ic_allocation, build_tree_analytic, _collect_nodes
         from rbd.engine_sim import simulate_ram
 
         metrics, R_sys = collect_diagram_metrics(raw, t)
@@ -383,7 +383,7 @@ def report(
         reliability_chart_data = None
         if not (metrics and all(m.get("repairable") for m in metrics.values())):
             try:
-                root = build_tree(raw)
+                root = build_tree_analytic(raw)
                 blocks_nr = []
                 blocks_r = []
                 _collect_nodes(root, blocks_nr, blocks_r)
