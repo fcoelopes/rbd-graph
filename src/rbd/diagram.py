@@ -692,6 +692,8 @@ def collect_diagram_metrics(raw: dict, t: float) -> tuple[dict[str, dict], float
         metrics[b.name] = {
             "R_t":        R_i,
             "model_type":  getattr(b, "model_type", "non_repairable"),
+            "failure_process": getattr(b, "failure_process", "fitted_lifetime"),
+            "repair_process":  getattr(b, "repair_process", "none"),
             "mttf":       mttf,
             "dist_str":   str(b.dist) if b.dist else "",
             "repairable": False,
@@ -710,6 +712,8 @@ def collect_diagram_metrics(raw: dict, t: float) -> tuple[dict[str, dict], float
         metrics[b.name] = {
             "R_t":          R_i,
             "model_type":    getattr(b, "model_type", "repairable_crow"),
+            "failure_process": getattr(b, "failure_process", "crow_amsaa"),
+            "repair_process":  getattr(b, "repair_process", "fitted_ttr"),
             "mttf":         mttf,
             "dist_str":     f"NHPP β={b.model.beta:.2f}",
             "repairable":   True,

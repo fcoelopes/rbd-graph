@@ -482,9 +482,18 @@ def _format_dist_for_table(dist: Any) -> str:
     return txt
 
 
+def _semantic_label(m: dict) -> str:
+    parts = [
+        str(m.get("model_type", "—")).replace("_", " "),
+        f"falha: {str(m.get('failure_process', '—')).replace('_', ' ')}",
+        f"reparo: {str(m.get('repair_process', '—')).replace('_', ' ')}",
+    ]
+    return "<br/>".join(xml_escape(p) for p in parts)
+
+
 def _metrics_table(metrics: dict[str, dict], t: float, s: dict, *, metric_kind: str = "reliability") -> Table:
     """Tabela de métricas analíticas por componente."""
-    headers = ["Componente", "Modelo", "Distribuição", f"R(t={t:.0f}h) [%]", "MTTF (h)",
+    headers = ["Componente", "Semântica", "Distribuição", f"R/A(t={t:.0f}h) [%]", "MTTF (h)",
                "B10 (h)", "IB", "CI", "Feasibility"]
     rows = [headers]
 
@@ -500,7 +509,7 @@ def _metrics_table(metrics: dict[str, dict], t: float, s: dict, *, metric_kind: 
 
         rows.append([
             Paragraph(name.replace("_", " "), s["td_l"]),
-            Paragraph(str(m.get("model_type", "—")).replace("_", " "), s["td"]),
+            Paragraph(_semantic_label(m), s["td_l"]),
             Paragraph(dist, s["dist"]),
             Paragraph(f'<font color="{c.hexval()}">{r*100:.2f}%</font>', s["td"]),
             Paragraph(f"{mttf:,.0f}" if mttf else "—", s["td"]),
@@ -510,7 +519,7 @@ def _metrics_table(metrics: dict[str, dict], t: float, s: dict, *, metric_kind: 
             Paragraph(f"{feas:.2f}" if feas is not None else "—", s["td"]),
         ])
 
-    col_w = [2.6*cm, 2.0*cm, 4.2*cm, 1.6*cm, 1.5*cm, 1.3*cm, 1.1*cm, 1.1*cm, 1.6*cm]
+    col_w = [2.5*cm, 3.0*cm, 3.5*cm, 1.5*cm, 1.4*cm, 1.2*cm, 1.0*cm, 1.0*cm, 1.4*cm]
     t_obj = Table(rows, colWidths=col_w, repeatRows=1)
     t_obj.setStyle(_TABLE_STYLE_BASE)
     return t_obj

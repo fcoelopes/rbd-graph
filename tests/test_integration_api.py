@@ -10,7 +10,7 @@ from rbd.engine_sim import simulate_ram
 from rbd.engine_sim import _virtual_age_after_repair
 from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
 from rbd.report import generate_report_pdf
-from rbd.report import _analysis_context, _color_for_availability, _ram_curves_chart, _rank_components
+from rbd.report import _analysis_context, _color_for_availability, _ram_curves_chart, _rank_components, _semantic_label
 from rbd.snapshots import normalize_snapshot, require_snapshot
 
 
@@ -711,6 +711,18 @@ def test_report_route_selects_reliability_curves_by_criticality():
     )
 
     assert [b.name for b in selected] == ["High_CI", "Mid"]
+
+
+def test_report_semantic_label_includes_failure_and_repair_processes():
+    label = _semantic_label({
+        "model_type": "replaceable",
+        "failure_process": "fitted_lifetime",
+        "repair_process": "fixed_mttr",
+    })
+
+    assert "replaceable" in label
+    assert "falha: fitted lifetime" in label
+    assert "reparo: fixed mttr" in label
 
 
 def test_report_ram_curves_chart_is_generated_for_complete_series():
