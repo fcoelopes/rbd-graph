@@ -40,6 +40,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RBD Graph Calculator", version="0.1.0", lifespan=lifespan)
 
 
+def _select_reliability_chart_blocks(blocks, metrics: dict, horizon: float, limit: int = 5):
+    """Seleciona componentes para curvas R(t), priorizando criticidade."""
+    def _chart_rank(block):
+        metric = metrics.get(block.name, {})
+        ci = float(metric.get("ci") or metric.get("criticality_importance") or 0.0)
+        return (ci, 1.0 - block.R(horizon))
+
+    return sorted(blocks, key=_chart_rank, reverse=True)[:limit]
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # SYSTEMS
 # ─────────────────────────────────────────────────────────────────────────────
@@ -397,7 +407,7 @@ def report(
                 n_points = 100
                 t_points = [horizon * i / (n_points - 1) for i in range(n_points)]
                 system_values = [root.R(ti) for ti in t_points]
-                selected_blocks = sorted(blocks_nr, key=lambda b: b.R(horizon))[:8]
+                selected_blocks = _select_reliability_chart_blocks(blocks_nr, metrics, horizon)
                 reliability_chart_data = {
                     "t_points": t_points,
                     "system": system_values,

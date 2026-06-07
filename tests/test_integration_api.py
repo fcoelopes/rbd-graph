@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from rbd import engine
 from rbd import cli
 from rbd.main import app
+from rbd.main import _select_reliability_chart_blocks
 from rbd.engine_sim import simulate_ram
 from rbd.engine_sim import _virtual_age_after_repair
 from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
@@ -687,6 +688,29 @@ def test_report_ranks_components_by_criticality_then_unavailability():
     })
 
     assert [name for name, _ in ranked] == ["C", "B", "A"]
+
+
+def test_report_route_selects_reliability_curves_by_criticality():
+    class FakeBlock:
+        def __init__(self, name, r):
+            self.name = name
+            self._r = r
+
+        def R(self, t):
+            return self._r
+
+    selected = _select_reliability_chart_blocks(
+        [FakeBlock("Worst_R", 0.20), FakeBlock("High_CI", 0.95), FakeBlock("Mid", 0.70)],
+        {
+            "Worst_R": {"ci": 0.01},
+            "High_CI": {"ci": 0.90},
+            "Mid": {"ci": 0.10},
+        },
+        horizon=1000.0,
+        limit=2,
+    )
+
+    assert [b.name for b in selected] == ["High_CI", "Mid"]
 
 
 def test_report_ram_curves_chart_is_generated_for_complete_series():
