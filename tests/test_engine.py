@@ -599,7 +599,51 @@ class TestMixedSystem:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 11. MODOS DE FALHA — riscos competitivos
+# 11. CONTRATO DE PROCESSOS PERSISTIDOS
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestPersistedProcesses:
+
+    def _raw_replaceable_fixed_mttr(self):
+        return {
+            "root_gate": {"name": "G", "type": "series", "k": 1},
+            "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
+                {"kind": "block", "name": "A",
+                 "model_type": "replaceable",
+                 "failure_process": "fitted_lifetime",
+                 "repair_process": "fixed_mttr",
+                 "repairable": False,
+                 "ttf": [100, 140, 180, 220, 260],
+                 "repair_times": [2],
+                 "feasibility": 0.5, "r_max": 1.0},
+            ]}},
+        }
+
+    def test_build_tree_keeps_persisted_processes_on_block_node(self):
+        root = build_tree(self._raw_replaceable_fixed_mttr())
+        block = root.children[0]
+
+        assert block.model_type == "replaceable"
+        assert block.failure_process == "fitted_lifetime"
+        assert block.repair_process == "fixed_mttr"
+
+    def test_calc_returns_persisted_processes(self):
+        result = calc("S1", self._raw_replaceable_fixed_mttr(), t=50)
+
+        assert result.blocks_nr[0].failure_process == "fitted_lifetime"
+        assert result.blocks_nr[0].repair_process == "fixed_mttr"
+
+    def test_summary_returns_persisted_processes(self):
+        from rbd.engine import summary
+
+        result = summary("S1", self._raw_replaceable_fixed_mttr(), t=50)
+
+        assert result.root.blocks[0].failure_process == "fitted_lifetime"
+        assert result.root.blocks[0].repair_process == "fixed_mttr"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 12. MODOS DE FALHA — riscos competitivos
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestFailureModes:
