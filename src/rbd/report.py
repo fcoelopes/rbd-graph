@@ -14,7 +14,6 @@ Dependências: reportlab, svglib
 from __future__ import annotations
 
 import io
-import math
 import os
 import tempfile
 from datetime import datetime
@@ -104,48 +103,6 @@ def _reliability_curves_chart(curve_data: dict, max_width: float):
         fig.tight_layout()
         try:
             return _chart_image_from_matplotlib(fig, max_width, 8.0*cm)
-        finally:
-            plt.close(fig)
-    except Exception:
-        return None
-
-
-def _system_hazard_chart(curve_data: dict, max_width: float):
-    """Gera gráfico da taxa de falha/hazard do sistema."""
-    if not curve_data:
-        return None
-    t_points = curve_data.get("hazard_t_points") or []
-    hazard_values = curve_data.get("system_hazard") or []
-    if len(t_points) < 2 or len(hazard_values) != len(t_points):
-        return None
-
-    try:
-        finite_points = [
-            (float(tp), float(hv))
-            for tp, hv in zip(t_points, hazard_values)
-            if math.isfinite(float(tp)) and math.isfinite(float(hv))
-        ]
-        if len(finite_points) < 2:
-            return None
-        t_points, hazard_values = zip(*finite_points)
-
-        if not os.environ.get("MPLCONFIGDIR"):
-            os.environ["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="rbd-mpl-")
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-
-        fig, ax = plt.subplots(figsize=(7.2, 2.8))
-        ax.plot(t_points, hazard_values, color="#c0392b", linewidth=2.0)
-        ax.set_title("Taxa de Falha do Sistema λ(t)", fontsize=11, fontweight="bold")
-        ax.set_xlabel("Tempo (h)", fontsize=9)
-        ax.set_ylabel("λ(t)", fontsize=9)
-        ax.grid(True, color="#e2e8f0", linewidth=0.8)
-        ax.spines[["top", "right"]].set_visible(False)
-        ax.tick_params(labelsize=8)
-        fig.tight_layout()
-        try:
-            return _chart_image_from_matplotlib(fig, max_width, 6.0*cm)
         finally:
             plt.close(fig)
     except Exception:
@@ -552,7 +509,7 @@ def generate_report_pdf(
         R_sys        : confiabilidade do sistema
         arinc_data   : resultado do arinc_ic_allocation (opcional)
         sim_data     : resultado do simulate_ram (opcional)
-        reliability_chart_data : séries analíticas para gráficos R(t) e λ(t) (opcional)
+        reliability_chart_data : séries analíticas para gráfico R(t) (opcional)
         analyst      : nome do analista (opcional)
         company      : nome da empresa (opcional)
 
@@ -680,14 +637,15 @@ def generate_report_pdf(
     # Sumário do conteúdo
     story.append(Paragraph("Conteúdo deste relatório:", s["section"]))
     items = ["1. Diagrama RBD com topologia e métricas por componente"]
-    items.append("2. Tabela de métricas analíticas (R(t), MTTF, B10, IB, CI, Feasibility)")
+    items.append("2. Gráficos de confiabilidade")
+    items.append("3. Tabela de métricas analíticas (R(t), MTTF, B10, IB, CI, Feasibility)")
     if arinc_data:
         if arinc_data.get("error"):
-            items.append("3. Nota ARINC-IC — não aplicável a este sistema")
+            items.append("4. Nota ARINC-IC — não aplicável a este sistema")
         else:
-            items.append("3. Alocação ARINC-IC — metas de MTBF por componente")
+            items.append("4. Alocação ARINC-IC — metas de MTBF por componente")
     if sim_data:
-        items.append(f"{'4' if arinc_data else '3'}. Simulação RAM — A(t), ENF, MTTR simulado")
+        items.append(f"{'5' if arinc_data else '4'}. Simulação RAM — A(t), ENF, MTTR simulado")
 
     for item in items:
         story.append(Paragraph(f"   {item}", s["body"]))
@@ -750,10 +708,6 @@ def generate_report_pdf(
         story.append(reliability_chart)
         story.append(Spacer(1, 0.35*cm))
 
-    hazard_chart = _system_hazard_chart(reliability_chart_data or {}, CONTENT_W)
-    if hazard_chart:
-        story.append(hazard_chart)
-        story.append(Spacer(1, 0.35*cm))
     story.append(_metrics_table(metrics, t, s))
     story.append(Spacer(1, 0.3*cm))
     story.append(Paragraph(

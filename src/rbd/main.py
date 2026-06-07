@@ -375,7 +375,7 @@ def report(
     try:
         from rbd.diagram import generate_rbd_svg, collect_diagram_metrics
         from rbd.report  import generate_report_pdf
-        from rbd.engine  import arinc_ic_allocation, build_tree, _collect_nodes, _hazard
+        from rbd.engine  import arinc_ic_allocation, build_tree, _collect_nodes
         from rbd.engine_sim import simulate_ram
 
         metrics, R_sys = collect_diagram_metrics(raw, t)
@@ -401,11 +401,6 @@ def report(
                             "values": [b.R(ti) for ti in t_points],
                         }
                         for b in selected_blocks
-                    ],
-                    "hazard_t_points": t_points[1:],
-                    "system_hazard": [
-                        _hazard(lambda ti, _root=root: _root.R(ti), ti)
-                        for ti in t_points[1:]
                     ],
                 }
             except (RuntimeError, ValueError):

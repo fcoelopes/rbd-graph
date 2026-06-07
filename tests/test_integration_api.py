@@ -312,8 +312,6 @@ def test_report_pdf_includes_ram_analysis_when_sim_data_is_available():
             "components": [
                 {"name": "Bomba_A", "values": [1.0, 0.985, 0.97]},
             ],
-            "hazard_t_points": [500.0, 1000.0],
-            "system_hazard": [1.0e-5, 1.2e-5],
         },
         sim_data={
             "system": "VAL_RAM",

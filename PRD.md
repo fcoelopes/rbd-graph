@@ -311,7 +311,6 @@ Fazer PDF, summary e diagramas refletirem claramente se a análise é confiabili
 
 - PDF não colore bloco RAM por R(t) quando a métrica central é A(t).
 - PDF mostra curvas R(t) do sistema e dos componentes críticos para análises de confiabilidade.
-- PDF mostra gráfico de taxa de falha λ(t) do sistema em horizonte maior que o instante `--t`.
 - RAM mostra gráficos/tabelas de A(t), ENF e downtime quando houver simulação.
 - Relatório mostra `model_type`, processo de falha e processo de reparo.
 - Sistemas simulados sem TTR explícito destacam o fallback.
