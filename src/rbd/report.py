@@ -56,6 +56,71 @@ def _color_for_r(r: float) -> Any:
     return RED
 
 
+class ReliabilityCurveChart(Flowable):
+    """Gráfico vetorial simples de R(t) para o PDF."""
+
+    def __init__(self, points: list[tuple[float, float]], width: float, height: float = 6.0*cm):
+        super().__init__()
+        self.points = sorted((float(t), float(r)) for t, r in points if t is not None and r is not None)
+        self.width = width
+        self.height = height
+
+    def wrap(self, availWidth, availHeight):
+        return self.width, self.height
+
+    def draw(self):
+        if len(self.points) < 2:
+            return
+
+        c = self.canv
+        x0, y0 = 1.2*cm, 0.8*cm
+        w, h = self.width - 1.8*cm, self.height - 1.4*cm
+        t_max = max(t for t, _ in self.points) or 1.0
+
+        c.saveState()
+        c.setStrokeColor(colors.HexColor("#dbe5f0"))
+        c.setLineWidth(0.5)
+        c.rect(x0, y0, w, h, stroke=1, fill=0)
+
+        # Grade horizontal em R = 0, 0.25, 0.50, 0.75, 1.00
+        c.setFont("Helvetica", 6.5)
+        c.setFillColor(GRAY)
+        for frac in [0.0, 0.25, 0.50, 0.75, 1.0]:
+            y = y0 + frac * h
+            c.setStrokeColor(colors.HexColor("#edf2f7"))
+            c.line(x0, y, x0 + w, y)
+            c.drawRightString(x0 - 0.12*cm, y - 0.07*cm, f"{frac:.2f}")
+
+        c.drawString(x0, y0 - 0.35*cm, "0h")
+        c.drawRightString(x0 + w, y0 - 0.35*cm, f"{t_max:,.0f}h".replace(",", "."))
+
+        def xy(point):
+            tx, rv = point
+            x = x0 + (tx / t_max) * w
+            y = y0 + max(0.0, min(1.0, rv)) * h
+            return x, y
+
+        path = c.beginPath()
+        first_x, first_y = xy(self.points[0])
+        path.moveTo(first_x, first_y)
+        for point in self.points[1:]:
+            x, y = xy(point)
+            path.lineTo(x, y)
+
+        c.setStrokeColor(NAVY)
+        c.setLineWidth(1.6)
+        c.drawPath(path, stroke=1, fill=0)
+
+        c.setFillColor(NAVY)
+        for point in self.points:
+            x, y = xy(point)
+            c.circle(x, y, 2.0, stroke=0, fill=1)
+
+        c.setFont("Helvetica-Bold", 8)
+        c.drawString(x0, y0 + h + 0.25*cm, "Curva R(t) do sistema")
+        c.restoreState()
+
+
 def _fmt_index(x: float | None) -> str:
     """Formata índices de importância sem esconder valores pequenos como 0.0000."""
     if x is None:
@@ -441,6 +506,7 @@ def generate_report_pdf(
     R_sys:        float,
     arinc_data:   dict | None = None,
     sim_data:     dict | None = None,
+    reliability_curve: list[tuple[float, float]] | None = None,
     analyst:      str = "",
     company:      str = "",
 ) -> bytes:
@@ -455,6 +521,7 @@ def generate_report_pdf(
         R_sys        : confiabilidade do sistema
         arinc_data   : resultado do arinc_ic_allocation (opcional)
         sim_data     : resultado do simulate_ram (opcional)
+        reliability_curve : pontos analíticos [(t, R(t))] para gráfico (opcional)
         analyst      : nome do analista (opcional)
         company      : nome da empresa (opcional)
 
@@ -647,6 +714,9 @@ def generate_report_pdf(
     ]))
     story.append(kpi_table)
     story.append(Spacer(1, 0.4*cm))
+    if reliability_curve:
+        story.append(ReliabilityCurveChart(reliability_curve, CONTENT_W))
+        story.append(Spacer(1, 0.35*cm))
     story.append(_metrics_table(metrics, t, s))
     story.append(Spacer(1, 0.3*cm))
     story.append(Paragraph(

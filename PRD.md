@@ -310,6 +310,8 @@ Fazer PDF, summary e diagramas refletirem claramente se a análise é confiabili
 ### Critérios de Aceite
 
 - PDF não colore bloco RAM por R(t) quando a métrica central é A(t).
+- PDF mostra gráfico vetorial de R(t) do sistema para análises de confiabilidade.
+- RAM mostra gráficos/tabelas de A(t), ENF e downtime quando houver simulação.
 - Relatório mostra `model_type`, processo de falha e processo de reparo.
 - Sistemas simulados sem TTR explícito destacam o fallback.
 

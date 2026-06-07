@@ -380,6 +380,13 @@ def report(
 
         metrics, R_sys = collect_diagram_metrics(raw, t)
         svg_str = generate_rbd_svg(system, raw, t, metrics, R_sys)
+        reliability_curve = None
+        if not (metrics and all(m.get("repairable") for m in metrics.values())):
+            curve_ts = [t * i / 10 for i in range(1, 11)]
+            try:
+                reliability_curve = engine.calc(system, raw, t, curve_ts=curve_ts).curve
+            except RuntimeError:
+                reliability_curve = None
 
         arinc_data = None
         if mtbf_target:
@@ -406,6 +413,7 @@ def report(
             R_sys       = R_sys,
             arinc_data  = arinc_data,
             sim_data    = sim_data,
+            reliability_curve = reliability_curve,
             analyst     = analyst,
             company     = company,
         )
