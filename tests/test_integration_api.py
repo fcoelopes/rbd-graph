@@ -680,6 +680,43 @@ def test_simulate_ram_notes_mttr_fallback_when_repair_times_are_missing():
     assert result["blocks"][0]["repair_source"] == "fallback_1h"
 
 
+def test_simulate_ram_uses_fixed_mttr_for_single_repair_time():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "TTR_Fixo",
+                        "model_type": "replaceable",
+                        "repairable": False,
+                        "ttf": [0.8, 1.0, 1.2, 0.9, 1.1],
+                        "repair_times": [0.25],
+                        "feasibility": 0.1,
+                        "r_max": 0.99,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = simulate_ram(
+        "FixedMTTR",
+        raw,
+        T_missao=10.0,
+        n_sim=200,
+        n_points=1,
+        n_workers=1,
+        seed=123,
+    )
+
+    assert result["blocks"][0]["repair_process"] == "fixed_mttr"
+    assert result["blocks"][0]["repair_source"] == "fixed_mttr"
+    assert set(result["M_cdf_times"]) == {0.25}
+
+
 def test_simulate_ram_does_not_repair_pure_nonrepairable_without_ttr():
     raw = {
         "root_gate": {"name": "G_ROOT"},

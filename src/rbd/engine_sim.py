@@ -671,6 +671,14 @@ def _make_repair_sampler_from_spec(sp: _BlockSpec) -> SamplerFn:
     """
     from rbd.models import Distribution
 
+    if sp.repair_process == "fixed_mttr":
+        mttr = sp.repair_mean if sp.repair_mean and sp.repair_mean > 0 else 1.0
+
+        def _sample_fixed_mttr(n: int, rng: np.random.Generator) -> np.ndarray:
+            return np.full(n, mttr)
+
+        return _sample_fixed_mttr
+
     if sp.repair_dist_type and sp.repair_dist_params:
         dist = Distribution(sp.repair_dist_type, sp.repair_dist_params, aicc=0)
         return _make_sampler(dist)
