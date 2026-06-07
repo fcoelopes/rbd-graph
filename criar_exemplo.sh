@@ -1131,7 +1131,7 @@ run_cenario_12() {
     echo "$SUBSEP"
     echo " Relatório PDF com a seção RAM e políticas de reparo"
     echo "$SUBSEP"
-    rbd report "$SYS" --t 5000 --n-sim 5000 --seed 42
+    rbd report "$SYS" --t 5000 --n-sim 5000
 
     echo ""
     echo "✓ Cenário 12 concluído."
