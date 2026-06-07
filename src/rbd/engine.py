@@ -16,6 +16,7 @@ from rbd.models import (
     BlockRGAResult, CalcResponse, CrowAMSAA,
     Distribution, FailureModeCalcResult, RGAMetrics,
     RepairDistribution, SystemMetrics, infer_block_model_type,
+    infer_failure_process, infer_repair_process,
 )
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -406,6 +407,8 @@ class BlockNode:
     name:          str
     ttf:           list[float]
     model_type:    str                       = "non_repairable"
+    failure_process: str                     = "fitted_lifetime"
+    repair_process:  str                     = "none"
     suspended:     list[float]               = field(default_factory=list)
     dist:          Distribution | None       = None
     aicc_table:    list[AICcEntry]           = field(default_factory=list)
@@ -471,6 +474,8 @@ class RepairableBlockNode:
     ttf:          list[float]
     repair_times: list[float]
     model_type:   str = "repairable_crow"
+    failure_process: str = "crow_amsaa"
+    repair_process:  str = "fitted_ttr"
     repair_policy: str = "perfect_repair"
     repair_effectiveness_q: float = 0.0
     model:        CrowAMSAA | None = None
@@ -612,6 +617,8 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
                         ttf=child["ttf"],
                         repair_times=child["repair_times"],
                         model_type=model_type,
+                        failure_process=child.get("failure_process") or "crow_amsaa",
+                        repair_process=child.get("repair_process") or "fitted_ttr",
                         repair_policy=child.get("repair_policy") or "perfect_repair",
                         repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
                     )
@@ -628,6 +635,15 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
                     b = BlockNode(
                         name=child["name"],
                         model_type=model_type,
+                        failure_process=child.get("failure_process") or infer_failure_process(
+                            model_type=model_type,
+                            failure_modes=failure_modes,
+                        ),
+                        repair_process=child.get("repair_process") or infer_repair_process(
+                            model_type=model_type,
+                            repairable=False,
+                            repair_times=child.get("repair_times") or [],
+                        ),
                         ttf=child["ttf"],
                         suspended=child.get("suspended") or [],
                         feasibility=float(child.get("feasibility") or 0.5),
@@ -710,6 +726,8 @@ def calc(
             block_results.append(BlockCalcResult(
                 name=b.name,
                 model_type=b.model_type,
+                failure_process=b.failure_process,
+                repair_process=b.repair_process,
                 dist=str(b.dist) if not b.failure_modes else
                      f"Competing Failures ({len(b.failure_modes)} modos)",
                 R_t=b.R(t),
@@ -761,8 +779,8 @@ def calc(
         rga_results.append(BlockRGAResult(
             name=b.name,
             model_type=b.model_type,
-            failure_process="crow_amsaa",
-            repair_process="fitted_ttr" if b.repair_dist else "fallback_1h",
+            failure_process=b.failure_process,
+            repair_process=b.repair_process,
             model=str(b.model),
             repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
             metrics=RGAMetrics(
@@ -1042,10 +1060,7 @@ def importance_curve(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
-    from rbd.models import (
-        BlockSummary, FailureModeSummary, GateSummary, SummaryResponse,
-        infer_failure_process, infer_repair_process,
-    )
+    from rbd.models import BlockSummary, FailureModeSummary, GateSummary, SummaryResponse
 
     root = build_tree_analytic(raw)
 
@@ -1067,14 +1082,8 @@ def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
                 blocks.append(BlockSummary(
                     name=child.name,
                     model_type=child.model_type,
-                    failure_process=infer_failure_process(
-                        model_type=child.model_type,
-                        failure_modes=child.failure_modes,
-                    ),
-                    repair_process=infer_repair_process(
-                        model_type=child.model_type,
-                        repairable=False,
-                    ),
+                    failure_process=child.failure_process,
+                    repair_process=child.repair_process,
                     R_t=child.R(t),
                     dist=str(child.dist) if not child.failure_modes else
                          f"Competing Failures ({len(child.failure_modes)} modos)",

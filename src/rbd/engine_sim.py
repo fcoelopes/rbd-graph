@@ -481,13 +481,13 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
                 f"Bloco '{b.name}' sem distribuição ajustada. "
                 "Rode rbd calc antes de simular."
             )
-        failure_process = infer_failure_process(
+        failure_process = getattr(b, "failure_process", None) or infer_failure_process(
             model_type=b.model_type,
             failure_modes=b.failure_modes,
         )
         # Tenta ajustar distribuição de reparo se repair_times disponíveis
         rts = repair_times_map.get(b.name, [])
-        repair_process = infer_repair_process(
+        repair_process = getattr(b, "repair_process", None) or infer_repair_process(
             model_type=b.model_type,
             repairable=False,
             repair_times=rts,
@@ -533,7 +533,7 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
         rd_type   = b.repair_dist.dist_type   if b.repair_dist else None
         rd_params = b.repair_dist.params      if b.repair_dist else None
         rd_mean   = b.repair_dist.mean        if b.repair_dist else b.mttr
-        repair_process = infer_repair_process(
+        repair_process = getattr(b, "repair_process", None) or infer_repair_process(
             model_type=b.model_type,
             repairable=True,
             repair_times=b.repair_times,
@@ -541,7 +541,7 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
         specs.append(_BlockSpec(
             name        = b.name,
             repairable  = True,
-            failure_process = infer_failure_process(model_type=b.model_type),
+            failure_process = getattr(b, "failure_process", None) or infer_failure_process(model_type=b.model_type),
             repair_process  = repair_process,
             repair_policy   = getattr(b, "repair_policy", "perfect_repair"),
             repair_effectiveness_q = getattr(b, "repair_effectiveness_q", 0.0),

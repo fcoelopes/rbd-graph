@@ -462,6 +462,36 @@ def test_repairable_block_recalculates_crow_amsaa_after_new_ttf():
     assert after != before
 
 
+def test_calc_respects_persisted_failure_and_repair_processes():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "B1",
+                        "model_type": "replaceable",
+                        "failure_process": "fitted_lifetime",
+                        "repair_process": "fixed_mttr",
+                        "repairable": False,
+                        "ttf": [100.0, 120.0, 140.0],
+                        "repair_times": [2.0],
+                        "feasibility": 0.5,
+                        "r_max": 1.0,
+                    },
+                ],
+            },
+        },
+    }
+
+    result = engine.calc("S1", raw, t=50.0)
+
+    assert result.blocks_nr[0].failure_process == "fitted_lifetime"
+    assert result.blocks_nr[0].repair_process == "fixed_mttr"
+
+
 def test_block_history_fallback_returns_canonical_snapshot(monkeypatch):
     monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
     monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
