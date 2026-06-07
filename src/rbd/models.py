@@ -13,6 +13,12 @@ from scipy.stats import norm as _norm
 BlockModelType = Literal["non_repairable", "replaceable", "failure_modes", "repairable_crow"]
 FailureProcess = Literal["fitted_lifetime", "competing_modes", "crow_amsaa"]
 RepairProcess = Literal["none", "replacement", "fitted_ttr", "fixed_mttr", "fallback_1h"]
+RepairPolicy = Literal[
+    "perfect_repair",
+    "minimal_repair",
+    "imperfect_kijima_i",
+    "imperfect_kijima_ii",
+]
 
 
 def infer_block_model_type(
@@ -167,6 +173,8 @@ class BlockCreate(BaseModel):
     suspended:    list[float] = []    # right-censored: itens ainda em operação
     repairable:   bool        = False
     repair_times: list[float] = []
+    repair_policy: RepairPolicy = "perfect_repair"
+    repair_effectiveness_q: float | None = None
     feasibility:  float       = 0.5
     r_max:        float       = 1.0
     custo_pmm:    float | None = None
@@ -202,6 +210,13 @@ class BlockCreate(BaseModel):
             raise ValueError("Todos os tempos de reparo devem ser > 0.")
         return v
 
+    @field_validator("repair_effectiveness_q")
+    @classmethod
+    def repair_effectiveness_q_range(cls, v: float | None) -> float | None:
+        if v is not None and not 0.0 <= v <= 1.0:
+            raise ValueError("repair_effectiveness_q deve estar em [0, 1].")
+        return v
+
     @model_validator(mode="after")
     def normalize_model_type(self) -> "BlockCreate":
         if self.model_type == "repairable_crow":
@@ -215,6 +230,16 @@ class BlockCreate(BaseModel):
             )
         if self.repairable and len(self.repair_times) < 2:
             raise ValueError("Blocos reparáveis precisam de ao menos 2 repair_times.")
+        if self.repair_policy == "perfect_repair":
+            if self.repair_effectiveness_q not in (None, 0.0):
+                raise ValueError("perfect_repair exige repair_effectiveness_q = 0.")
+            self.repair_effectiveness_q = 0.0
+        elif self.repair_policy == "minimal_repair":
+            if self.repair_effectiveness_q not in (None, 1.0):
+                raise ValueError("minimal_repair exige repair_effectiveness_q = 1.")
+            self.repair_effectiveness_q = 1.0
+        elif self.repair_effectiveness_q is None or not 0.0 < self.repair_effectiveness_q < 1.0:
+            raise ValueError("Kijima exige repair_effectiveness_q em (0, 1).")
         return self
 
 
@@ -289,6 +314,8 @@ class BlockResponse(BaseModel):
     suspended:    list[float]
     repairable:   bool
     repair_times: list[float]
+    repair_policy: RepairPolicy = "perfect_repair"
+    repair_effectiveness_q: float = 0.0
     feasibility:  float
     r_max:        float
     custo_pmm:    float | None

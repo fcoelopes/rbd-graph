@@ -104,6 +104,8 @@ def block_add(
     suspended:    Optional[str]  = typer.Option(None,  "--suspended",         help="Tempos de suspensão right-censored separados por vírgula"),
     repairable:   bool           = typer.Option(False, "--repairable",         help="Componente reparável"),
     repair_times: Optional[str]  = typer.Option(None,  "--repair-times",       help="Tempos de reparo separados por vírgula"),
+    repair_policy: str           = typer.Option("perfect_repair", "--repair-policy", help="perfect_repair | minimal_repair | imperfect_kijima_i | imperfect_kijima_ii"),
+    repair_effectiveness_q: Optional[float] = typer.Option(None, "--repair-effectiveness-q", help="Efetividade q do reparo: 0=perfeito, 1=mínimo, 0<q<1=imperfeito"),
     feasibility:  float          = typer.Option(0.5,   "--feasibility",  "-f", help="Dificuldade de melhoria 0=fácil 0.99=quase impossível"),
     r_max:        float          = typer.Option(1.0,   "--r-max",              help="Confiabilidade máxima atingível (ex: 0.99)"),
     custo_pmm:    Optional[float]= typer.Option(None,  "--custo-pmm",          help="Custo do componente no PMM do SAP (R$)"),
@@ -168,6 +170,7 @@ def block_add(
     _req("POST", f"/systems/{system}/blocks", json={
         "name": name, "model_type": model_type, "ttf": ttf_list, "suspended": suspended_list,
         "repairable": repairable, "repair_times": rt_list,
+        "repair_policy": repair_policy, "repair_effectiveness_q": repair_effectiveness_q,
         "feasibility": feasibility, "r_max": r_max,
         "custo_pmm": custo_pmm, "codigo_bom": codigo_bom,
     })
