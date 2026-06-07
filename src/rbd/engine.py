@@ -15,7 +15,7 @@ from rbd.models import (
     AICcEntry, BlockCalcResult, BlockMetrics,
     BlockRGAResult, CalcResponse, CrowAMSAA,
     Distribution, FailureModeCalcResult, RGAMetrics,
-    RepairDistribution, SystemMetrics,
+    RepairDistribution, SystemMetrics, infer_block_model_type,
 )
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -405,6 +405,7 @@ class FailureModeNode:
 class BlockNode:
     name:          str
     ttf:           list[float]
+    model_type:    str                       = "non_repairable"
     suspended:     list[float]               = field(default_factory=list)
     dist:          Distribution | None       = None
     aicc_table:    list[AICcEntry]           = field(default_factory=list)
@@ -467,6 +468,7 @@ class RepairableBlockNode:
     name:         str
     ttf:          list[float]
     repair_times: list[float]
+    model_type:   str = "repairable_crow"
     model:        CrowAMSAA | None = None
     repair_dist:  RepairDistribution | None = None
     _override_a:  float | None = field(default=None, repr=False)
@@ -592,6 +594,11 @@ def build_tree(raw: dict) -> GateNode:
                         name=child["name"],
                         ttf=child["ttf"],
                         repair_times=child["repair_times"],
+                        model_type=infer_block_model_type(
+                            model_type=child.get("model_type"),
+                            repairable=True,
+                            repair_times=child.get("repair_times") or [],
+                        ),
                     )
                 else:
                     failure_modes = [
@@ -605,6 +612,12 @@ def build_tree(raw: dict) -> GateNode:
                     ]
                     b = BlockNode(
                         name=child["name"],
+                        model_type=infer_block_model_type(
+                            model_type=child.get("model_type"),
+                            repairable=False,
+                            repair_times=child.get("repair_times") or [],
+                            failure_modes=failure_modes,
+                        ),
                         ttf=child["ttf"],
                         suspended=child.get("suspended") or [],
                         feasibility=float(child.get("feasibility") or 0.5),
@@ -669,6 +682,7 @@ def calc(
 
             block_results.append(BlockCalcResult(
                 name=b.name,
+                model_type=b.model_type,
                 dist=str(b.dist) if not b.failure_modes else
                      f"Competing Failures ({len(b.failure_modes)} modos)",
                 R_t=b.R(t),
@@ -719,6 +733,7 @@ def calc(
         t_op = sum(b.ttf)
         rga_results.append(BlockRGAResult(
             name=b.name,
+            model_type=b.model_type,
             model=str(b.model),
             repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
             metrics=RGAMetrics(
@@ -1019,6 +1034,7 @@ def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
                 fm_summaries.sort(key=lambda x: x.R_t)
                 blocks.append(BlockSummary(
                     name=child.name,
+                    model_type=child.model_type,
                     R_t=child.R(t),
                     dist=str(child.dist) if not child.failure_modes else
                          f"Competing Failures ({len(child.failure_modes)} modos)",

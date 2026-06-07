@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from neo4j import GraphDatabase, Driver
 
+from rbd.models import infer_block_model_type
 from rbd.snapshots import normalize_snapshot, require_snapshot
 
 
@@ -86,12 +87,20 @@ def create_block(system: str, name: str, ttf: list[float],
                  suspended: list[float] | None = None,
                  repairable: bool = False, repair_times: list[float] | None = None,
                  feasibility: float = 0.5, r_max: float = 1.0,
-                 custo_pmm: float | None = None, codigo_bom: str | None = None):
+                 custo_pmm: float | None = None, codigo_bom: str | None = None,
+                 model_type: str | None = None):
+    repair_times = repair_times or []
+    model_type = infer_block_model_type(
+        model_type=model_type,
+        repairable=repairable,
+        repair_times=repair_times,
+    )
     with session() as s:
         s.run("""
             CREATE (:Block {
                 name:         $name,
                 system:       $system,
+                model_type:   $model_type,
                 ttf:          $ttf,
                 suspended:    $suspended,
                 repairable:   $repairable,
@@ -101,9 +110,9 @@ def create_block(system: str, name: str, ttf: list[float],
                 custo_pmm:    $custo_pmm,
                 codigo_bom:   $codigo_bom
             })
-        """, name=name, system=system, ttf=ttf,
+        """, name=name, system=system, model_type=model_type, ttf=ttf,
              suspended=suspended or [],
-             repairable=repairable, repair_times=repair_times or [],
+             repairable=repairable, repair_times=repair_times,
              feasibility=feasibility, r_max=r_max,
              custo_pmm=custo_pmm, codigo_bom=codigo_bom)
 
@@ -134,6 +143,7 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
             MATCH (b:Block {name: $name, system: $system})
             SET b.ttf = coalesce(b.ttf, []) + $new_ttf
             RETURN b.name AS name, b.ttf AS ttf,
+                   b.model_type AS model_type,
                    coalesce(b.suspended, []) AS suspended,
                    b.repairable AS repairable,
                    coalesce(b.repair_times, []) AS repair_times,
@@ -144,24 +154,45 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
                    b.system AS system
         """, name=name, system=system, new_ttf=new_ttf)
         record = result.single()
-        return dict(record) if record else {}
+        if not record:
+            return {}
+        data = dict(record)
+        data["model_type"] = infer_block_model_type(
+            model_type=data.get("model_type"),
+            repairable=bool(data.get("repairable")),
+            repair_times=list(data.get("repair_times") or []),
+        )
+        return data
 
 
 def list_blocks(system: str) -> list[dict]:
     with session() as s:
         result = s.run("""
             MATCH (b:Block {system: $system})
+            OPTIONAL MATCH (fm:FailureMode {block: b.name, system: $system})
             RETURN b.name AS name, b.ttf AS ttf,
+                   b.model_type AS model_type,
                    coalesce(b.suspended, []) AS suspended,
                    b.repairable AS repairable,
                    b.repair_times AS repair_times, b.feasibility AS feasibility,
                    b.r_max AS r_max,
                    b.custo_pmm AS custo_pmm,
                    b.codigo_bom AS codigo_bom,
-                   b.system AS system
+                   b.system AS system,
+                   count(fm) AS failure_mode_count
             ORDER BY b.name
         """, system=system)
-        return [dict(r) for r in result]
+        rows = []
+        for r in result:
+            data = dict(r)
+            data["model_type"] = infer_block_model_type(
+                model_type=data.get("model_type"),
+                repairable=bool(data.get("repairable")),
+                repair_times=list(data.get("repair_times") or []),
+                failure_modes=[None] * int(data.pop("failure_mode_count") or 0),
+            )
+            rows.append(data)
+        return rows
 
 
 def block_exists(system: str, name: str) -> bool:
@@ -199,6 +230,7 @@ def create_failure_mode(system: str, block: str, name: str,
                 suspended: $suspended
             })
             CREATE (fm)-[:MODE_OF]->(b)
+            SET b.model_type = 'failure_modes'
         """, system=system, block=block, name=name,
              ttf=ttf, suspended=suspended or [])
 
@@ -407,6 +439,7 @@ def load_graph(system: str) -> dict:
                     ELSE null
                 END AS child_kind,
                 CASE WHEN child IS NOT NULL THEN child.name ELSE null END AS child_name,
+                CASE WHEN child:Block THEN child.model_type                 ELSE null END AS child_model_type,
                 CASE WHEN child:Block THEN child.ttf                        ELSE null END AS child_ttf,
                 CASE WHEN child:Block THEN coalesce(child.suspended, [])    ELSE null END AS child_suspended,
                 CASE WHEN child:Block THEN child.repairable                 ELSE null END AS child_repairable,
@@ -451,6 +484,12 @@ def load_graph(system: str) -> dict:
                 gates[gname]["children"].append({
                     "kind":          "block",
                     "name":          row["child_name"],
+                    "model_type":    infer_block_model_type(
+                        model_type=row.get("child_model_type"),
+                        repairable=bool(row.get("child_repairable")),
+                        repair_times=list(row.get("child_repair_times") or []),
+                        failure_modes=failure_modes,
+                    ),
                     "ttf":           list(row["child_ttf"] or []),
                     "suspended":     list(row.get("child_suspended") or []),
                     "repairable":    row.get("child_repairable") or False,

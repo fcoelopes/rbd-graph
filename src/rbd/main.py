@@ -75,9 +75,10 @@ def create_block(system: str, body: BlockCreate):
         raise HTTPException(409, f"Bloco '{body.name}' já existe no sistema '{system}'.")
     db.create_block(system, body.name, body.ttf, body.suspended,
                     body.repairable, body.repair_times,
-                    body.feasibility, body.r_max, body.custo_pmm, body.codigo_bom)
+                    body.feasibility, body.r_max, body.custo_pmm, body.codigo_bom,
+                    body.model_type)
     return BlockResponse(
-        name=body.name, ttf=body.ttf, suspended=body.suspended,
+        name=body.name, model_type=body.model_type, ttf=body.ttf, suspended=body.suspended,
         repairable=body.repairable, repair_times=body.repair_times,
         feasibility=body.feasibility, r_max=body.r_max,
         custo_pmm=body.custo_pmm, codigo_bom=body.codigo_bom,

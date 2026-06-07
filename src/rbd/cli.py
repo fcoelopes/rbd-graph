@@ -99,6 +99,7 @@ def system_delete(name: str = typer.Argument(..., help="Nome do sistema")):
 def block_add(
     name:         str            = typer.Argument(..., help="Nome do bloco"),
     system:       str            = typer.Option(...,   "--system",       "-s"),
+    model_type:   Optional[str]  = typer.Option(None,  "--model",              help="non_repairable | replaceable | failure_modes | repairable_crow"),
     ttf:          Optional[str]  = typer.Option(None,  "--ttf",          "-t", help="TTFs separados por vírgula (opcional se usar modos de falha)"),
     suspended:    Optional[str]  = typer.Option(None,  "--suspended",         help="Tempos de suspensão right-censored separados por vírgula"),
     repairable:   bool           = typer.Option(False, "--repairable",         help="Componente reparável"),
@@ -133,6 +134,9 @@ def block_add(
             console.print("[red][ERROR] repair-times devem ser números separados por vírgula.[/red]")
             raise typer.Exit(1)
 
+    if model_type == "repairable_crow":
+        repairable = True
+
     # ── Camada 1: aviso semântico --repairable ──────────────────────────────
     if repairable and ttf_list:
         console.print()
@@ -162,14 +166,15 @@ def block_add(
         raise typer.Exit(1)
 
     _req("POST", f"/systems/{system}/blocks", json={
-        "name": name, "ttf": ttf_list, "suspended": suspended_list,
+        "name": name, "model_type": model_type, "ttf": ttf_list, "suspended": suspended_list,
         "repairable": repairable, "repair_times": rt_list,
         "feasibility": feasibility, "r_max": r_max,
         "custo_pmm": custo_pmm, "codigo_bom": codigo_bom,
     })
-    tag = "[yellow]reparável[/yellow]" if repairable else "não reparável"
+    tag = "[yellow]reparável[/yellow]" if repairable or model_type == "repairable_crow" else "não reparável"
+    model_label = f", model={model_type}" if model_type else ""
     custo_str = f"  R$ {custo_pmm:,.2f}" if custo_pmm else ""
-    console.print(f"[green]✓ Bloco '{name}' ({tag}, feasibility={feasibility}){custo_str} adicionado.[/green]")
+    console.print(f"[green]✓ Bloco '{name}' ({tag}{model_label}, feasibility={feasibility}){custo_str} adicionado.[/green]")
 
 
 @block_app.command("append-ttf")
@@ -561,7 +566,7 @@ def calc(
     # ── Sistema não reparável ─────────────────────────────────────────────
     if data.get("blocks_nr"):
         t_block = Table(
-            "Rank", "Bloco", "Distribuição",
+            "Rank", "Bloco", "Modelo", "Distribuição",
             f"R(t={t})", "MTTF", f"B{bx:.0f} Life", f"λ(t={t})",
             "IB(t)", "CI(t)", "AICc ▲", "Barra",
             show_lines=True,
@@ -573,7 +578,7 @@ def calc(
             ic   = "red" if rank == 1 else "yellow" if rank == 2 else "white"
             t_block.add_row(
                 f"[{ic}]#{rank}[/{ic}]",
-                b["name"], b["dist"],
+                b["name"], b.get("model_type", "—"), b["dist"],
                 f"[{c}]{b['R_t']:.6f}[/{c}]",
                 f"{m['mttf']:.1f}",
                 f"{m['bx_life']:.1f}" if m["bx_life"] != float("inf") else "∞",
@@ -622,7 +627,7 @@ def calc(
     # ── Sistema reparável ─────────────────────────────────────────────────
     if data.get("blocks_r"):
         t_rga = Table(
-            "Rank", "Bloco", "Modelo",
+            "Rank", "Bloco", "Tipo", "Modelo",
             "β", "Tendência", "MTTF(atual)", "ρ(t_op)",
             "MTTR", "A", "IB", "CI",
             show_lines=True,
@@ -635,7 +640,7 @@ def calc(
             tc = trend_color.get(m["trend"], "white")
             t_rga.add_row(
                 f"[{ic}]#{rank}[/{ic}]",
-                b["name"], b["model"],
+                b["name"], b.get("model_type", "—"), b["model"],
                 f"{m['beta']:.4f}",
                 f"[{tc}]{m['trend']}[/{tc}]",
                 f"{m['mttf_at_t']:.1f} h",
@@ -692,7 +697,7 @@ def summary(
 
         for b in node.get("blocks", []):
             cb = _color(b["R_t"])
-            console.print(f"{pad2}■ [bold]{b['name']}[/bold]  R=[{cb}]{b['R_t']:.4f}[/{cb}]  {b['dist']}")
+            console.print(f"{pad2}■ [bold]{b['name']}[/bold]  ({b.get('model_type', '—')})  R=[{cb}]{b['R_t']:.4f}[/{cb}]  {b['dist']}")
             for fm in b.get("failure_modes", []):
                 cf = _color(fm["R_t"])
                 console.print(f"{pad2}  ◦ {fm['name']:<22} R=[{cf}]{fm['R_t']:.4f}[/{cf}]  {fm['dist']}")

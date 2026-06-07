@@ -41,6 +41,7 @@ def test_list_blocks_route_returns_complete_block_response(monkeypatch):
     monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
     monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{
         "name": "B1",
+        "model_type": "non_repairable",
         "ttf": [10.0, 20.0],
         "suspended": [],
         "repairable": False,
@@ -58,6 +59,7 @@ def test_list_blocks_route_returns_complete_block_response(monkeypatch):
     assert response.status_code == 200
     assert response.json() == [{
         "name": "B1",
+        "model_type": "non_repairable",
         "ttf": [10.0, 20.0],
         "suspended": [],
         "repairable": False,
@@ -80,6 +82,7 @@ def test_append_block_ttf_route_returns_updated_block(monkeypatch):
         appended.update({"system": system, "block": block, "ttf": ttf})
         return {
             "name": block,
+            "model_type": "repairable_crow",
             "ttf": [10.0, 20.0, *ttf],
             "suspended": [],
             "repairable": True,
@@ -99,6 +102,29 @@ def test_append_block_ttf_route_returns_updated_block(monkeypatch):
     assert response.status_code == 200
     assert appended == {"system": "S1", "block": "B1", "ttf": [30.0, 40.0]}
     assert response.json()["ttf"] == [10.0, 20.0, 30.0, 40.0]
+    assert response.json()["model_type"] == "repairable_crow"
+
+
+def test_create_block_infers_replaceable_model_type(monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: False)
+    monkeypatch.setattr(
+        "rbd.main.db.create_block",
+        lambda *args, **kwargs: captured.update({"args": args, "kwargs": kwargs}),
+    )
+
+    client = TestClient(app)
+    response = client.post("/systems/S1/blocks", json={
+        "name": "B1",
+        "ttf": [10.0, 20.0],
+        "repair_times": [1.0, 2.0],
+    })
+
+    assert response.status_code == 201
+    assert response.json()["model_type"] == "replaceable"
+    assert captured["args"][-1] == "replaceable"
 
 
 def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):

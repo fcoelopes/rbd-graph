@@ -10,6 +10,28 @@ from typing import Literal
 from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
 from scipy.stats import norm as _norm
 
+BlockModelType = Literal["non_repairable", "replaceable", "failure_modes", "repairable_crow"]
+
+
+def infer_block_model_type(
+    *,
+    model_type: str | None = None,
+    repairable: bool = False,
+    repair_times: list[float] | None = None,
+    failure_modes: list | None = None,
+) -> BlockModelType:
+    """Infere a semântica do bloco preservando compatibilidade com dados antigos."""
+    allowed = {"non_repairable", "replaceable", "failure_modes", "repairable_crow"}
+    if model_type in allowed:
+        return model_type  # type: ignore[return-value]
+    if repairable:
+        return "repairable_crow"
+    if failure_modes:
+        return "failure_modes"
+    if repair_times:
+        return "replaceable"
+    return "non_repairable"
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # DISTRIBUIÇÃO — não reparável (interna)
@@ -106,6 +128,7 @@ class SystemCreate(BaseModel):
 
 class BlockCreate(BaseModel):
     name:         str
+    model_type:   BlockModelType | None = None
     ttf:          list[float] = []
     suspended:    list[float] = []    # right-censored: itens ainda em operação
     repairable:   bool        = False
@@ -146,7 +169,16 @@ class BlockCreate(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def repair_times_required_if_repairable(self) -> "BlockCreate":
+    def normalize_model_type(self) -> "BlockCreate":
+        if self.model_type == "repairable_crow":
+            self.repairable = True
+        if self.repairable and self.model_type is None:
+            self.model_type = "repairable_crow"
+        if self.model_type is None:
+            self.model_type = infer_block_model_type(
+                repairable=self.repairable,
+                repair_times=self.repair_times,
+            )
         if self.repairable and len(self.repair_times) < 2:
             raise ValueError("Blocos reparáveis precisam de ao menos 2 repair_times.")
         return self
@@ -216,6 +248,7 @@ class SystemResponse(BaseModel):
 
 class BlockResponse(BaseModel):
     name:         str
+    model_type:   BlockModelType
     ttf:          list[float]
     suspended:    list[float]
     repairable:   bool
@@ -292,6 +325,7 @@ class BlockMetrics(BaseModel):
 
 class BlockCalcResult(BaseModel):
     name:          str
+    model_type:    BlockModelType = "non_repairable"
     repairable:    bool = False
     dist:          str
     R_t:           float
@@ -330,6 +364,7 @@ class RGAMetrics(BaseModel):
 
 class BlockRGAResult(BaseModel):
     name:         str
+    model_type:   BlockModelType = "repairable_crow"
     repairable:   bool = True
     model:        str
     repair_dist:  str   # distribuição ajustada aos repair times
@@ -455,6 +490,7 @@ class FailureModeSummary(BaseModel):
 
 class BlockSummary(BaseModel):
     name:          str
+    model_type:    BlockModelType
     R_t:           float
     dist:          str
     failure_modes: list[FailureModeSummary] = []
