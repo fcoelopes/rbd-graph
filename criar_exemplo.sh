@@ -1066,8 +1066,10 @@ run_cenario_12() {
     # no RAM. repair-times único força TTR determinístico de 4h.
     rbd block add "Item_Perfeito" -s "$SYS" \
         --model replaceable \
-        --ttf 850,940,1040,1120,1260,1390 \
-        --repair-times 4 \
+        --failure-process fitted_lifetime \
+        --repair-process fixed_mttr \
+        --tbf 850,940,1040,1120,1260,1390 \
+        --ttr 4 \
         --repair-policy perfect_repair \
         --repair-effectiveness-q 0 \
         --feasibility 0.30 \
@@ -1076,8 +1078,10 @@ run_cenario_12() {
 
     rbd block add "Item_Minimo" -s "$SYS" \
         --model replaceable \
-        --ttf 850,940,1040,1120,1260,1390 \
-        --repair-times 4 \
+        --failure-process fitted_lifetime \
+        --repair-process fixed_mttr \
+        --tbf 850,940,1040,1120,1260,1390 \
+        --ttr 4 \
         --repair-policy minimal_repair \
         --repair-effectiveness-q 1 \
         --feasibility 0.30 \
@@ -1086,8 +1090,10 @@ run_cenario_12() {
 
     rbd block add "Item_Kijima_I_q025" -s "$SYS" \
         --model replaceable \
-        --ttf 850,940,1040,1120,1260,1390 \
-        --repair-times 4 \
+        --failure-process fitted_lifetime \
+        --repair-process fixed_mttr \
+        --tbf 850,940,1040,1120,1260,1390 \
+        --ttr 4 \
         --repair-policy imperfect_kijima_i \
         --repair-effectiveness-q 0.25 \
         --feasibility 0.30 \
@@ -1096,8 +1102,10 @@ run_cenario_12() {
 
     rbd block add "Item_Kijima_II_q060" -s "$SYS" \
         --model replaceable \
-        --ttf 850,940,1040,1120,1260,1390 \
-        --repair-times 4 \
+        --failure-process fitted_lifetime \
+        --repair-process fixed_mttr \
+        --tbf 850,940,1040,1120,1260,1390 \
+        --ttr 4 \
         --repair-policy imperfect_kijima_ii \
         --repair-effectiveness-q 0.60 \
         --feasibility 0.30 \
