@@ -317,6 +317,30 @@ Uso esperado:
 - A política de reparo deve ser declarada pelo modelador; não deve ser inferida silenciosamente.
 - Para blocos com modos de falha, será necessário decidir se a idade virtual é global ou por modo.
 
+### Status
+
+Concluída na branch `review-repair-policy-virtual-age`.
+
+Implementado:
+
+- Campos `repair_policy` e `repair_effectiveness_q` no contrato de bloco.
+- Persistência em `Block` no Neo4j com fallback retrocompatível para blocos antigos.
+- CLI aceita `--repair-policy` e `--repair-effectiveness-q`.
+- API rejeita `repair_effectiveness_q` fora de `[0, 1]`.
+- `perfect_repair` usa `q=0` e preserva a semântica de renovação.
+- `minimal_repair` usa `q=1` e mantém a idade virtual acumulada.
+- `imperfect_kijima_i` usa `V_n = V_{n-1} + q X_n`.
+- `imperfect_kijima_ii` usa `V_n = q(V_{n-1} + X_n)`.
+- Simulação RAM mantém idade virtual por bloco para processos `fitted_lifetime` e `competing_modes`.
+- Resultado de simulação, CLI, PDF e `method_note` mostram política de reparo e `q`.
+- Testes determinísticos cobrem as fórmulas de idade virtual e passagem de Kijima pela simulação.
+
+Decisões:
+
+- Para compatibilidade, blocos sem política persistida são tratados como `perfect_repair` com `q=0`.
+- Em modelos Crow-AMSAA, a tendência NHPP continua sendo conduzida pelo tempo operacional acumulado do processo Crow; a idade virtual desta fase atua nos modelos de vida ajustada.
+- Blocos com modos de falha ainda usam idade virtual global do bloco; idade virtual por modo fica para `repairable_failure_modes`.
+
 ## Fase 5 — CLI/API
 
 ### Objetivo
