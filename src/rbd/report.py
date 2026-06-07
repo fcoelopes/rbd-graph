@@ -571,7 +571,7 @@ def generate_report_pdf(
 
         canvas.setFont("Helvetica", 7.2)
         canvas.setFillColor(GRAY)
-        canvas.drawCentredString(PAGE_W / 2, 0.78*cm, "Contato: fcoelds@dev.br")
+        canvas.drawCentredString(PAGE_W / 2, 0.78*cm, "Contato: contato@fcoelds.dev.br")
 
         canvas.setFont("Helvetica", 7.2)
         canvas.setFillColor(GRAY)
