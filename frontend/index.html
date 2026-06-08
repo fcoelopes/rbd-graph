@@ -19,6 +19,24 @@
           <input id="api-url" type="url" value="http://localhost:8000" autocomplete="off" />
         </label>
 
+        <section class="auth-card" aria-label="Autenticação">
+          <h2>Login</h2>
+          <label class="field">
+            <span>Usuário</span>
+            <input id="auth-username" type="text" autocomplete="username" />
+          </label>
+          <label class="field">
+            <span>Senha</span>
+            <input id="auth-password" type="password" autocomplete="current-password" />
+          </label>
+          <div class="auth-actions">
+            <button id="login-button" type="button">Entrar</button>
+            <button id="register-button" type="button">Registrar</button>
+          </div>
+          <p id="auth-status" class="auth-status">Sem token ativo.</p>
+          <button id="logout-button" type="button" class="ghost wide">Sair</button>
+        </section>
+
         <section>
           <h2>Presets</h2>
           <button class="preset" data-command="GET /systems">Listar sistemas</button>

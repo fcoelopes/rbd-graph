@@ -4,9 +4,17 @@ const commandInput = document.querySelector("#command");
 const output = document.querySelector("#output");
 const clearButton = document.querySelector("#clear-output");
 const presets = document.querySelectorAll(".preset");
+const usernameInput = document.querySelector("#auth-username");
+const passwordInput = document.querySelector("#auth-password");
+const loginButton = document.querySelector("#login-button");
+const registerButton = document.querySelector("#register-button");
+const logoutButton = document.querySelector("#logout-button");
+const authStatus = document.querySelector("#auth-status");
 
 const history = [];
 let historyIndex = 0;
+let authToken = localStorage.getItem("rbdAuthToken") || "";
+let authUser = localStorage.getItem("rbdAuthUser") || "";
 
 function normalizeApiUrl(raw) {
   const cleaned = raw.trim().replace(/\/+$/, "");
@@ -133,6 +141,47 @@ function appendEntry({ command, status, durationMs, body, error, downloadUrl, do
   output.scrollTop = output.scrollHeight;
 }
 
+function setAuthState(token, username) {
+  authToken = token || "";
+  authUser = username || "";
+  if (authToken) {
+    localStorage.setItem("rbdAuthToken", authToken);
+    localStorage.setItem("rbdAuthUser", authUser);
+    authStatus.textContent = `Autenticado como ${authUser}.`;
+    authStatus.className = "auth-status ok";
+  } else {
+    localStorage.removeItem("rbdAuthToken");
+    localStorage.removeItem("rbdAuthUser");
+    authStatus.textContent = "Sem token ativo.";
+    authStatus.className = "auth-status";
+  }
+}
+
+async function authenticate(path) {
+  const username = usernameInput.value.trim();
+  const password = passwordInput.value;
+  if (!username || !password) {
+    authStatus.textContent = "Informe usuário e senha.";
+    authStatus.className = "auth-status error";
+    return;
+  }
+
+  const apiUrl = normalizeApiUrl(apiUrlInput.value);
+  const response = await fetch(`${apiUrl}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    authStatus.textContent = body.detail || `HTTP ${response.status}`;
+    authStatus.className = "auth-status error";
+    return;
+  }
+  setAuthState(body.access_token, body.username);
+  passwordInput.value = "";
+}
+
 async function runCommand(raw) {
   const started = performance.now();
   let parsed;
@@ -148,9 +197,14 @@ async function runCommand(raw) {
   if (apiUrl !== apiUrlInput.value.replace(/\/+$/, "")) {
     apiUrlInput.value = apiUrl;
   }
+  const headers = parsed.body ? { "Content-Type": "application/json" } : {};
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+
   const response = await fetch(`${apiUrl}${parsed.path}`, {
     method: parsed.method,
-    headers: parsed.body ? { "Content-Type": "application/json" } : undefined,
+    headers,
     body: parsed.body ? JSON.stringify(parsed.body) : undefined,
   });
   const durationMs = performance.now() - started;
@@ -239,6 +293,12 @@ presets.forEach((button) => {
 clearButton.addEventListener("click", () => {
   output.innerHTML = "";
 });
+
+loginButton.addEventListener("click", () => authenticate("/auth/login"));
+registerButton.addEventListener("click", () => authenticate("/auth/register"));
+logoutButton.addEventListener("click", () => setAuthState("", ""));
+
+setAuthState(authToken, authUser);
 
 appendEntry({
   command: "GET /systems",

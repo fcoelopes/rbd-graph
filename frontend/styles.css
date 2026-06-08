@@ -91,6 +91,55 @@ h2 {
   font-weight: 700;
 }
 
+.auth-card {
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 14px;
+}
+
+.auth-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.auth-actions button {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--navy);
+  color: #ffffff;
+  cursor: pointer;
+  font-weight: 800;
+  padding: 9px 10px;
+}
+
+.auth-actions button + button {
+  background: #ffffff;
+  color: var(--navy);
+}
+
+.auth-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.auth-status.ok {
+  color: var(--green);
+}
+
+.auth-status.error {
+  color: var(--red);
+}
+
+.wide {
+  width: 100%;
+}
+
 input {
   width: 100%;
   border: 1px solid var(--line);
