@@ -409,8 +409,7 @@ def _sample_lifetime_from_virtual_age(
     Amostra tempo até próxima falha condicionado à idade virtual atual.
 
     Usa incremento de risco acumulado: H(T) - H(v) = Exp(1).
-    Para Weibull/Exponencial a inversão é fechada; para Normal/Lognormal
-    usa brentq sobre a sobrevivência já disponível em Distribution.R().
+    Distribuições com CDF inversa fechada evitam busca numérica por evento.
     """
     v = max(0.0, float(virtual_age))
     e = float(rng.exponential(1.0))
@@ -424,6 +423,20 @@ def _sample_lifetime_from_virtual_age(
 
     if dist.dist_type == "exponential":
         return e / p["lambda_"]
+
+    if dist.dist_type == "lognormal":
+        s_v = min(max(dist.R(v), 1e-300), 1.0)
+        s_target = min(max(s_v * math.exp(-e), 1e-300), 1.0 - 1e-15)
+        z = _scipy_norm.ppf(1.0 - s_target)
+        t_abs = math.exp(p["mu_ln"] + p["sigma_ln"] * z)
+        return max(t_abs - v, 0.0)
+
+    if dist.dist_type == "normal":
+        s_v = min(max(dist.R(v), 1e-300), 1.0)
+        s_target = min(max(s_v * math.exp(-e), 1e-300), 1.0 - 1e-15)
+        z = _scipy_norm.ppf(1.0 - s_target)
+        t_abs = p["mu"] + p["sigma"] * z
+        return max(t_abs - v, 0.0)
 
     def _cum_hazard(t: float) -> float:
         r = min(max(dist.R(t), 1e-300), 1.0)

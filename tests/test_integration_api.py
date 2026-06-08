@@ -9,6 +9,7 @@ from rbd.main import app
 from rbd.main import _select_reliability_chart_blocks
 from rbd.engine_sim import simulate_ram
 from rbd.engine_sim import _build_block_specs
+from rbd.engine_sim import _sample_lifetime_from_virtual_age
 from rbd.engine_sim import _virtual_age_after_repair
 from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
 from rbd.report import generate_report_pdf
@@ -1335,6 +1336,19 @@ def test_simulate_ram_repairs_block_with_competing_failure_modes():
     assert block["repair_process"] == "fixed_mttr"
     assert block["enf"] > 1.0
     assert block["availability_mean"] > 0.80
+
+
+def test_virtual_age_sampling_uses_closed_form_for_lognormal(monkeypatch):
+    def fail_brentq(*args, **kwargs):
+        raise AssertionError("brentq should not be used for lognormal virtual-age sampling")
+
+    monkeypatch.setattr("rbd.engine_sim.brentq", fail_brentq)
+    dist = engine.Distribution("lognormal", {"mu_ln": 7.0, "sigma_ln": 0.4}, aicc=0.0)
+    rng = __import__("numpy").random.default_rng(42)
+
+    sample = _sample_lifetime_from_virtual_age(dist, virtual_age=1000.0, rng=rng)
+
+    assert sample >= 0.0
 
 
 def test_simulate_ram_does_not_repair_pure_nonrepairable_without_ttr():
