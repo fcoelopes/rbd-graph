@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rbd import engine
+from rbd import auth
 from rbd import cli
 from rbd import db
 from rbd.main import app
@@ -56,6 +57,59 @@ def test_api_allows_default_frontend_origin():
 
         assert response.status_code == 200
         assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_auth_password_hash_and_jwt_roundtrip(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+
+    encoded = auth.hash_password("segredo123")
+    token = auth.create_access_token("alice", expires_minutes=5)
+
+    assert auth.verify_password("segredo123", encoded)
+    assert not auth.verify_password("errada", encoded)
+    assert auth.decode_access_token(token)["sub"] == "alice"
+
+
+def test_auth_register_login_and_me(monkeypatch):
+    users = {}
+
+    def fake_create_user(username, password):
+        if username in users:
+            raise Exception("duplicate key")
+        users[username] = {"username": username, "password": password, "active": True}
+        return {"username": username, "active": True}
+
+    def fake_authenticate_user(username, password):
+        user = users.get(username)
+        if user and user["password"] == password:
+            return {"username": username, "active": True}
+        return None
+
+    monkeypatch.setenv("JWT_SECRET", "test-secret")
+    monkeypatch.setattr("rbd.main.db_auth.create_user", fake_create_user)
+    monkeypatch.setattr("rbd.main.db_auth.authenticate_user", fake_authenticate_user)
+    monkeypatch.setattr("rbd.main.db_auth.get_user", lambda username: {"username": username, "active": True})
+
+    client = TestClient(app)
+    created = client.post("/auth/register", json={"username": "alice", "password": "segredo123"})
+    logged = client.post("/auth/login", json={"username": "alice", "password": "segredo123"})
+    token = logged.json()["access_token"]
+    me = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+
+    assert created.status_code == 201
+    assert logged.status_code == 200
+    assert me.status_code == 200
+    assert me.json() == {"username": "alice"}
+
+
+def test_auth_required_blocks_api_without_token(monkeypatch):
+    monkeypatch.setenv("AUTH_REQUIRED", "true")
+    client = TestClient(app)
+
+    response = client.get("/systems")
+
+    assert response.status_code == 401
+    assert "Token JWT" in response.text
 
 
 def test_list_blocks_route_returns_complete_block_response(monkeypatch):

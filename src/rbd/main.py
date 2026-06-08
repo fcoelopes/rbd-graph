@@ -7,11 +7,13 @@ import os
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from rbd import db, engine
+from rbd import auth as auth_utils
+from rbd import db_auth
 from rbd import db_tsdb
 from rbd.models import (
     ARINCResponse, ARINCICResponse, SimulationResponse, SimBlockResult,
@@ -20,6 +22,7 @@ from rbd.models import (
     FailureModeCreate, FailureModeAppend, FailureModeResponse,
     GateConnectRequest, GateCreate, GateResponse,
     SystemCreate, SystemResponse,
+    AuthRequest, TokenResponse, UserResponse,
     SummaryResponse, CalcResponse,
 )
 
@@ -54,6 +57,70 @@ if cors_origins:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+
+def _auth_required() -> bool:
+    return os.getenv("AUTH_REQUIRED", "false").lower() in {"1", "true", "yes", "on"}
+
+
+def _bearer_subject(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    try:
+        return str(auth_utils.decode_access_token(token)["sub"])
+    except ValueError:
+        return None
+
+
+@app.middleware("http")
+async def require_jwt_when_enabled(request, call_next):
+    if not _auth_required():
+        return await call_next(request)
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    public_prefixes = ("/auth/", "/docs", "/redoc", "/openapi.json")
+    if request.url.path == "/" or request.url.path.startswith(public_prefixes):
+        return await call_next(request)
+    if _bearer_subject(request.headers.get("Authorization")):
+        return await call_next(request)
+    return JSONResponse(status_code=401, content={"detail": "Token JWT ausente ou inválido."})
+
+
+@app.post("/auth/register", response_model=TokenResponse, status_code=201)
+def register(body: AuthRequest):
+    try:
+        user = db_auth.create_user(body.username, body.password)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    except Exception as exc:
+        if "duplicate" in str(exc).lower() or "unique" in str(exc).lower():
+            raise HTTPException(409, "Usuário já existe.")
+        raise
+    token = auth_utils.create_access_token(user["username"])
+    return TokenResponse(access_token=token, username=user["username"])
+
+
+@app.post("/auth/login", response_model=TokenResponse)
+def login(body: AuthRequest):
+    user = db_auth.authenticate_user(body.username, body.password)
+    if not user:
+        raise HTTPException(401, "Usuário ou senha inválidos.")
+    token = auth_utils.create_access_token(user["username"])
+    return TokenResponse(access_token=token, username=user["username"])
+
+
+@app.get("/auth/me", response_model=UserResponse)
+def me(authorization: str | None = Header(None)):
+    subject = _bearer_subject(authorization)
+    if not subject:
+        raise HTTPException(401, "Token JWT ausente ou inválido.")
+    user = db_auth.get_user(subject)
+    if not user or not user.get("active"):
+        raise HTTPException(401, "Usuário inativo ou inexistente.")
+    return UserResponse(username=user["username"])
 
 
 def _select_reliability_chart_blocks(blocks, metrics: dict, horizon: float, limit: int = 5):

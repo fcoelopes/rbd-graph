@@ -218,6 +218,21 @@ class SystemCreate(BaseModel):
     name: str
 
 
+class AuthRequest(BaseModel):
+    username: str
+    password: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    username: str
+
+
+class UserResponse(BaseModel):
+    username: str
+
+
 class BlockCreate(BaseModel):
     name:         str
     model_type:   BlockModelType | None = None
