@@ -23,6 +23,7 @@
           <h2>Presets</h2>
           <button class="preset" data-command="GET /systems">Listar sistemas</button>
           <button class="preset" data-command='POST /systems {"name":"VAL_FRONTEND"}'>Criar sistema</button>
+          <button class="preset" data-command="GET /systems/VAL_FRONTEND/diagram?t=1000">Gerar diagrama RBD</button>
           <button class="preset" data-command="GET /systems/VAL_FRONTEND/summary?t=1000">Summary</button>
           <button class="preset" data-command="GET /systems/VAL_FRONTEND/calc?t=1000&bx=10">Calc</button>
           <button class="preset" data-command="GET /systems/VAL_FRONTEND/simulate?T_missao=1000&n_sim=1000&n_points=20&n_workers=1">Simular RAM</button>
@@ -33,6 +34,7 @@
           <p><code>GET /systems</code></p>
           <p><code>POST /systems {"name":"S1"}</code></p>
           <p><code>DELETE /systems/S1</code></p>
+          <p><code>GET /systems/S1/diagram?t=1000</code></p>
           <p><code>GET /systems/S1/report?t=1000</code></p>
         </section>
       </aside>

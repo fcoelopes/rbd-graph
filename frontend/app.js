@@ -42,7 +42,7 @@ function parseCommand(raw) {
   return { method, path, body };
 }
 
-function appendEntry({ command, status, durationMs, body, error, downloadUrl, downloadName }) {
+function appendEntry({ command, status, durationMs, body, error, downloadUrl, downloadName, svgText }) {
   const entry = document.createElement("article");
   entry.className = "entry";
 
@@ -58,7 +58,20 @@ function appendEntry({ command, status, durationMs, body, error, downloadUrl, do
     : `HTTP ${status} em ${durationMs.toFixed(0)} ms`;
   entry.appendChild(meta);
 
-  if (downloadUrl) {
+  if (svgText) {
+    const preview = document.createElement("div");
+    preview.className = "svg-preview";
+    preview.innerHTML = svgText;
+    entry.appendChild(preview);
+
+    const blob = new Blob([svgText], { type: "image/svg+xml" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = downloadName || "rbd-diagram.svg";
+    link.className = "download-link";
+    link.textContent = `Baixar ${link.download}`;
+    entry.appendChild(link);
+  } else if (downloadUrl) {
     const link = document.createElement("a");
     link.href = downloadUrl;
     link.download = downloadName;
@@ -108,6 +121,20 @@ async function runCommand(raw) {
       durationMs,
       downloadUrl,
       downloadName,
+    });
+    return;
+  }
+
+  if (contentType.includes("image/svg+xml")) {
+    const svgText = await response.text();
+    const downloadName = `${parsed.path.split("/").filter(Boolean).join("_") || "rbd-diagram"}.svg`;
+    appendEntry({
+      command: raw,
+      status: response.status,
+      durationMs,
+      svgText,
+      downloadName,
+      error: response.ok ? undefined : svgText,
     });
     return;
   }

@@ -215,6 +215,23 @@ pre {
   text-decoration: none;
 }
 
+.svg-preview {
+  overflow: auto;
+  max-height: 620px;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 12px;
+}
+
+.svg-preview svg {
+  display: block;
+  width: 100%;
+  min-width: 760px;
+  height: auto;
+}
+
 .command-line {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
