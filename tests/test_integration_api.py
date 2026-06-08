@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from rbd import engine
 from rbd import cli
+from rbd import db
 from rbd.main import app
 from rbd.main import _select_reliability_chart_blocks
 from rbd.engine_sim import simulate_ram
@@ -305,6 +306,29 @@ def test_create_block_rejects_repairable_failure_modes_without_repair(monkeypatc
 
     assert response.status_code == 422
     assert "exige processo de reparo" in response.text
+
+
+def test_create_failure_mode_preserves_repairable_failure_modes(monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def run(self, query, **params):
+            captured["query"] = query
+            captured["params"] = params
+
+    monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
+
+    db.create_failure_mode("S1", "B1", "Modo_A", [10.0, 20.0])
+
+    assert "repairable_failure_modes" in captured["query"]
+    assert "b.failure_process = 'competing_modes'" in captured["query"]
+    assert captured["params"]["name"] == "Modo_A"
 
 
 def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):
