@@ -43,6 +43,20 @@ def test_require_snapshot_rejects_missing_required_fields():
         raise AssertionError("require_snapshot deveria rejeitar snapshot incompleto")
 
 
+def test_api_allows_default_frontend_origin():
+    client = TestClient(app)
+    response = client.options(
+        "/systems",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
 def test_list_blocks_route_returns_complete_block_response(monkeypatch):
     monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
     monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{

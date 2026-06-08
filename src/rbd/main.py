@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from rbd import db, engine
@@ -38,6 +39,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="RBD Graph Calculator", version="0.1.0", lifespan=lifespan)
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+    if origin.strip()
+]
+if cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 def _select_reliability_chart_blocks(blocks, metrics: dict, horizon: float, limit: int = 5):
