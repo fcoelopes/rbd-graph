@@ -8,6 +8,13 @@ const presets = document.querySelectorAll(".preset");
 const history = [];
 let historyIndex = 0;
 
+function normalizeApiUrl(raw) {
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  const docsSuffixes = ["/docs", "/redoc", "/openapi.json"];
+  const suffix = docsSuffixes.find((item) => cleaned.endsWith(item));
+  return suffix ? cleaned.slice(0, -suffix.length) : cleaned;
+}
+
 function parseCommand(raw) {
   const trimmed = raw.trim();
   const match = trimmed.match(/^([A-Za-z]+)\s+(\S+)(?:\s+([\s\S]+))?$/);
@@ -79,7 +86,10 @@ async function runCommand(raw) {
     return;
   }
 
-  const apiUrl = apiUrlInput.value.replace(/\/+$/, "");
+  const apiUrl = normalizeApiUrl(apiUrlInput.value);
+  if (apiUrl !== apiUrlInput.value.replace(/\/+$/, "")) {
+    apiUrlInput.value = apiUrl;
+  }
   const response = await fetch(`${apiUrl}${parsed.path}`, {
     method: parsed.method,
     headers: parsed.body ? { "Content-Type": "application/json" } : undefined,

@@ -45,16 +45,17 @@ def test_require_snapshot_rejects_missing_required_fields():
 
 def test_api_allows_default_frontend_origin():
     client = TestClient(app)
-    response = client.options(
-        "/systems",
-        headers={
-            "Origin": "http://localhost:5173",
-            "Access-Control-Request-Method": "GET",
-        },
-    )
+    for origin in ["http://localhost:5173", "http://localhost:5174"]:
+        response = client.options(
+            "/systems",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+            },
+        )
 
-    assert response.status_code == 200
-    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == origin
 
 
 def test_list_blocks_route_returns_complete_block_response(monkeypatch):
