@@ -272,13 +272,14 @@ def create_failure_mode(system: str, block: str, name: str,
                 suspended: $suspended
             })
             CREATE (fm)-[:MODE_OF]->(b)
+            WITH b, b.model_type = 'repairable_failure_modes' AS is_repairable_modes
             SET b.model_type = CASE
-                    WHEN b.model_type = 'repairable_failure_modes' THEN 'repairable_failure_modes'
+                    WHEN is_repairable_modes THEN 'repairable_failure_modes'
                     ELSE 'failure_modes'
                 END,
                 b.failure_process = 'competing_modes',
                 b.repair_process = CASE
-                    WHEN b.model_type = 'repairable_failure_modes'
+                    WHEN is_repairable_modes
                     THEN coalesce(b.repair_process, 'fallback_1h')
                     ELSE 'none'
                 END
