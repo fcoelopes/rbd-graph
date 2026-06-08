@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # criar_exemplo.sh
-# Script de validação do rbd-graph com 12 cenários progressivos
+# Script de validação do rbd-graph com 13 cenários progressivos
 #
 # Cenário 1: Componente único — métricas de confiabilidade (Weibull, MTTF, Bx)
 # Cenário 2: Componente reparável — Crow-AMSAA com tendência de deterioração
@@ -15,6 +15,7 @@
 # Cenário 10: Paralelo(3) em série com k-out-of-n(2/4) e bloco final
 # Cenário 11: Série de 3 exponenciais conhecidos — validação manual de R(t)
 # Cenário 12: Políticas de reparo e idade virtual — perfeito, mínimo e Kijima
+# Cenário 13: Equipamento reparável com modos de falha competitivos
 #
 # Uso:
 #   bash criar_exemplo.sh
@@ -56,7 +57,8 @@ if $LIMPAR; then
         Compressor_C101_Redundante \
         VAL_C10_Paralelo_Koon_Serie \
         VAL_C11_Serie_Exponencial_Known \
-        VAL_C12_Reparo_Virtual_Kijima; do
+        VAL_C12_Reparo_Virtual_Kijima \
+        VAL_C13_Reparavel_Modos_Falha; do
         rbd system delete "$SYS" 2>/dev/null && echo "  ✓ $SYS deletado" || echo "  — $SYS não existe"
     done
     echo ""
@@ -1146,12 +1148,94 @@ run_cenario_12() {
 }
 
 # =============================================================================
+# CENÁRIO 13 — Equipamento reparável com modos de falha competitivos
+# Objetivo: validar repairable_failure_modes.
+#
+# Modelo:
+#   - Modos competem para derrubar o equipamento.
+#   - O menor TTF sorteado define a falha do equipamento.
+#   - TTR e política de reparo são globais do equipamento.
+#   - Idade virtual é global do bloco.
+# =============================================================================
+run_cenario_13() {
+    SYS="VAL_C13_Reparavel_Modos_Falha"
+    echo ""
+    echo "$SEP"
+    echo " CENÁRIO 13 — Reparável com modos de falha"
+    echo " Sistema: $SYS"
+    echo "$SEP"
+
+    echo ""
+    echo "[1/4] Criando sistema e gate série..."
+    rbd system create "$SYS"
+
+    rbd gate add "G_ROOT" -s "$SYS" --type series
+    rbd gate connect "G_ROOT" -s "$SYS" --to "$SYS" --target-type system
+
+    echo ""
+    echo "[2/4] Criando equipamento reparável com TTR global..."
+    rbd block add "Compressor_RFM" -s "$SYS" \
+        --model repairable_failure_modes \
+        --failure-process competing_modes \
+        --repair-process fixed_mttr \
+        --ttr 6 \
+        --repair-policy imperfect_kijima_i \
+        --repair-effectiveness-q 0.35 \
+        --feasibility 0.45 \
+        --r-max 0.99 \
+        --custo-pmm 45000 \
+        --codigo-bom "CMP-RFM-001"
+    rbd block connect "Compressor_RFM" -s "$SYS" --gate "G_ROOT"
+
+    echo ""
+    echo "[3/4] Adicionando modos competitivos..."
+    rbd block mode-add "Compressor_RFM" -s "$SYS" \
+        --name "Falha_Selo" \
+        --ttf 850,920,780,1010,890,950
+
+    rbd block mode-add "Compressor_RFM" -s "$SYS" \
+        --name "Falha_Mancal" \
+        --ttf 1300,1450,1180,1520,1360,1480
+
+    echo ""
+    echo "$SUBSEP"
+    echo " Calc analítico base — modos competitivos"
+    echo "$SUBSEP"
+    rbd calc "$SYS" --t 1000 --bx 10 --curve 500,1000,2000,4000
+
+    echo ""
+    echo "$SUBSEP"
+    echo " Sumário — model_type, failure_process e repair_process"
+    echo "$SUBSEP"
+    rbd summary "$SYS" --t 1000
+
+    echo ""
+    echo "[4/4] Simulação RAM — reparo global após falha por modo..."
+    echo "$SUBSEP"
+    rbd simulate "$SYS" \
+        --T 5000 \
+        --n-sim 10000 \
+        --n-points 25 \
+        --workers 1 \
+        --seed 42
+
+    echo ""
+    echo "$SUBSEP"
+    echo " Relatório PDF"
+    echo "$SUBSEP"
+    rbd report "$SYS" --t 5000 --n-sim 5000
+
+    echo ""
+    echo "✓ Cenário 13 concluído."
+}
+
+# =============================================================================
 # EXECUÇÃO
 # =============================================================================
 echo ""
 echo "$SEP"
 echo " rbd-graph — Script de Validação"
-echo " 12 cenários progressivos de confiabilidade e RAM"
+echo " 13 cenários progressivos de confiabilidade e RAM"
 echo "$SEP"
 echo ""
 echo " Cenário 1: Rolamento único          — métricas de confiabilidade"
@@ -1166,6 +1250,7 @@ echo " Cenário 9: Compressor_C101_Redundante — variação com instrumentaçã
 echo " Cenário 10: Paralelo(3) + 2-out-of-4 + bloco final — série composta"
 echo " Cenário 11: Série(3) exponencial conhecida — validação manual de R(t)"
 echo " Cenário 12: Reparo perfeito/mínimo/Kijima — idade virtual RAM"
+echo " Cenário 13: Reparável com modos de falha — modos competitivos + RAM"
 echo ""
 echo " Uso: bash criar_exemplo.sh [--cenario N] [--limpar]"
 echo "$SEP"
@@ -1183,6 +1268,7 @@ case "$CENARIO" in
     10) run_cenario_10 ;;
     11) run_cenario_11 ;;
     12) run_cenario_12 ;;
+    13) run_cenario_13 ;;
     todos)
         run_cenario_1
         run_cenario_2
@@ -1196,9 +1282,10 @@ case "$CENARIO" in
         run_cenario_10
         run_cenario_11
         run_cenario_12
+        run_cenario_13
         ;;
     *)
-        echo "[ERROR] Cenário inválido: '$CENARIO'. Use 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 ou omita para todos."
+        echo "[ERROR] Cenário inválido: '$CENARIO'. Use 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 ou omita para todos."
         exit 1
         ;;
 esac
@@ -1220,6 +1307,7 @@ echo "   Compressor_C101_Redundante — variação com instrumentação redundan
 echo "   VAL_C10_Paralelo_Koon_Serie — paralelo(3) + 2-out-of-4 + bloco final"
 echo "   VAL_C11_Serie_Exponencial_Known — série(3) com R(t) conhecido"
 echo "   VAL_C12_Reparo_Virtual_Kijima — políticas de reparo e idade virtual"
+echo "   VAL_C13_Reparavel_Modos_Falha — reparável com modos competitivos"
 echo ""
 echo " Para limpar: bash criar_exemplo.sh --limpar"
 echo "$SEP"
