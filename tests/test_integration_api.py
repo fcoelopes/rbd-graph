@@ -264,6 +264,49 @@ def test_create_block_accepts_explicit_kijima_policy(monkeypatch):
     assert captured["args"][8:10] == ("imperfect_kijima_i", 0.35)
 
 
+def test_create_block_accepts_repairable_failure_modes_contract(monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: False)
+    monkeypatch.setattr(
+        "rbd.main.db.create_block",
+        lambda *args, **kwargs: captured.update({"args": args, "kwargs": kwargs}),
+    )
+
+    client = TestClient(app)
+    response = client.post("/systems/S1/blocks", json={
+        "name": "B1",
+        "model_type": "repairable_failure_modes",
+        "failure_process": "competing_modes",
+        "repair_process": "fixed_mttr",
+        "repair_times": [4.0],
+        "repair_policy": "perfect_repair",
+    })
+
+    assert response.status_code == 201
+    assert response.json()["model_type"] == "repairable_failure_modes"
+    assert response.json()["failure_process"] == "competing_modes"
+    assert response.json()["repair_process"] == "fixed_mttr"
+    assert captured["args"][6:8] == ("competing_modes", "fixed_mttr")
+
+
+def test_create_block_rejects_repairable_failure_modes_without_repair(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: False)
+
+    client = TestClient(app)
+    response = client.post("/systems/S1/blocks", json={
+        "name": "B1",
+        "model_type": "repairable_failure_modes",
+        "failure_process": "competing_modes",
+        "repair_process": "none",
+    })
+
+    assert response.status_code == 422
+    assert "exige processo de reparo" in response.text
+
+
 def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):
     captured = {}
 

@@ -99,7 +99,7 @@ def system_delete(name: str = typer.Argument(..., help="Nome do sistema")):
 def block_add(
     name:         str            = typer.Argument(..., help="Nome do bloco"),
     system:       str            = typer.Option(...,   "--system",       "-s"),
-    model_type:   Optional[str]  = typer.Option(None,  "--model",              help="non_repairable | replaceable | failure_modes | repairable_crow"),
+    model_type:   Optional[str]  = typer.Option(None,  "--model",              help="non_repairable | replaceable | failure_modes | repairable_crow | repairable_failure_modes"),
     failure_process: Optional[str] = typer.Option(None, "--failure-process", help="fitted_lifetime | competing_modes | crow_amsaa"),
     repair_process:  Optional[str] = typer.Option(None, "--repair-process",  help="none | replacement | fitted_ttr | fixed_mttr | fallback_1h"),
     ttf:          Optional[str]  = typer.Option(None,  "--ttf",          "-t", help="TTFs separados por vírgula (opcional se usar modos de falha)"),
@@ -165,7 +165,7 @@ def block_add(
 
     has_repair_semantics = (
         repairable
-        or model_type in {"replaceable", "repairable_crow"}
+        or model_type in {"replaceable", "repairable_crow", "repairable_failure_modes"}
         or bool(rt_list)
         or (repair_process not in {None, "none"})
     )

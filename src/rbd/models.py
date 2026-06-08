@@ -10,7 +10,13 @@ from typing import Literal
 from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
 from scipy.stats import norm as _norm
 
-BlockModelType = Literal["non_repairable", "replaceable", "failure_modes", "repairable_crow"]
+BlockModelType = Literal[
+    "non_repairable",
+    "replaceable",
+    "failure_modes",
+    "repairable_crow",
+    "repairable_failure_modes",
+]
 FailureProcess = Literal["fitted_lifetime", "competing_modes", "crow_amsaa"]
 RepairProcess = Literal["none", "replacement", "fitted_ttr", "fixed_mttr", "fallback_1h"]
 RepairPolicy = Literal[
@@ -29,7 +35,13 @@ def infer_block_model_type(
     failure_modes: list | None = None,
 ) -> BlockModelType:
     """Infere a semântica do bloco preservando compatibilidade com dados antigos."""
-    allowed = {"non_repairable", "replaceable", "failure_modes", "repairable_crow"}
+    allowed = {
+        "non_repairable",
+        "replaceable",
+        "failure_modes",
+        "repairable_crow",
+        "repairable_failure_modes",
+    }
     if model_type in allowed:
         return model_type  # type: ignore[return-value]
     if repairable:
@@ -49,7 +61,7 @@ def infer_failure_process(
     """Infere o processo que causa falha do bloco."""
     if model_type == "repairable_crow":
         return "crow_amsaa"
-    if model_type == "failure_modes" or failure_modes:
+    if model_type in {"failure_modes", "repairable_failure_modes"} or failure_modes:
         return "competing_modes"
     return "fitted_lifetime"
 
@@ -62,9 +74,9 @@ def infer_repair_process(
 ) -> RepairProcess:
     """Infere o processo que restaura o bloco após falha."""
     repair_times = repair_times or []
-    if model_type == "non_repairable" and not repairable:
+    if model_type in {"non_repairable", "failure_modes"} and not repairable:
         return "none"
-    if model_type in {"replaceable", "repairable_crow"} or repairable:
+    if model_type in {"replaceable", "repairable_crow", "repairable_failure_modes"} or repairable:
         if len(repair_times) >= 2:
             return "fitted_ttr"
         if len(repair_times) == 1:
@@ -94,7 +106,7 @@ def validate_block_semantics(
     if model_type == "failure_modes" and repair_process != "none":
         raise ValueError("model_type=failure_modes ainda exige repair_process=none.")
 
-    if model_type in {"replaceable", "repairable_crow"} and repair_process == "none":
+    if model_type in {"replaceable", "repairable_crow", "repairable_failure_modes"} and repair_process == "none":
         raise ValueError(f"model_type={model_type} exige processo de reparo.")
 
     if repair_process == "none":
