@@ -409,6 +409,28 @@ Fazer PDF, summary e diagramas refletirem claramente se a análise é confiabili
 - Relatório mostra `model_type`, processo de falha e processo de reparo.
 - Sistemas simulados sem TTR explícito destacam o fallback.
 
+### Status
+
+Concluída na branch `review-report-semantic-output`.
+
+Implementado:
+
+- PDF passa a definir contexto semântico do relatório: confiabilidade, disponibilidade ou RAM.
+- Colorização RAM/disponibilidade usa escala própria de disponibilidade, não escala genérica de R(t).
+- Capa recebeu resumo executivo com contexto, horizonte, métrica do sistema, componente mais crítico e resumo RAM.
+- Métricas analíticas incluem quadro de componentes críticos por CI.
+- Curvas R(t) analíticas selecionam componentes por criticidade, com fallback por pior R(t).
+- Seção RAM inclui gráfico A(t)/R(t), tabela de curvas, M(t), ENF, downtime e política de reparo.
+- Tabela analítica mostra `model_type`, `failure_process` e `repair_process`.
+- Métricas coletadas para diagrama/relatório carregam processos persistidos.
+
+Decisões:
+
+- Em RAM, disponibilidade A(t)/A_sim é a métrica principal de cor e leitura executiva.
+- R(t) em RAM permanece no relatório como confiabilidade operacional acumulada, mas não domina a cor dos blocos.
+- Gráfico de taxa de falha continua fora do PDF por baixa legibilidade prática.
+- Curvas de componentes críticos são exibidas apenas no contexto de confiabilidade analítica.
+
 ## Fase 7 — Reparável com Modos de Falha
 
 ### Objetivo
