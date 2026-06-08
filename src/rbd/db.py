@@ -74,8 +74,10 @@ def delete_system(name: str):
         s.run("""
             MATCH (s:System {name: $name})
             OPTIONAL MATCH (b:Block {system: $name})
+            OPTIONAL MATCH (b)-[:HAS_SNAPSHOT]->(sn:Snapshot)
+            OPTIONAL MATCH (fm:FailureMode {system: $name})
             OPTIONAL MATCH (g:Gate  {system: $name})
-            DETACH DELETE s, b, g
+            DETACH DELETE s, b, sn, fm, g
         """, name=name)
 
 

@@ -332,6 +332,30 @@ def test_create_failure_mode_preserves_repairable_failure_modes(monkeypatch):
     assert captured["params"]["name"] == "Modo_A"
 
 
+def test_delete_system_removes_failure_modes_and_snapshots(monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def run(self, query, **params):
+            captured["query"] = query
+            captured["params"] = params
+
+    monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
+
+    db.delete_system("S1")
+
+    assert "fm:FailureMode" in captured["query"]
+    assert "sn:Snapshot" in captured["query"]
+    assert "DETACH DELETE s, b, sn, fm, g" in captured["query"]
+    assert captured["params"]["name"] == "S1"
+
+
 def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):
     captured = {}
 
