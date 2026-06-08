@@ -1,0 +1,169 @@
+const apiUrlInput = document.querySelector("#api-url");
+const form = document.querySelector("#command-form");
+const commandInput = document.querySelector("#command");
+const output = document.querySelector("#output");
+const clearButton = document.querySelector("#clear-output");
+const presets = document.querySelectorAll(".preset");
+
+const history = [];
+let historyIndex = 0;
+
+function parseCommand(raw) {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^([A-Za-z]+)\s+(\S+)(?:\s+([\s\S]+))?$/);
+  if (!match) {
+    throw new Error("Use: METHOD /path [json]. Ex.: GET /systems");
+  }
+
+  const method = match[1].toUpperCase();
+  const path = match[2];
+  const bodyRaw = match[3]?.trim();
+  let body;
+
+  if (!path.startsWith("/")) {
+    throw new Error("O path deve começar com '/'.");
+  }
+
+  if (bodyRaw) {
+    try {
+      body = JSON.parse(bodyRaw);
+    } catch (error) {
+      throw new Error(`JSON inválido: ${error.message}`);
+    }
+  }
+
+  return { method, path, body };
+}
+
+function appendEntry({ command, status, durationMs, body, error, downloadUrl, downloadName }) {
+  const entry = document.createElement("article");
+  entry.className = "entry";
+
+  const commandEl = document.createElement("div");
+  commandEl.className = "command";
+  commandEl.textContent = `$ ${command}`;
+  entry.appendChild(commandEl);
+
+  const meta = document.createElement("p");
+  meta.className = `meta ${error ? "error" : "ok"}`;
+  meta.textContent = error
+    ? `Erro: ${error}`
+    : `HTTP ${status} em ${durationMs.toFixed(0)} ms`;
+  entry.appendChild(meta);
+
+  if (downloadUrl) {
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = downloadName;
+    link.className = "download-link";
+    link.textContent = `Baixar ${downloadName}`;
+    entry.appendChild(link);
+  } else if (body !== undefined) {
+    const pre = document.createElement("pre");
+    pre.textContent = typeof body === "string" ? body : JSON.stringify(body, null, 2);
+    entry.appendChild(pre);
+  }
+
+  output.appendChild(entry);
+  output.scrollTop = output.scrollHeight;
+}
+
+async function runCommand(raw) {
+  const started = performance.now();
+  let parsed;
+
+  try {
+    parsed = parseCommand(raw);
+  } catch (error) {
+    appendEntry({ command: raw, error: error.message });
+    return;
+  }
+
+  const apiUrl = apiUrlInput.value.replace(/\/+$/, "");
+  const response = await fetch(`${apiUrl}${parsed.path}`, {
+    method: parsed.method,
+    headers: parsed.body ? { "Content-Type": "application/json" } : undefined,
+    body: parsed.body ? JSON.stringify(parsed.body) : undefined,
+  });
+  const durationMs = performance.now() - started;
+  const contentType = response.headers.get("content-type") || "";
+
+  if (contentType.includes("application/pdf")) {
+    const blob = await response.blob();
+    const downloadUrl = URL.createObjectURL(blob);
+    const downloadName = `${parsed.path.split("/").filter(Boolean).join("_") || "rbd-report"}.pdf`;
+    appendEntry({
+      command: raw,
+      status: response.status,
+      durationMs,
+      downloadUrl,
+      downloadName,
+    });
+    return;
+  }
+
+  let body;
+  try {
+    body = contentType.includes("application/json") ? await response.json() : await response.text();
+  } catch {
+    body = "";
+  }
+
+  appendEntry({
+    command: raw,
+    status: response.status,
+    durationMs,
+    body,
+    error: response.ok ? undefined : JSON.stringify(body),
+  });
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const raw = commandInput.value.trim();
+  if (!raw) return;
+
+  history.push(raw);
+  historyIndex = history.length;
+  commandInput.value = "";
+
+  try {
+    await runCommand(raw);
+  } catch (error) {
+    appendEntry({ command: raw, error: error.message });
+  }
+});
+
+commandInput.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowUp") {
+    event.preventDefault();
+    historyIndex = Math.max(0, historyIndex - 1);
+    commandInput.value = history[historyIndex] || commandInput.value;
+  }
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    historyIndex = Math.min(history.length, historyIndex + 1);
+    commandInput.value = history[historyIndex] || "";
+  }
+});
+
+presets.forEach((button) => {
+  button.addEventListener("click", () => {
+    commandInput.value = button.dataset.command;
+    commandInput.focus();
+  });
+});
+
+clearButton.addEventListener("click", () => {
+  output.innerHTML = "";
+});
+
+appendEntry({
+  command: "GET /systems",
+  status: "ready",
+  durationMs: 0,
+  body: {
+    uso: "Digite comandos HTTP contra a API. Use os presets para começar.",
+    exemplo: 'POST /systems {"name":"VAL_FRONTEND"}',
+  },
+});

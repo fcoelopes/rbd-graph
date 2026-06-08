@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RBD Graph Terminal</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="sidebar" aria-label="Comandos rápidos">
+        <div>
+          <p class="eyebrow">RBD Graph</p>
+          <h1>Terminal API</h1>
+        </div>
+
+        <label class="field">
+          <span>API URL</span>
+          <input id="api-url" type="url" value="http://localhost:8000" autocomplete="off" />
+        </label>
+
+        <section>
+          <h2>Presets</h2>
+          <button class="preset" data-command="GET /systems">Listar sistemas</button>
+          <button class="preset" data-command='POST /systems {"name":"VAL_FRONTEND"}'>Criar sistema</button>
+          <button class="preset" data-command="GET /systems/VAL_FRONTEND/summary?t=1000">Summary</button>
+          <button class="preset" data-command="GET /systems/VAL_FRONTEND/calc?t=1000&bx=10">Calc</button>
+          <button class="preset" data-command="GET /systems/VAL_FRONTEND/simulate?T_missao=1000&n_sim=1000&n_points=20&n_workers=1">Simular RAM</button>
+        </section>
+
+        <section class="help">
+          <h2>Sintaxe</h2>
+          <p><code>GET /systems</code></p>
+          <p><code>POST /systems {"name":"S1"}</code></p>
+          <p><code>DELETE /systems/S1</code></p>
+          <p><code>GET /systems/S1/report?t=1000</code></p>
+        </section>
+      </aside>
+
+      <section class="terminal-panel" aria-label="Terminal da API">
+        <header class="terminal-header">
+          <div>
+            <p class="eyebrow">Sessão local</p>
+            <h2>Comandos HTTP para a API</h2>
+          </div>
+          <button id="clear-output" class="ghost">Limpar</button>
+        </header>
+
+        <div id="output" class="output" aria-live="polite"></div>
+
+        <form id="command-form" class="command-line">
+          <span aria-hidden="true">$</span>
+          <input
+            id="command"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder='GET /systems'
+            aria-label="Comando HTTP"
+          />
+          <button type="submit">Executar</button>
+        </form>
+      </section>
+    </main>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
