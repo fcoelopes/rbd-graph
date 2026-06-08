@@ -38,6 +38,20 @@ Isso cria ambiguidades:
 - A compatibilidade com os comandos atuais deve ser preservada durante a transição.
 - Mudanças devem ser incrementais, testáveis e reversíveis.
 
+## Governança de Dados
+
+Estudos RAM/RBD são artefatos técnicos auditáveis. Portanto, a CLI não deve oferecer exclusão física permanente de sistemas que possam conter estudos, snapshots, modos de falha ou resultados históricos.
+
+Regra de produto:
+
+- `rbd system delete` deve arquivar o sistema por soft delete;
+- sistemas arquivados ficam fora dos fluxos normais da CLI e liberam o nome original para novos estudos;
+- dados históricos devem ser preservados com metadados de arquivamento;
+- hard delete é operação administrativa de manutenção, executada fora da CLI de usuário;
+- cenários de teste podem ser removidos permanentemente por query Cypher controlada ou script administrativo interno.
+
+Essa decisão evita que o usuário apague evidência técnica por acidente, mas ainda permite limpeza operacional do banco em ambientes de desenvolvimento e validação.
+
 ## Modelos de Bloco Desejados
 
 ### `non_repairable`
