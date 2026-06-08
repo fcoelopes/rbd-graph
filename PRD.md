@@ -469,6 +469,15 @@ Interpretação:
 - CLI exige declaração explícita da política de reparo.
 - Testes incluem caso com pelo menos dois modos reparáveis.
 
+### Entrega
+
+- `repairable_failure_modes` foi incorporado ao contrato de bloco.
+- A criação de modos preserva o bloco como reparável quando esse modelo já foi declarado.
+- A simulação RAM usa modos competitivos para definir a próxima falha do equipamento.
+- As políticas de reparo da Fase 4 continuam globais ao equipamento.
+- O cenário 13 do `criar_exemplo.sh` valida um equipamento reparável com dois modos competitivos.
+- Evoluções futuras: TTR por modo, idade virtual por modo e persistência do modo causador da falha em resultados históricos.
+
 ## Spike — Benchmark Open-Source
 
 Antes de reescrever partes estruturais da RAM, avaliar ferramentas open-source que podem servir como referência, inspiração ou dependência parcial.
