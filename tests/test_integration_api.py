@@ -1474,6 +1474,24 @@ def test_cli_req_reports_non_json_error(monkeypatch, capsys):
     assert "Internal Server Error" in captured.out
 
 
+def test_cli_req_sends_bearer_token_when_configured(monkeypatch):
+    captured = {}
+
+    def fake_request(method, url, timeout=30, headers=None, **kwargs):
+        captured.update({"method": method, "url": url, "headers": headers})
+        return httpx.Response(
+            200,
+            json={"ok": True},
+            request=httpx.Request(method, url),
+        )
+
+    monkeypatch.setattr("rbd.cli.AUTH_TOKEN", "abc123")
+    monkeypatch.setattr("rbd.cli.httpx.request", fake_request)
+
+    assert cli._req("GET", "/secure") == {"ok": True}
+    assert captured["headers"]["Authorization"] == "Bearer abc123"
+
+
 def test_cli_req_reports_read_timeout_without_traceback(monkeypatch, capsys):
     def fake_request(method, url, timeout=30, **kwargs):
         raise httpx.ReadTimeout("timed out", request=httpx.Request(method, url))
@@ -1516,7 +1534,7 @@ def test_cli_simulate_uses_long_timeout(monkeypatch):
 
 
 def test_cli_report_saves_default_pdf_under_reports(monkeypatch, tmp_path):
-    def fake_get(url, params=None, timeout=300):
+    def fake_get(url, params=None, timeout=300, headers=None):
         return httpx.Response(
             200,
             content=b"%PDF-1.4\n%%EOF",

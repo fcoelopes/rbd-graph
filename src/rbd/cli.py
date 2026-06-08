@@ -19,6 +19,7 @@ load_dotenv()
 API_URL = os.getenv("API_URL", "http://localhost:8000")
 DEFAULT_TIMEOUT = float(os.getenv("RBD_HTTP_TIMEOUT", "30"))
 SIM_TIMEOUT = float(os.getenv("RBD_SIM_TIMEOUT", "120"))
+AUTH_TOKEN = os.getenv("RBD_AUTH_TOKEN", "")
 console = Console()
 app = typer.Typer(help="RBD Graph Calculator", no_args_is_help=True)
 
@@ -38,8 +39,11 @@ app.add_typer(gate_app,   name="gate")
 def _req(method: str, path: str, **kwargs) -> dict | None:
     url = f"{API_URL}{path}"
     timeout = kwargs.pop("timeout", DEFAULT_TIMEOUT)
+    headers = dict(kwargs.pop("headers", {}) or {})
+    if AUTH_TOKEN:
+        headers.setdefault("Authorization", f"Bearer {AUTH_TOKEN}")
     try:
-        r = httpx.request(method, url, timeout=timeout, **kwargs)
+        r = httpx.request(method, url, timeout=timeout, headers=headers or None, **kwargs)
     except httpx.ConnectError:
         console.print(f"[red][ERROR] Não foi possível conectar à API em {API_URL}[/red]")
         sys.exit(1)
@@ -1210,10 +1214,11 @@ def diagram(
     from dotenv import load_dotenv
     load_dotenv()
     api_url = os.getenv("API_URL", "http://localhost:8000")
+    headers = {"Authorization": f"Bearer {AUTH_TOKEN}"} if AUTH_TOKEN else None
 
     try:
         r = httpx.get(f"{api_url}/systems/{system}/diagram",
-                      params={"t": t}, timeout=30)
+                      params={"t": t}, timeout=30, headers=headers)
     except httpx.ConnectError:
         console.print(f"[red][ERROR] Não foi possível conectar à API em {api_url}[/red]")
         raise typer.Exit(1)
@@ -1277,12 +1282,14 @@ def report(
     from dotenv import load_dotenv
     load_dotenv()
     api_url = os.getenv("API_URL", "http://localhost:8000")
+    headers = {"Authorization": f"Bearer {AUTH_TOKEN}"} if AUTH_TOKEN else None
 
     try:
         r = httpx.get(
             f"{api_url}/systems/{system}/report",
             params=params,
             timeout=300,   # simulação pode demorar
+            headers=headers,
         )
     except httpx.ConnectError:
         console.print(f"[red][ERROR] Não foi possível conectar à API em {api_url}[/red]")
