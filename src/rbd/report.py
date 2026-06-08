@@ -27,7 +27,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm, mm
 from reportlab.platypus import (
     BaseDocTemplate, Frame, HRFlowable, Image, NextPageTemplate,
-    PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
+    KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1011,24 +1011,34 @@ def generate_report_pdf(
         # Curvas R(t), A(t) e mantenabilidade
         ram_chart = _ram_curves_chart(sim_data, CONTENT_W)
         if ram_chart:
+            story.append(Paragraph("Curvas RAM — disponibilidade e confiabilidade:", s["body"]))
+            story.append(Spacer(1, 0.2*cm))
             story.append(ram_chart)
-            story.append(Spacer(1, 0.35*cm))
+            story.append(PageBreak())
+            story.append(Paragraph(f"{sec_n}.1 Tabelas da Simulação RAM", s["section"]))
+            story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+            story.append(Spacer(1, 0.3*cm))
 
         curves_table = _sim_curves_table(sim_data, s)
         if curves_table is not None:
-            story.append(Paragraph("Curvas RAM — pontos representativos:", s["body"]))
-            story.append(Spacer(1, 0.2*cm))
-            story.append(curves_table)
-            story.append(Spacer(1, 0.3*cm))
+            story.append(KeepTogether([
+                Paragraph("Curvas RAM — pontos representativos:", s["body"]),
+                Spacer(1, 0.2*cm),
+                curves_table,
+                Spacer(1, 0.35*cm),
+            ]))
 
         maintainability_table = _maintainability_table(sim_data, s)
         if maintainability_table is not None:
-            story.append(Paragraph("Mantenabilidade M(t) — percentis de reparo:", s["body"]))
-            story.append(Spacer(1, 0.2*cm))
-            story.append(maintainability_table)
-            story.append(Spacer(1, 0.3*cm))
+            story.append(KeepTogether([
+                Paragraph("Mantenabilidade M(t) — percentis de reparo:", s["body"]),
+                Spacer(1, 0.2*cm),
+                maintainability_table,
+                Spacer(1, 0.35*cm),
+            ]))
 
         # Tabela por bloco
+        story.append(Spacer(1, 0.1*cm))
         story.append(Paragraph("Resultados por componente:", s["body"]))
         story.append(Spacer(1, 0.2*cm))
         story.append(_sim_blocks_table(sim_data, s))
