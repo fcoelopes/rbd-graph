@@ -908,16 +908,25 @@ def generate_report_pdf(
     story.append(Spacer(1, 0.4*cm))
     reliability_chart = _reliability_curves_chart(reliability_chart_data or {}, CONTENT_W)
     if reliability_chart:
+        story.append(Paragraph("Curvas analíticas — sistema e componentes críticos:", s["body"]))
+        story.append(Spacer(1, 0.2*cm))
         story.append(reliability_chart)
-        story.append(Spacer(1, 0.35*cm))
+        story.append(PageBreak())
+        story.append(Paragraph("2.1 Tabelas Analíticas", s["section"]))
+        story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+        story.append(Spacer(1, 0.3*cm))
 
     critical_table = _critical_components_table(metrics, s)
     if critical_table:
-        story.append(Paragraph("Componentes críticos por CI:", s["body"]))
-        story.append(Spacer(1, 0.15*cm))
-        story.append(critical_table)
-        story.append(Spacer(1, 0.35*cm))
+        story.append(KeepTogether([
+            Paragraph("Componentes críticos por CI:", s["body"]),
+            Spacer(1, 0.15*cm),
+            critical_table,
+            Spacer(1, 0.35*cm),
+        ]))
 
+    story.append(Paragraph("Métricas por componente:", s["body"]))
+    story.append(Spacer(1, 0.2*cm))
     story.append(_metrics_table(metrics, t, s, metric_kind=context["color_metric"]))
     story.append(Spacer(1, 0.3*cm))
     story.append(Paragraph(
