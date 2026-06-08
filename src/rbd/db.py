@@ -54,18 +54,33 @@ def setup_constraints():
 
 def create_system(name: str):
     with session() as s:
-        s.run("CREATE (:System {name: $name})", name=name)
+        s.run("""
+            CREATE (:System {
+                name:       $name,
+                active:     true,
+                created_at: datetime()
+            })
+        """, name=name)
 
 
 def list_systems() -> list[str]:
     with session() as s:
-        result = s.run("MATCH (s:System) RETURN s.name AS name ORDER BY s.name")
+        result = s.run("""
+            MATCH (s:System)
+            WHERE coalesce(s.active, true) = true
+            RETURN s.name AS name
+            ORDER BY s.name
+        """)
         return [r["name"] for r in result]
 
 
 def system_exists(name: str) -> bool:
     with session() as s:
-        result = s.run("MATCH (s:System {name: $name}) RETURN count(s) AS n", name=name)
+        result = s.run("""
+            MATCH (s:System {name: $name})
+            WHERE coalesce(s.active, true) = true
+            RETURN count(s) AS n
+        """, name=name)
         return result.single()["n"] > 0
 
 
@@ -73,11 +88,45 @@ def delete_system(name: str):
     with session() as s:
         s.run("""
             MATCH (s:System {name: $name})
+            WHERE coalesce(s.active, true) = true
+            WITH s,
+                 $name + '__archived__' + toString(timestamp()) AS archived_name,
+                 datetime() AS archived_at
             OPTIONAL MATCH (b:Block {system: $name})
             OPTIONAL MATCH (b)-[:HAS_SNAPSHOT]->(sn:Snapshot)
             OPTIONAL MATCH (fm:FailureMode {system: $name})
             OPTIONAL MATCH (g:Gate  {system: $name})
-            DETACH DELETE s, b, sn, fm, g
+            WITH s, archived_name, archived_at,
+                 collect(DISTINCT b) AS blocks,
+                 collect(DISTINCT sn) AS snapshots,
+                 collect(DISTINCT fm) AS failure_modes,
+                 collect(DISTINCT g) AS gates
+            SET s.original_name = coalesce(s.original_name, s.name),
+                s.name          = archived_name,
+                s.active        = false,
+                s.archived_at   = archived_at
+            FOREACH (b IN blocks |
+                SET b.original_system = coalesce(b.original_system, b.system),
+                    b.system          = archived_name,
+                    b.active          = false,
+                    b.archived_at     = archived_at
+            )
+            FOREACH (sn IN snapshots |
+                SET sn.active      = false,
+                    sn.archived_at = archived_at
+            )
+            FOREACH (fm IN failure_modes |
+                SET fm.original_system = coalesce(fm.original_system, fm.system),
+                    fm.system          = archived_name,
+                    fm.active          = false,
+                    fm.archived_at     = archived_at
+            )
+            FOREACH (g IN gates |
+                SET g.original_system = coalesce(g.original_system, g.system),
+                    g.system          = archived_name,
+                    g.active          = false,
+                    g.archived_at     = archived_at
+            )
         """, name=name)
 
 

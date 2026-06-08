@@ -332,7 +332,7 @@ def test_create_failure_mode_preserves_repairable_failure_modes(monkeypatch):
     assert captured["params"]["name"] == "Modo_A"
 
 
-def test_delete_system_removes_failure_modes_and_snapshots(monkeypatch):
+def test_delete_system_archives_graph_and_frees_original_name(monkeypatch):
     captured = {}
 
     class FakeSession:
@@ -352,8 +352,50 @@ def test_delete_system_removes_failure_modes_and_snapshots(monkeypatch):
 
     assert "fm:FailureMode" in captured["query"]
     assert "sn:Snapshot" in captured["query"]
-    assert "DETACH DELETE s, b, sn, fm, g" in captured["query"]
+    assert "DETACH DELETE" not in captured["query"]
+    assert "archived_name" in captured["query"]
+    assert "s.name          = archived_name" in captured["query"]
+    assert "b.system          = archived_name" in captured["query"]
+    assert "fm.system          = archived_name" in captured["query"]
     assert captured["params"]["name"] == "S1"
+
+
+def test_system_queries_only_consider_active_systems(monkeypatch):
+    captured = []
+
+    class FakeResult:
+        def __iter__(self):
+            return iter([])
+
+        def single(self):
+            return {"n": 0}
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def run(self, query, **params):
+            captured.append((query, params))
+            return FakeResult()
+
+    monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
+
+    db.create_system("S1")
+    db.list_systems()
+    assert db.system_exists("S1") is False
+
+    create_query, create_params = captured[0]
+    list_query, _ = captured[1]
+    exists_query, exists_params = captured[2]
+
+    assert "active:     true" in create_query
+    assert create_params["name"] == "S1"
+    assert "coalesce(s.active, true) = true" in list_query
+    assert "coalesce(s.active, true) = true" in exists_query
+    assert exists_params["name"] == "S1"
 
 
 def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):

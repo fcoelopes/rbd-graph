@@ -85,10 +85,10 @@ def system_list():
 
 @system_app.command("delete")
 def system_delete(name: str = typer.Argument(..., help="Nome do sistema")):
-    """Deleta sistema e todos os seus blocos e gates."""
-    typer.confirm(f"Deletar sistema '{name}' e todos os seus dados?", abort=True)
+    """Arquiva sistema e seus dados, liberando o nome para novo estudo."""
+    typer.confirm(f"Arquivar sistema '{name}' e preservar seus dados históricos?", abort=True)
     _req("DELETE", f"/systems/{name}")
-    console.print(f"[green]✓ Sistema '{name}' deletado.[/green]")
+    console.print(f"[green]✓ Sistema '{name}' arquivado.[/green]")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
