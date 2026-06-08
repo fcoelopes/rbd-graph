@@ -560,3 +560,45 @@ Motivo: `model_type` é uma decisão interna necessária de qualquer forma. A es
 A revisão deve começar por semântica e arquitetura, não por mais flags de CLI.
 
 Adicionar parâmetros sem um `model_type` explícito tende a aumentar a ambiguidade. O primeiro passo deve ser tornar o comportamento do bloco declarativo e auditável.
+
+## Frontend — Evolução Incremental
+
+### Objetivo
+
+Criar uma interface web operacional para reduzir a dependência exclusiva da CLI sem antecipar complexidade de editor visual.
+
+### Fase Inicial — Terminal API
+
+Primeira entrega do frontend:
+
+- página estática simples;
+- campo para `API URL`;
+- terminal para comandos HTTP;
+- presets para comandos frequentes;
+- histórico de comandos;
+- renderização de JSON;
+- suporte a download quando a API retorna PDF.
+
+Exemplos de comandos suportados:
+
+- `GET /systems`
+- `POST /systems {"name":"S1"}`
+- `DELETE /systems/S1`
+- `GET /systems/S1/calc?t=1000&bx=10`
+- `GET /systems/S1/report?t=1000`
+
+### Critérios de Aceite da Fase Inicial
+
+- Frontend roda localmente em `http://localhost:5173`.
+- API aceita origem do frontend via CORS configurável.
+- Docker Compose inclui serviço `frontend`.
+- Nenhuma regra de negócio nova é criada no frontend.
+- Usuário consegue acionar endpoints da API e visualizar respostas.
+
+### Próximas Evoluções
+
+1. Catálogo de sistemas com botões para abrir, criar e arquivar.
+2. Formulários guiados para blocos, gates e modos de falha.
+3. Visualização RBD usando grafo.
+4. Execução de cálculo, simulação e relatório por telas dedicadas.
+5. Simulações longas como jobs assíncronos com progresso e cancelamento.
