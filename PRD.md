@@ -602,3 +602,18 @@ Exemplos de comandos suportados:
 3. Visualização RBD usando grafo.
 4. Execução de cálculo, simulação e relatório por telas dedicadas.
 5. Simulações longas como jobs assíncronos com progresso e cancelamento.
+
+### Autenticação
+
+O frontend deve suportar login simples antes de evoluir para telas operacionais completas.
+
+Decisão inicial:
+
+- usuários persistidos em Postgres/TimescaleDB na tabela `app_users`;
+- senha armazenada com PBKDF2-SHA256 e salt por usuário;
+- API emite token JWT HS256;
+- frontend armazena o token em `localStorage` e envia `Authorization: Bearer`;
+- CLI pode enviar token via variável `RBD_AUTH_TOKEN`;
+- proteção global da API é controlada por `AUTH_REQUIRED=true`.
+
+Por compatibilidade com os scripts existentes, `AUTH_REQUIRED` começa desligado. Em ambiente de uso real, deve ser ligado junto com `JWT_SECRET` forte.
