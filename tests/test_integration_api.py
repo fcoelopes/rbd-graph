@@ -8,6 +8,7 @@ from rbd import db
 from rbd.main import app
 from rbd.main import _select_reliability_chart_blocks
 from rbd.engine_sim import simulate_ram
+from rbd.engine_sim import _build_block_specs
 from rbd.engine_sim import _virtual_age_after_repair
 from rbd.models import BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
 from rbd.report import generate_report_pdf
@@ -1215,6 +1216,59 @@ def test_simulate_ram_reports_kijima_repair_policy():
     assert block["repair_policy"] == "imperfect_kijima_i"
     assert block["repair_effectiveness_q"] == 0.35
     assert "imperfect_kijima_i(q=0.35)" in result["method_note"]
+
+
+def test_simulate_ram_repairs_block_with_competing_failure_modes():
+    raw = {
+        "root_gate": {"name": "G_ROOT"},
+        "gates": {
+            "G_ROOT": {
+                "type": "series",
+                "children": [
+                    {
+                        "kind": "block",
+                        "name": "Compressor_FM",
+                        "model_type": "repairable_failure_modes",
+                        "failure_process": "competing_modes",
+                        "repair_process": "fixed_mttr",
+                        "repair_policy": "perfect_repair",
+                        "repair_effectiveness_q": 0.0,
+                        "repairable": False,
+                        "ttf": [],
+                        "repair_times": [0.1],
+                        "feasibility": 0.4,
+                        "r_max": 0.99,
+                        "failure_modes": [
+                            {"name": "Selo", "ttf": [0.8, 1.0, 1.2], "suspended": []},
+                            {"name": "Mancal", "ttf": [1.1, 1.3, 1.5], "suspended": []},
+                        ],
+                    },
+                ],
+            },
+        },
+    }
+
+    specs = _build_block_specs(raw)
+    assert specs[0].failure_process == "competing_modes"
+    assert specs[0].repair_process == "fixed_mttr"
+    assert specs[0].mode_dists is not None
+    assert len(specs[0].mode_dists) == 2
+
+    result = simulate_ram(
+        "RepairableFailureModes",
+        raw,
+        T_missao=5.0,
+        n_sim=100,
+        n_points=2,
+        n_workers=1,
+        seed=123,
+    )
+
+    block = result["blocks"][0]
+    assert block["failure_process"] == "competing_modes"
+    assert block["repair_process"] == "fixed_mttr"
+    assert block["enf"] > 1.0
+    assert block["availability_mean"] > 0.80
 
 
 def test_simulate_ram_does_not_repair_pure_nonrepairable_without_ttr():

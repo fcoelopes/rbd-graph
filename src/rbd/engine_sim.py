@@ -370,6 +370,7 @@ class _BlockSpec:
     # Não reparável
     dist_type:   str | None = None
     dist_params: dict | None = None
+    mode_dists:  list[dict] | None = None
     # Reparável
     crow_beta:   float | None = None
     crow_lambda: float | None = None
@@ -518,6 +519,11 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
             repair_effectiveness_q = getattr(b, "repair_effectiveness_q", 0.0),
             dist_type   = b.dist.dist_type,
             dist_params = b.dist.params,
+            mode_dists  = [
+                {"name": fm.name, "dist_type": fm.dist.dist_type, "params": fm.dist.params}
+                for fm in b.failure_modes
+                if fm.dist is not None
+            ] or None,
             repair_dist_type   = rd_type,
             repair_dist_params = rd_params,
             repair_mean        = rd_mean,
@@ -593,12 +599,17 @@ def _run_chunk(args: tuple) -> dict:
     ttr_samplers   = []
     crow_samplers  = []
     lifetime_dists  = []
+    mode_lifetime_dists = []
 
     for sp in specs:
         if sp.failure_process == "fitted_lifetime" or sp.failure_process == "competing_modes":
             dist = Distribution(sp.dist_type, sp.dist_params, aicc=0)
             ttf_samplers.append(_make_sampler(dist))
             lifetime_dists.append(dist)
+            mode_lifetime_dists.append([
+                Distribution(md["dist_type"], md["params"], aicc=0)
+                for md in (sp.mode_dists or [])
+            ])
             ttr_samplers.append(
                 _make_repair_sampler_from_spec(sp) if sp.repair_process != "none" else None
             )
@@ -606,6 +617,7 @@ def _run_chunk(args: tuple) -> dict:
         elif sp.failure_process == "crow_amsaa":
             ttf_samplers.append(None)
             lifetime_dists.append(None)
+            mode_lifetime_dists.append([])
             ttr_samplers.append(
                 _make_repair_sampler_from_spec(sp) if sp.repair_process != "none" else None
             )
@@ -634,9 +646,14 @@ def _run_chunk(args: tuple) -> dict:
         # Sorteia primeiro TTF de cada bloco
         for j, sp in enumerate(specs):
             if sp.failure_process != "crow_amsaa":
-                t_next_fail[j] = t_sim + _sample_lifetime_from_virtual_age(
-                    lifetime_dists[j], virtual_age[j], rng
-                )
+                if sp.failure_process == "competing_modes" and mode_lifetime_dists[j]:
+                    ttf = min(
+                        _sample_lifetime_from_virtual_age(mode_dist, virtual_age[j], rng)
+                        for mode_dist in mode_lifetime_dists[j]
+                    )
+                else:
+                    ttf = _sample_lifetime_from_virtual_age(lifetime_dists[j], virtual_age[j], rng)
+                t_next_fail[j] = t_sim + ttf
             else:
                 beta, lam = crow_samplers[j]
                 # Para reparáveis: TBF a partir de t=0
@@ -724,9 +741,14 @@ def _run_chunk(args: tuple) -> dict:
                 if sp.failure_process != "crow_amsaa":
                     virtual_age[j] = pending_virtual_age_after_repair[j]
                     operating_start[j] = t_sim
-                    t_next_fail[j] = t_sim + _sample_lifetime_from_virtual_age(
-                        lifetime_dists[j], virtual_age[j], rng
-                    )
+                    if sp.failure_process == "competing_modes" and mode_lifetime_dists[j]:
+                        ttf = min(
+                            _sample_lifetime_from_virtual_age(mode_dist, virtual_age[j], rng)
+                            for mode_dist in mode_lifetime_dists[j]
+                        )
+                    else:
+                        ttf = _sample_lifetime_from_virtual_age(lifetime_dists[j], virtual_age[j], rng)
+                    t_next_fail[j] = t_sim + ttf
                 else:
                     beta, lam = crow_samplers[j]
                     inv_b    = 1.0 / beta
