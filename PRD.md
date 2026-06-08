@@ -444,6 +444,25 @@ Permitir modelar equipamento reparável com modos de falha.
 - O reparo é perfeito, mínimo ou imperfeito?
 - TTR é por modo ou global?
 
+### Decisão Matemática da Implementação Inicial
+
+Para a primeira versão de `repairable_failure_modes`, o equipamento é modelado como um bloco reparável com modos de falha competitivos:
+
+- cada modo possui sua própria distribuição de tempo até falha;
+- a próxima falha do equipamento é o menor tempo sorteado entre os modos;
+- o modo causador é o modo que gerou o menor tempo;
+- o reparo acontece no nível do equipamento, não no nível do modo;
+- TTR, `repair_process`, `repair_policy` e `repair_effectiveness_q` são globais do equipamento;
+- a idade virtual é global do bloco;
+- após reparo, todos os modos voltam a competir a partir da idade virtual global atualizada;
+- `perfect_repair`, `minimal_repair`, Kijima I e Kijima II seguem as fórmulas da Fase 4 aplicadas ao bloco.
+
+Interpretação:
+
+- o modelo responde à pergunta “qual modo derruba o equipamento primeiro?”;
+- ele ainda não responde “qual política de reparo específica por modo?”;
+- TTR por modo e idade virtual por modo ficam como evolução futura.
+
 ### Critérios de Aceite
 
 - Modelo matemático documentado antes da implementação.
