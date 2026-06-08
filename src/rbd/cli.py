@@ -18,7 +18,7 @@ load_dotenv()
 
 API_URL = os.getenv("API_URL", "http://localhost:8000")
 DEFAULT_TIMEOUT = float(os.getenv("RBD_HTTP_TIMEOUT", "30"))
-SIM_TIMEOUT = float(os.getenv("RBD_SIM_TIMEOUT", "600"))
+SIM_TIMEOUT = float(os.getenv("RBD_SIM_TIMEOUT", "120"))
 console = Console()
 app = typer.Typer(help="RBD Graph Calculator", no_args_is_help=True)
 
@@ -46,7 +46,7 @@ def _req(method: str, path: str, **kwargs) -> dict | None:
     except httpx.ReadTimeout:
         console.print(
             f"[red][ERROR] A API não respondeu em {timeout:.0f}s para {path}. "
-            "Reduza --n-sim/--workers ou aumente RBD_SIM_TIMEOUT.[/red]"
+            "Reduza --n-sim, use --timeout no comando ou aumente RBD_SIM_TIMEOUT.[/red]"
         )
         sys.exit(1)
 
@@ -1082,6 +1082,7 @@ def simulate(
     confidence: float = typer.Option(0.90, "--confidence", help="Nível do IC (padrão 0.90)"),
     workers:    int   = typer.Option(-1,   "--workers",  help="Workers paralelos (-1 = todos os cores)"),
     seed:       Optional[int] = typer.Option(None, "--seed", help="Semente para reprodutibilidade"),
+    timeout:    float = typer.Option(SIM_TIMEOUT, "--timeout", help="Timeout HTTP em segundos para simulações longas"),
 ):
     """Simulação RAM via Monte Carlo — R(t), A(t), M(t), ENF com IC."""
     params: dict = {
@@ -1095,7 +1096,7 @@ def simulate(
         params["seed"] = seed
 
     console.print(f"[dim]Rodando MCS: N={n_sim:,} iterações, T={T:.0f}h, workers={workers}...[/dim]")
-    data = _req("GET", f"/systems/{system}/simulate", params=params, timeout=SIM_TIMEOUT)
+    data = _req("GET", f"/systems/{system}/simulate", params=params, timeout=timeout)
 
     ic_pct = int(data["confidence"] * 100)
 

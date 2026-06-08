@@ -1424,6 +1424,7 @@ def test_cli_simulate_uses_long_timeout(monkeypatch):
             confidence=0.9,
             workers=1,
             seed=42,
+            timeout=123.0,
         )
 
     assert captured["method"] == "GET"
