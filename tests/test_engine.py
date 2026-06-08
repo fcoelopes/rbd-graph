@@ -641,6 +641,33 @@ class TestPersistedProcesses:
         assert result.root.blocks[0].failure_process == "fitted_lifetime"
         assert result.root.blocks[0].repair_process == "fixed_mttr"
 
+    def test_build_tree_accepts_repairable_failure_modes(self):
+        raw = {
+            "root_gate": {"name": "G", "type": "series", "k": 1},
+            "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
+                {"kind": "block", "name": "Compressor",
+                 "model_type": "repairable_failure_modes",
+                 "failure_process": "competing_modes",
+                 "repair_process": "fixed_mttr",
+                 "repairable": False,
+                 "ttf": [],
+                 "repair_times": [4],
+                 "feasibility": 0.5, "r_max": 1.0,
+                 "failure_modes": [
+                     {"name": "Selo", "ttf": [100, 120, 140], "suspended": []},
+                     {"name": "Mancal", "ttf": [200, 220, 240], "suspended": []},
+                 ]},
+            ]}},
+        }
+
+        root = build_tree(raw)
+        block = root.children[0]
+
+        assert block.model_type == "repairable_failure_modes"
+        assert block.failure_process == "competing_modes"
+        assert block.repair_process == "fixed_mttr"
+        assert len(block.failure_modes) == 2
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 12. MODOS DE FALHA — riscos competitivos
