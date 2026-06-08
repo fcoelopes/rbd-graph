@@ -59,9 +59,54 @@ function appendEntry({ command, status, durationMs, body, error, downloadUrl, do
   entry.appendChild(meta);
 
   if (svgText) {
+    const toolbar = document.createElement("div");
+    toolbar.className = "svg-toolbar";
+
+    const zoomOut = document.createElement("button");
+    zoomOut.type = "button";
+    zoomOut.textContent = "−";
+
+    const zoomReset = document.createElement("button");
+    zoomReset.type = "button";
+    zoomReset.textContent = "100%";
+
+    const zoomIn = document.createElement("button");
+    zoomIn.type = "button";
+    zoomIn.textContent = "+";
+
+    toolbar.append(zoomOut, zoomReset, zoomIn);
+    entry.appendChild(toolbar);
+
     const preview = document.createElement("div");
     preview.className = "svg-preview";
     preview.innerHTML = svgText;
+    const svg = preview.querySelector("svg");
+    const viewBoxWidth = Number(svg?.getAttribute("viewBox")?.split(/\s+/)[2]);
+    const attrWidth = Number(String(svg?.getAttribute("width") || "").replace(/[^\d.]/g, ""));
+    const naturalWidth = viewBoxWidth || attrWidth || 1000;
+    const defaultWidth = Math.min(naturalWidth, 1100);
+    let currentWidth = defaultWidth;
+
+    function applySvgWidth() {
+      if (!svg) return;
+      svg.style.width = `${currentWidth}px`;
+      svg.style.maxWidth = "none";
+      svg.style.height = "auto";
+    }
+
+    zoomOut.addEventListener("click", () => {
+      currentWidth = Math.max(420, currentWidth * 0.8);
+      applySvgWidth();
+    });
+    zoomReset.addEventListener("click", () => {
+      currentWidth = defaultWidth;
+      applySvgWidth();
+    });
+    zoomIn.addEventListener("click", () => {
+      currentWidth = Math.min(2400, currentWidth * 1.25);
+      applySvgWidth();
+    });
+    applySvgWidth();
     entry.appendChild(preview);
 
     const blob = new Blob([svgText], { type: "image/svg+xml" });
