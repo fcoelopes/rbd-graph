@@ -17,6 +17,8 @@ from rich import print as rprint
 load_dotenv()
 
 API_URL = os.getenv("API_URL", "http://localhost:8000")
+DEFAULT_TIMEOUT = float(os.getenv("RBD_HTTP_TIMEOUT", "30"))
+SIM_TIMEOUT = float(os.getenv("RBD_SIM_TIMEOUT", "600"))
 console = Console()
 app = typer.Typer(help="RBD Graph Calculator", no_args_is_help=True)
 
@@ -35,10 +37,17 @@ app.add_typer(gate_app,   name="gate")
 
 def _req(method: str, path: str, **kwargs) -> dict | None:
     url = f"{API_URL}{path}"
+    timeout = kwargs.pop("timeout", DEFAULT_TIMEOUT)
     try:
-        r = httpx.request(method, url, timeout=30, **kwargs)
+        r = httpx.request(method, url, timeout=timeout, **kwargs)
     except httpx.ConnectError:
         console.print(f"[red][ERROR] Não foi possível conectar à API em {API_URL}[/red]")
+        sys.exit(1)
+    except httpx.ReadTimeout:
+        console.print(
+            f"[red][ERROR] A API não respondeu em {timeout:.0f}s para {path}. "
+            "Reduza --n-sim/--workers ou aumente RBD_SIM_TIMEOUT.[/red]"
+        )
         sys.exit(1)
 
     if r.status_code == 204:
@@ -1086,7 +1095,7 @@ def simulate(
         params["seed"] = seed
 
     console.print(f"[dim]Rodando MCS: N={n_sim:,} iterações, T={T:.0f}h, workers={workers}...[/dim]")
-    data = _req("GET", f"/systems/{system}/simulate", params=params)
+    data = _req("GET", f"/systems/{system}/simulate", params=params, timeout=SIM_TIMEOUT)
 
     ic_pct = int(data["confidence"] * 100)
 

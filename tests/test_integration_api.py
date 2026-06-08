@@ -1391,6 +1391,46 @@ def test_cli_req_reports_non_json_error(monkeypatch, capsys):
     assert "Internal Server Error" in captured.out
 
 
+def test_cli_req_reports_read_timeout_without_traceback(monkeypatch, capsys):
+    def fake_request(method, url, timeout=30, **kwargs):
+        raise httpx.ReadTimeout("timed out", request=httpx.Request(method, url))
+
+    monkeypatch.setattr("rbd.cli.httpx.request", fake_request)
+
+    with pytest.raises(SystemExit):
+        cli._req("GET", "/slow", timeout=12)
+
+    captured = capsys.readouterr()
+    assert "A API não respondeu em 12s" in captured.out
+    assert "Traceback" not in captured.out
+
+
+def test_cli_simulate_uses_long_timeout(monkeypatch):
+    captured = {}
+
+    def fake_req(method, path, **kwargs):
+        captured.update({"method": method, "path": path, **kwargs})
+        raise SystemExit(0)
+
+    monkeypatch.setattr("rbd.cli._req", fake_req)
+    monkeypatch.setattr("rbd.cli.SIM_TIMEOUT", 123.0)
+
+    with pytest.raises(SystemExit):
+        cli.simulate(
+            "S1",
+            T=1000.0,
+            n_sim=100,
+            n_points=10,
+            confidence=0.9,
+            workers=1,
+            seed=42,
+        )
+
+    assert captured["method"] == "GET"
+    assert captured["path"] == "/systems/S1/simulate"
+    assert captured["timeout"] == 123.0
+
+
 def test_cli_report_saves_default_pdf_under_reports(monkeypatch, tmp_path):
     def fake_get(url, params=None, timeout=300):
         return httpx.Response(
