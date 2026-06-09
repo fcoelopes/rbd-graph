@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
 from scipy.stats import norm as _norm
@@ -378,6 +378,20 @@ class BlockTTFAppend(BaseModel):
             raise ValueError("Informe ao menos 1 TTF para acrescentar.")
         if any(x <= 0 for x in v):
             raise ValueError("Todos os TTFs devem ser > 0.")
+        return v
+
+
+class CanvasPayload(BaseModel):
+    version: int = 1
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    viewport: dict[str, Any] | None = None
+
+    @field_validator("version")
+    @classmethod
+    def version_positive(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("version deve ser >= 1.")
         return v
 
 

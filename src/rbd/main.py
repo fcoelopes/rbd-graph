@@ -18,6 +18,7 @@ from rbd import db_tsdb
 from rbd.models import (
     ARINCResponse, ARINCICResponse, SimulationResponse, SimBlockResult,
     BlockConnectRequest, BlockCreate, BlockCostUpdate, BlockFeasibilityUpdate, BlockResponse,
+    CanvasPayload,
     BlockTTFAppend, CriteriaResponse, ComponentCriteria,
     FailureModeCreate, FailureModeAppend, FailureModeResponse,
     GateConnectRequest, GateCreate, GateResponse,
@@ -155,6 +156,20 @@ def delete_system(name: str):
     if not db.system_exists(name):
         raise HTTPException(404, f"Sistema '{name}' não existe.")
     db.delete_system(name)
+
+
+@app.get("/systems/{system}/canvas", response_model=CanvasPayload)
+def get_system_canvas(system: str):
+    _require_system(system)
+    return CanvasPayload(**db.get_canvas(system))
+
+
+@app.put("/systems/{system}/canvas", response_model=CanvasPayload)
+def save_system_canvas(system: str, body: CanvasPayload):
+    _require_system(system)
+    data = body.model_dump()
+    db.save_canvas(system, data)
+    return CanvasPayload(**data)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@ db.py — Queries Cypher. Sem lógica de negócio.
 """
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 from neo4j import GraphDatabase, Driver
@@ -128,6 +129,38 @@ def delete_system(name: str):
                     g.archived_at     = archived_at
             )
         """, name=name)
+
+
+def get_canvas(system: str) -> dict:
+    with session() as s:
+        result = s.run("""
+            MATCH (sys:System {name: $system})
+            WHERE coalesce(sys.active, true) = true
+            RETURN sys.ui_layout AS ui_layout
+        """, system=system)
+        record = result.single()
+        if not record or not record["ui_layout"]:
+            return {"version": 1, "nodes": [], "edges": [], "viewport": None}
+        try:
+            data = json.loads(record["ui_layout"])
+        except (TypeError, json.JSONDecodeError):
+            return {"version": 1, "nodes": [], "edges": [], "viewport": None}
+        return {
+            "version": int(data.get("version") or 1),
+            "nodes": list(data.get("nodes") or []),
+            "edges": list(data.get("edges") or []),
+            "viewport": data.get("viewport"),
+        }
+
+
+def save_canvas(system: str, canvas: dict) -> None:
+    with session() as s:
+        s.run("""
+            MATCH (sys:System {name: $system})
+            WHERE coalesce(sys.active, true) = true
+            SET sys.ui_layout = $ui_layout,
+                sys.ui_layout_updated_at = datetime()
+        """, system=system, ui_layout=json.dumps(canvas, separators=(",", ":")))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

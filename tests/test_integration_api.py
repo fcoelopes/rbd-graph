@@ -112,6 +112,71 @@ def test_auth_required_blocks_api_without_token(monkeypatch):
     assert "Token JWT" in response.text
 
 
+def test_system_canvas_returns_default_layout(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.get_canvas", lambda system: {
+        "version": 1,
+        "nodes": [],
+        "edges": [],
+        "viewport": None,
+    })
+
+    client = TestClient(app)
+    response = client.get("/systems/S1/canvas")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "version": 1,
+        "nodes": [],
+        "edges": [],
+        "viewport": None,
+    }
+
+
+def test_system_canvas_save_roundtrip(monkeypatch):
+    saved = {}
+
+    def fake_save_canvas(system, canvas):
+        saved["system"] = system
+        saved["canvas"] = canvas
+
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.save_canvas", fake_save_canvas)
+
+    payload = {
+        "version": 1,
+        "nodes": [{
+            "id": "block:B1",
+            "type": "block",
+            "position": {"x": 120, "y": 80},
+            "data": {"name": "B1", "entityType": "block"},
+        }],
+        "edges": [{
+            "id": "edge:B1:G1",
+            "source": "block:B1",
+            "target": "gate:G1",
+        }],
+        "viewport": {"x": 0, "y": 0, "zoom": 1},
+    }
+
+    client = TestClient(app)
+    response = client.put("/systems/S1/canvas", json=payload)
+
+    assert response.status_code == 200
+    assert response.json() == payload
+    assert saved == {"system": "S1", "canvas": payload}
+
+
+def test_system_canvas_requires_existing_system(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: False)
+
+    client = TestClient(app)
+    response = client.get("/systems/S1/canvas")
+
+    assert response.status_code == 404
+    assert "não existe" in response.text
+
+
 def test_list_blocks_route_returns_complete_block_response(monkeypatch):
     monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
     monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{
