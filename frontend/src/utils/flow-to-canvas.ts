@@ -6,7 +6,6 @@ export function flowToCanvas(nodes: Node<RbdNodeData>[], edges: Edge[], viewport
   return {
     version: 1,
     nodes: nodes
-      .filter((node) => node.data.entityType !== "gate-frame")
       .map((node) => ({
         id: node.id,
         type: node.type,
