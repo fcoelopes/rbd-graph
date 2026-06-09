@@ -21,6 +21,7 @@ import { getSummary, runCalc } from "../api/analysis";
 import { getTopology } from "../api/topology";
 import { BlockNode } from "../components/canvas/BlockNode";
 import { CanvasToolbar } from "../components/canvas/CanvasToolbar";
+import { GateFrameNode } from "../components/canvas/GateFrameNode";
 import { GateNode } from "../components/canvas/GateNode";
 import { Palette } from "../components/canvas/Palette";
 import { BlockProperties } from "../components/panels/BlockProperties";
@@ -34,6 +35,7 @@ import { graphToFlow, type RbdFlowNode, type RbdNodeData } from "../utils/graph-
 const nodeTypes: NodeTypes = {
   block: BlockNode,
   gate: GateNode,
+  gateFrame: GateFrameNode,
 };
 
 export function Editor() {
@@ -57,8 +59,8 @@ function EditorContent() {
   const [isBusy, setIsBusy] = useState(false);
 
   const selectedEntity = selectedNode?.data.raw;
-  const selectedBlock = selectedEntity && "model_type" in selectedEntity ? (selectedEntity as Block) : null;
-  const selectedGate = selectedEntity && "type" in selectedEntity ? (selectedEntity as Gate) : null;
+  const selectedBlock = selectedNode?.data.entityType === "block" ? (selectedEntity as Block) : null;
+  const selectedGate = selectedNode?.data.entityType === "gate" ? (selectedEntity as Gate) : null;
 
   const loadEditor = useCallback(async () => {
     setError("");
