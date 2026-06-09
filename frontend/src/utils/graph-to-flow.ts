@@ -70,10 +70,11 @@ export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPaylo
 
 const BLOCK_W = 160;
 const BLOCK_H = 84;
-const CHILD_GAP = 34;
-const GATE_PAD_X = 28;
-const GATE_PAD_Y = 24;
-const GATE_HEADER_H = 34;
+const SERIES_GAP = 52;
+const STACK_GAP = 28;
+const GATE_PAD_X = 34;
+const GATE_PAD_Y = 30;
+const GATE_HEADER_H = 42;
 const START_X = 120;
 const START_Y = 90;
 
@@ -107,17 +108,17 @@ function topologyToFlow(
   const rootPlan = buildGatePlan(topology.root_gate.name);
   placeGate(rootPlan, START_X, START_Y);
 
-  let orphanY = START_Y + rootPlan.height + CHILD_GAP;
+  let orphanY = START_Y + rootPlan.height + STACK_GAP;
   blocks.forEach((block) => {
     if (plannedBlocks.has(block.name)) return;
     pushBlockNode(block, START_X, orphanY);
-    orphanY += BLOCK_H + CHILD_GAP;
+    orphanY += BLOCK_H + STACK_GAP;
   });
   gates.forEach((gate) => {
     if (plannedGates.has(gate.name)) return;
     const plan = buildGatePlan(gate.name);
     placeGate(plan, START_X, orphanY);
-    orphanY += plan.height + CHILD_GAP;
+    orphanY += plan.height + STACK_GAP;
   });
 
   return { nodes, edges };
@@ -146,7 +147,7 @@ function topologyToFlow(
       kind: "gate",
       gate,
       children,
-      width: Math.max(220, content.width + GATE_PAD_X * 2),
+      width: Math.max(240, content.width + GATE_PAD_X * 2),
       height: Math.max(126, content.height + GATE_HEADER_H + GATE_PAD_Y * 2),
     };
   }
@@ -197,13 +198,15 @@ function topologyToFlow(
   function childLayoutPositions(plan: GatePlan) {
     const content = measureChildren(plan.gate.type, plan.children);
     const originX = GATE_PAD_X + Math.max(0, (plan.width - GATE_PAD_X * 2 - content.width) / 2);
-    const originY = GATE_HEADER_H + GATE_PAD_Y;
+    const contentTop = GATE_HEADER_H + GATE_PAD_Y;
+    const availableHeight = plan.height - GATE_HEADER_H - GATE_PAD_Y * 2;
+    const originY = contentTop + Math.max(0, (availableHeight - content.height) / 2);
 
     if (plan.gate.type === "series") {
       let x = originX;
       return plan.children.map((child) => {
         const pos = { x, y: originY + Math.max(0, (content.height - child.height) / 2) };
-        x += child.width + CHILD_GAP;
+        x += child.width + SERIES_GAP;
         return pos;
       });
     }
@@ -211,7 +214,7 @@ function topologyToFlow(
     let y = originY;
     return plan.children.map((child) => {
       const pos = { x: originX + Math.max(0, (content.width - child.width) / 2), y };
-      y += child.height + CHILD_GAP;
+      y += child.height + STACK_GAP;
       return pos;
     });
   }
@@ -223,6 +226,10 @@ function topologyToFlow(
       position: { x, y },
       parentId,
       extent: parentId ? "parent" : undefined,
+      style: {
+        width: BLOCK_W,
+        height: BLOCK_H,
+      },
       data: {
         label: block.name,
         subtitle: block.model_type,
@@ -237,13 +244,13 @@ function measureChildren(gateType: Gate["type"], children: ChildPlan[]) {
   if (children.length === 0) return { width: BLOCK_W, height: BLOCK_H };
   if (gateType === "series") {
     return {
-      width: children.reduce((sum, child) => sum + child.width, 0) + CHILD_GAP * (children.length - 1),
+      width: children.reduce((sum, child) => sum + child.width, 0) + SERIES_GAP * (children.length - 1),
       height: Math.max(...children.map((child) => child.height)),
     };
   }
   return {
     width: Math.max(...children.map((child) => child.width)),
-    height: children.reduce((sum, child) => sum + child.height, 0) + CHILD_GAP * (children.length - 1),
+    height: children.reduce((sum, child) => sum + child.height, 0) + STACK_GAP * (children.length - 1),
   };
 }
 
