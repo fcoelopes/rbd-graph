@@ -51,7 +51,11 @@ export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPaylo
   }
 
   const savedEdges = ((canvas?.edges || []) as unknown as Edge[]).filter(
-    (edge) => typeof edge.id === "string" && typeof edge.source === "string" && typeof edge.target === "string",
+    (edge) =>
+      typeof edge.id === "string" &&
+      typeof edge.source === "string" &&
+      typeof edge.target === "string" &&
+      isGateToGateEdge(edge),
   );
   const topologyEdges = topology ? topologyToEdges(topology) : [];
   const edges = mergeEdges(topologyEdges, savedEdges);
@@ -118,6 +122,7 @@ function topologyToEdges(topology: SystemTopology): Edge[] {
   Object.values(topology.gates || {}).forEach((gate) => {
     const target = `gate:${gate.name}`;
     (gate.children || []).forEach((child) => {
+      if (child.kind !== "gate") return;
       const source = `${child.kind}:${child.name}`;
       edges.push({
         id: `topology:${source}->${target}`,
@@ -129,6 +134,10 @@ function topologyToEdges(topology: SystemTopology): Edge[] {
     });
   });
   return edges;
+}
+
+function isGateToGateEdge(edge: Edge) {
+  return edge.source.startsWith("gate:") && edge.target.startsWith("gate:");
 }
 
 function mergeEdges(topologyEdges: Edge[], savedEdges: Edge[]) {
