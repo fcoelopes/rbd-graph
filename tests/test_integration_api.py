@@ -177,6 +177,43 @@ def test_system_canvas_requires_existing_system(monkeypatch):
     assert "não existe" in response.text
 
 
+def test_system_topology_returns_engine_graph(monkeypatch):
+    raw = {
+        "root_gate": {"name": "G_ROOT", "type": "series", "k": 1},
+        "gates": {
+            "G_ROOT": {
+                "name": "G_ROOT",
+                "type": "series",
+                "k": 1,
+                "children": [{"kind": "block", "name": "B1"}],
+            },
+        },
+    }
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.load_graph", lambda system: raw)
+
+    client = TestClient(app)
+    response = client.get("/systems/S1/topology")
+
+    assert response.status_code == 200
+    assert response.json() == raw
+
+
+def test_system_topology_reports_invalid_graph(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+
+    def fake_load_graph(system):
+        raise ValueError("Nenhum gate conectado ao sistema 'S1'.")
+
+    monkeypatch.setattr("rbd.main.db.load_graph", fake_load_graph)
+
+    client = TestClient(app)
+    response = client.get("/systems/S1/topology")
+
+    assert response.status_code == 400
+    assert "Nenhum gate" in response.text
+
+
 def test_list_blocks_route_returns_complete_block_response(monkeypatch):
     monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
     monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{

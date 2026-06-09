@@ -1,5 +1,5 @@
 import type { Edge, Node } from "@xyflow/react";
-import type { Block, CanvasPayload, Gate } from "../types/api";
+import type { Block, CanvasPayload, Gate, SystemTopology } from "../types/api";
 
 export type RbdNodeData = {
   label: string;
@@ -10,7 +10,7 @@ export type RbdNodeData = {
 
 export type RbdFlowNode = Node<RbdNodeData>;
 
-export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPayload) {
+export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPayload, topology?: SystemTopology | null) {
   const savedNodes = new Map((canvas?.nodes || []).map((node) => [String(node.id), node]));
   const nodes: RbdFlowNode[] = [];
 
@@ -46,11 +46,49 @@ export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPaylo
     });
   });
 
-  const edges = ((canvas?.edges || []) as unknown as Edge[]).filter(
+  const savedEdges = ((canvas?.edges || []) as unknown as Edge[]).filter(
     (edge) => typeof edge.id === "string" && typeof edge.source === "string" && typeof edge.target === "string",
   );
+  const topologyEdges = topology ? topologyToEdges(topology) : [];
+  const edges = mergeEdges(topologyEdges, savedEdges);
 
   return { nodes, edges };
+}
+
+function topologyToEdges(topology: SystemTopology): Edge[] {
+  const edges: Edge[] = [];
+  Object.values(topology.gates || {}).forEach((gate) => {
+    const target = `gate:${gate.name}`;
+    (gate.children || []).forEach((child) => {
+      const source = `${child.kind}:${child.name}`;
+      edges.push({
+        id: `topology:${source}->${target}`,
+        source,
+        target,
+        type: "smoothstep",
+        animated: false,
+      });
+    });
+  });
+  return edges;
+}
+
+function mergeEdges(topologyEdges: Edge[], savedEdges: Edge[]) {
+  const byPair = new Map<string, Edge>();
+  topologyEdges.forEach((edge) => {
+    byPair.set(edgeKey(edge), edge);
+  });
+  savedEdges.forEach((edge) => {
+    byPair.set(edgeKey(edge), {
+      ...edge,
+      type: edge.type || "smoothstep",
+    });
+  });
+  return Array.from(byPair.values());
+}
+
+function edgeKey(edge: Edge) {
+  return `${edge.source}:${edge.sourceHandle || ""}->${edge.target}:${edge.targetHandle || ""}`;
 }
 
 function readPosition(raw: Record<string, unknown> | undefined, fallback: { x: number; y: number }) {

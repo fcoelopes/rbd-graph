@@ -18,6 +18,7 @@ import { getCanvas, saveCanvas } from "../api/canvas";
 import { getErrorMessage } from "../api/client";
 import { listGates } from "../api/gates";
 import { getSummary, runCalc } from "../api/analysis";
+import { getTopology } from "../api/topology";
 import { BlockNode } from "../components/canvas/BlockNode";
 import { CanvasToolbar } from "../components/canvas/CanvasToolbar";
 import { GateNode } from "../components/canvas/GateNode";
@@ -63,8 +64,13 @@ function EditorContent() {
     setError("");
     setIsBusy(true);
     try {
-      const [blocks, gates, canvas] = await Promise.all([listBlocks(system), listGates(system), getCanvas(system)]);
-      const flow = graphToFlow(blocks, gates, canvas);
+      const [blocks, gates, canvas, topology] = await Promise.all([
+        listBlocks(system),
+        listGates(system),
+        getCanvas(system),
+        getTopology(system).catch(() => null),
+      ]);
+      const flow = graphToFlow(blocks, gates, canvas, topology);
       setNodes(flow.nodes);
       setEdges(flow.edges);
       setStatus("Sistema carregado.");

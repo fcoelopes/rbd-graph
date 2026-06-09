@@ -50,3 +50,24 @@ export type CanvasPayload = {
   edges: Array<Record<string, unknown>>;
   viewport: Record<string, unknown> | null;
 };
+
+export type TopologyChild = {
+  kind: "block" | "gate";
+  name: string;
+};
+
+export type TopologyGate = {
+  name: string;
+  type: "series" | "parallel" | "koon";
+  k: number;
+  children: TopologyChild[];
+};
+
+export type SystemTopology = {
+  root_gate: {
+    name: string;
+    type: "series" | "parallel" | "koon";
+    k: number;
+  };
+  gates: Record<string, TopologyGate>;
+};

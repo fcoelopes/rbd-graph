@@ -272,6 +272,22 @@ p {
   background: #0c0e14;
 }
 
+.react-flow__edge-path {
+  stroke: var(--text-code);
+  stroke-width: 2;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--accent);
+}
+
+.react-flow__handle {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--bg-base);
+  background: var(--accent);
+}
+
 .rbd-node {
   min-width: 160px;
   border: 1px solid var(--border);
@@ -301,21 +317,101 @@ p {
 }
 
 .gate-node {
-  min-width: 118px;
-  padding: 10px 12px;
+  min-width: 180px;
+  padding: 0;
   text-align: center;
 }
 
-.gate-label {
+.gate-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px;
+  background: rgba(79, 127, 255, 0.08);
   color: var(--accent);
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 800;
   text-transform: uppercase;
 }
 
+.gate-header strong {
+  color: var(--text-code);
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+}
+
+.gate-diagram {
+  position: relative;
+  display: grid;
+  min-height: 58px;
+  place-items: center;
+  padding: 12px 18px;
+}
+
+.gate-diagram::before,
+.gate-diagram::after {
+  position: absolute;
+  top: 50%;
+  width: 30px;
+  height: 2px;
+  background: var(--text-code);
+  content: "";
+}
+
+.gate-diagram::before {
+  left: 0;
+}
+
+.gate-diagram::after {
+  right: 0;
+}
+
+.gate-box {
+  display: grid;
+  min-width: 44px;
+  min-height: 28px;
+  place-items: center;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: rgba(79, 127, 255, 0.12);
+  color: var(--text-primary);
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.rail {
+  position: absolute;
+  left: 30px;
+  right: 30px;
+  height: 2px;
+  background: var(--text-code);
+}
+
+.rail-center {
+  top: 50%;
+}
+
+.rail-top {
+  top: 20px;
+}
+
+.rail-bottom {
+  bottom: 20px;
+}
+
+.gate-parallel .gate-diagram::before,
+.gate-parallel .gate-diagram::after {
+  height: 28px;
+  width: 2px;
+  transform: translateY(-50%);
+}
+
 .gate-name {
-  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  padding: 7px 10px;
   color: var(--text-muted);
   font-size: 11px;
 }

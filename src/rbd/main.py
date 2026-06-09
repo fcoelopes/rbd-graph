@@ -172,6 +172,15 @@ def save_system_canvas(system: str, body: CanvasPayload):
     return CanvasPayload(**data)
 
 
+@app.get("/systems/{system}/topology")
+def get_system_topology(system: str):
+    _require_system(system)
+    try:
+        return db.load_graph(system)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # BLOCKS
 # ─────────────────────────────────────────────────────────────────────────────
