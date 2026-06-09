@@ -133,7 +133,7 @@ function EditorContent() {
       <section className="editor-main">
         <header className="editor-header">
           <div>
-            <Link to="/">Sistemas</Link>
+            <Link to="/" className="breadcrumb">Sistemas</Link>
             <h1>{system}</h1>
           </div>
           <CanvasToolbar onSave={handleSave} onCalc={handleCalc} onSummary={handleSummary} isBusy={isBusy} />

@@ -29,28 +29,40 @@ export function Register() {
 
   return (
     <main className="auth-page">
-      <form className="auth-panel" onSubmit={handleSubmit}>
-        <p className="eyebrow">rbd-graph</p>
-        <h1>Criar conta</h1>
-        <label>
-          Usuario
-          <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" />
-        </label>
-        <label>
-          Senha
-          <input
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            type="password"
-            autoComplete="new-password"
-          />
-        </label>
-        {error && <p className="form-error">{error}</p>}
-        <button type="submit" disabled={isBusy}>
-          {isBusy ? "Criando..." : "Criar conta"}
-        </button>
-        <Link to="/login">Ja tenho conta</Link>
-      </form>
+      <section className="auth-shell">
+        <div className="auth-brand">
+          <p className="eyebrow">rbd-graph</p>
+          <h1>Crie uma bancada digital para seus sistemas RBD.</h1>
+          <p>Organize sistemas, componentes, gates e resultados em uma interface tecnica e rastreavel.</p>
+          <div className="auth-metrics">
+            <span>Neo4j</span>
+            <span>FastAPI</span>
+            <span>React Flow</span>
+          </div>
+        </div>
+        <form className="auth-panel" onSubmit={handleSubmit}>
+          <p className="eyebrow">Novo acesso</p>
+          <h2>Criar conta</h2>
+          <label>
+            Usuario
+            <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" />
+          </label>
+          <label>
+            Senha
+            <input
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              type="password"
+              autoComplete="new-password"
+            />
+          </label>
+          {error && <p className="form-error">{error}</p>}
+          <button type="submit" className="primary-action" disabled={isBusy}>
+            {isBusy ? "Criando..." : "Criar conta"}
+          </button>
+          <Link to="/login" className="auth-link">Ja tenho conta</Link>
+        </form>
+      </section>
     </main>
   );
 }

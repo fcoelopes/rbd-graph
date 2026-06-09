@@ -1,8 +1,8 @@
 const items = [
-  ["block", "Bloco"],
-  ["series", "Gate serie"],
-  ["parallel", "Gate paralelo"],
-  ["koon", "Gate k/n"],
+  ["block", "Bloco", "Componente fisico"],
+  ["series", "Gate serie", "Falha encadeada"],
+  ["parallel", "Gate paralelo", "Redundancia"],
+  ["koon", "Gate k/n", "Votacao"],
 ];
 
 export function Palette() {
@@ -13,10 +13,13 @@ export function Palette() {
         <h2>Paleta</h2>
       </div>
       <div className="palette-list">
-        {items.map(([id, label]) => (
+        {items.map(([id, label, hint]) => (
           <button key={id} type="button" className="palette-item" disabled>
             <span className="palette-icon">{id === "block" ? "B" : "G"}</span>
-            {label}
+            <span>
+              <strong>{label}</strong>
+              <small>{hint}</small>
+            </span>
           </button>
         ))}
       </div>

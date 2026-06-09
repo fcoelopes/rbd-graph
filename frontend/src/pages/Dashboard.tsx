@@ -53,25 +53,32 @@ export function Dashboard() {
     <main className="dashboard-page">
       <header className="topbar">
         <div>
-          <p className="eyebrow">rbd-graph</p>
+          <p className="eyebrow">workspace</p>
           <h1>Sistemas</h1>
+          <p className="muted">Selecione um RBD ou crie um novo estudo.</p>
         </div>
         <div className="user-area">
-          <span>{username}</span>
+          <span className="user-pill">{username}</span>
           <button type="button" onClick={logout}>
             Sair
           </button>
         </div>
       </header>
 
-      <form className="create-system" onSubmit={handleCreate}>
-        <input
-          value={newName}
-          onChange={(event) => setNewName(event.target.value)}
-          placeholder="Nome do novo sistema"
-        />
-        <button type="submit">Novo sistema</button>
-      </form>
+      <section className="dashboard-command">
+        <div>
+          <p className="eyebrow">novo estudo</p>
+          <h2>Criar sistema RBD</h2>
+        </div>
+        <form className="create-system" onSubmit={handleCreate}>
+          <input
+            value={newName}
+            onChange={(event) => setNewName(event.target.value)}
+            placeholder="Ex.: Compressor_C101"
+          />
+          <button type="submit" className="primary-action">Novo sistema</button>
+        </form>
+      </section>
 
       {error && <p className="form-error">{error}</p>}
       {isLoading ? <p className="muted">Carregando sistemas...</p> : null}
@@ -86,10 +93,17 @@ export function Dashboard() {
       <section className="system-grid">
         {systems.map((system) => (
           <article className="system-card" key={system.name}>
-            <h2>{system.name}</h2>
+            <div className="system-card-header">
+              <span className="system-icon">RBD</span>
+              <h2>{system.name}</h2>
+            </div>
             <p className="muted">Metricas aparecem apos o primeiro calculo.</p>
+            <div className="system-meta">
+              <span>R(t) pendente</span>
+              <span>Canvas pronto</span>
+            </div>
             <div className="card-actions">
-              <Link to={`/systems/${encodeURIComponent(system.name)}`}>Abrir</Link>
+              <Link className="primary-link" to={`/systems/${encodeURIComponent(system.name)}`}>Abrir</Link>
               <button type="button" onClick={() => void handleDelete(system.name)}>
                 Deletar
               </button>

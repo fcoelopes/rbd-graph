@@ -8,7 +8,7 @@ type CanvasToolbarProps = {
 export function CanvasToolbar({ onSave, onCalc, onSummary, isBusy }: CanvasToolbarProps) {
   return (
     <div className="canvas-toolbar">
-      <button type="button" onClick={onSave} disabled={isBusy}>
+      <button type="button" className="primary-action" onClick={onSave} disabled={isBusy}>
         Salvar
       </button>
       <button type="button" onClick={onCalc} disabled={isBusy}>
