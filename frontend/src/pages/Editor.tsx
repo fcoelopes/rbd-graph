@@ -56,6 +56,7 @@ function EditorContent() {
   const [selectedNode, setSelectedNode] = useState<Node<RbdNodeData> | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [topologyWarning, setTopologyWarning] = useState("");
   const [isBusy, setIsBusy] = useState(false);
 
   const selectedEntity = selectedNode?.data.raw;
@@ -67,17 +68,23 @@ function EditorContent() {
 
   const loadEditor = useCallback(async () => {
     setError("");
+    setTopologyWarning("");
     setIsBusy(true);
     try {
+      let topologyWarningMessage = "";
       const [blocks, gates, canvas, topology] = await Promise.all([
         listBlocks(system),
         listGates(system),
         getCanvas(system),
-        getTopology(system).catch(() => null),
+        getTopology(system).catch((err) => {
+          topologyWarningMessage = getErrorMessage(err);
+          return null;
+        }),
       ]);
       const flow = graphToFlow(blocks, gates, canvas, topology);
       setNodes(flow.nodes);
       setEdges(flow.edges);
+      setTopologyWarning(topologyWarningMessage);
       setStatus("Sistema carregado.");
     } catch (err) {
       setError(getErrorMessage(err));
@@ -159,9 +166,18 @@ function EditorContent() {
         </section>
 
         {error && <p className="form-error editor-message">{error}</p>}
+        {topologyWarning && !error && <p className="warning-message editor-message">{topologyWarning}</p>}
         {status && !error && <p className="status-message editor-message">{status}</p>}
 
         <div className="flow-shell">
+          {isBusy && <div className="canvas-state-pill">Carregando canvas...</div>}
+          {!isBusy && nodes.length === 0 && (
+            <div className="canvas-empty-state">
+              <p className="eyebrow">canvas vazio</p>
+              <h2>Nenhum bloco ou gate neste sistema</h2>
+              <p>Crie a topologia pela CLI por enquanto; a edicao visual entra na proxima fase.</p>
+            </div>
+          )}
           <ReactFlow
             nodes={nodes}
             edges={edges}

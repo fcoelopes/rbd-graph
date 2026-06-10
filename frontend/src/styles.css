@@ -135,7 +135,8 @@ p {
 }
 
 .form-error,
-.status-message {
+.status-message,
+.warning-message {
   border: 1px solid rgba(192, 57, 43, 0.45);
   border-radius: 8px;
   background: rgba(192, 57, 43, 0.12);
@@ -147,6 +148,12 @@ p {
   border-color: rgba(45, 158, 95, 0.45);
   background: rgba(45, 158, 95, 0.12);
   color: #a7e8c5;
+}
+
+.warning-message {
+  border-color: rgba(212, 146, 10, 0.48);
+  background: rgba(212, 146, 10, 0.12);
+  color: #f6d48a;
 }
 
 .auth-page {
@@ -547,12 +554,50 @@ p {
 }
 
 .flow-shell {
+  position: relative;
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
   background: #0c0e14;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.02), var(--shadow);
+}
+
+.canvas-state-pill {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 5;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: rgba(16, 20, 31, 0.86);
+  color: var(--text-code);
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.canvas-empty-state {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  z-index: 4;
+  width: min(420px, calc(100% - 40px));
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(21, 25, 37, 0.92);
+  box-shadow: var(--shadow);
+  padding: 22px;
+  text-align: center;
+}
+
+.canvas-empty-state h2 {
+  margin-bottom: 8px;
+}
+
+.canvas-empty-state p:last-child {
+  margin-bottom: 0;
+  color: var(--text-muted);
 }
 
 .react-flow__edge-path {
