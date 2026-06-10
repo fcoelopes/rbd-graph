@@ -50,7 +50,7 @@ function EditorContent() {
   const { id = "" } = useParams();
   const system = decodeURIComponent(id);
   const reactFlow = useReactFlow<RbdFlowNode, Edge>();
-  const setResult = useResultsStore((state) => state.setResult);
+  const { lastResult, setResult } = useResultsStore();
   const [nodes, setNodes, onNodesChange] = useNodesState<RbdFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selectedNode, setSelectedNode] = useState<Node<RbdNodeData> | null>(null);
@@ -61,6 +61,9 @@ function EditorContent() {
   const selectedEntity = selectedNode?.data.raw;
   const selectedBlock = selectedNode?.data.entityType === "block" ? (selectedEntity as Block) : null;
   const selectedGate = selectedNode?.data.entityType === "gate" ? (selectedEntity as Gate) : null;
+  const blockCount = nodes.filter((node) => node.data.entityType === "block").length;
+  const gateCount = nodes.filter((node) => node.data.entityType === "gate").length;
+  const reliability = reliabilityFromResult(lastResult);
 
   const loadEditor = useCallback(async () => {
     setError("");
@@ -139,6 +142,22 @@ function EditorContent() {
           <CanvasToolbar onSave={handleSave} onCalc={handleCalc} onSummary={handleSummary} isBusy={isBusy} />
         </header>
 
+        <section className="study-strip" aria-label="Contexto do estudo">
+          <div className="study-title">
+            <span className="study-badge">RBD</span>
+            <div>
+              <p className="eyebrow">alocacao de confiabilidade</p>
+              <h2>{system}</h2>
+            </div>
+          </div>
+          <div className="study-metrics">
+            <Metric label="R atual" value={reliability} tone={reliability === "-" ? "muted" : "normal"} />
+            <Metric label="R meta" value="95,00%" tone="target" />
+            <Metric label="Horizonte" value="1.000 h" tone="normal" />
+            <Metric label="Topologia" value={`${blockCount} blocos / ${gateCount} gates`} tone="muted" />
+          </div>
+        </section>
+
         {error && <p className="form-error editor-message">{error}</p>}
         {status && !error && <p className="status-message editor-message">{status}</p>}
 
@@ -168,4 +187,20 @@ function EditorContent() {
       </aside>
     </main>
   );
+}
+
+function Metric({ label, value, tone }: { label: string; value: string; tone: "normal" | "muted" | "target" }) {
+  return (
+    <div className={`metric-card metric-${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function reliabilityFromResult(result: unknown) {
+  if (!result || typeof result !== "object") return "-";
+  const data = result as Record<string, unknown>;
+  const value = data.R_sistema ?? data.R ?? (data.metrics as Record<string, unknown> | undefined)?.value;
+  return typeof value === "number" ? `${(value * 100).toFixed(2).replace(".", ",")}%` : "-";
 }
