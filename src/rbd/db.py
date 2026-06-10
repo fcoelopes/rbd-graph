@@ -56,6 +56,17 @@ def setup_constraints():
 def create_system(name: str):
     with session() as s:
         s.run("""
+            MATCH (stale:System {name: $name})
+            WHERE coalesce(stale.active, false) = false
+            WITH collect(stale) AS stale_systems,
+                 datetime() AS archived_at,
+                 timestamp() AS archived_ts
+            FOREACH (stale IN stale_systems |
+                SET stale.original_name = coalesce(stale.original_name, stale.name),
+                    stale.name          = $name + '__archived__' + toString(archived_ts) + '__' + toString(id(stale)),
+                    stale.active        = false,
+                    stale.archived_at   = archived_at
+            )
             CREATE (:System {
                 name:       $name,
                 active:     true,

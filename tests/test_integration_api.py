@@ -564,6 +564,9 @@ def test_system_queries_only_consider_active_systems(monkeypatch):
     exists_query, exists_params = captured[2]
 
     assert "active:     true" in create_query
+    assert "stale:System" in create_query
+    assert "coalesce(stale.active, false) = false" in create_query
+    assert "stale.name          = $name + '__archived__'" in create_query
     assert create_params["name"] == "S1"
     assert "coalesce(s.active, true) = true" in list_query
     assert "coalesce(s.active, true) = true" in exists_query
