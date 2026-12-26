@@ -4,7 +4,7 @@ models.py — Dataclasses internas e Pydantic models (request/response)
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
@@ -214,8 +214,26 @@ class CrowAMSAA:
 # PYDANTIC — REQUEST MODELS
 # ─────────────────────────────────────────────────────────────────────────────
 
-class SystemCreate(BaseModel):
+class _SystemName(BaseModel):
     name: str
+
+    @field_validator("name")
+    @classmethod
+    def name_required(cls, v: str) -> str:
+        name = v.strip()
+        if not name:
+            raise ValueError("Nome do sistema é obrigatório.")
+        if "/" in name:
+            raise ValueError("Nome do sistema não pode conter '/'.")
+        return name
+
+
+class SystemCreate(_SystemName):
+    pass
+
+
+class SystemUpdate(_SystemName):
+    pass
 
 
 class AuthRequest(BaseModel):
@@ -288,49 +306,141 @@ class BlockCreate(BaseModel):
 
     @model_validator(mode="after")
     def normalize_model_type(self) -> "BlockCreate":
-        if self.model_type == "repairable_crow":
-            self.repairable = True
-        if self.repairable and self.model_type is None:
-            self.model_type = "repairable_crow"
-        if self.model_type is None:
-            self.model_type = infer_block_model_type(
-                repairable=self.repairable,
-                repair_times=self.repair_times,
-            )
-        if self.failure_process is None:
-            self.failure_process = infer_failure_process(model_type=self.model_type)
-        if self.repair_process is None:
-            self.repair_process = infer_repair_process(
-                model_type=self.model_type,
-                repairable=self.repairable,
-                repair_times=self.repair_times,
-            )
-        if self.repairable and len(self.repair_times) < 2:
-            raise ValueError("Blocos reparáveis precisam de ao menos 2 repair_times.")
-        if self.repair_policy == "perfect_repair":
-            if self.repair_effectiveness_q not in (None, 0.0):
-                raise ValueError("perfect_repair exige repair_effectiveness_q = 0.")
-            self.repair_effectiveness_q = 0.0
-        elif self.repair_policy == "minimal_repair":
-            if self.repair_effectiveness_q not in (None, 1.0):
-                raise ValueError("minimal_repair exige repair_effectiveness_q = 1.")
-            self.repair_effectiveness_q = 1.0
-        elif self.repair_effectiveness_q is None or not 0.0 < self.repair_effectiveness_q < 1.0:
-            raise ValueError("Kijima exige repair_effectiveness_q em (0, 1).")
-        validate_block_semantics(
-            model_type=self.model_type,
-            failure_process=self.failure_process,
-            repair_process=self.repair_process,
-            repair_policy=self.repair_policy,
-            repair_effectiveness_q=self.repair_effectiveness_q,
-        )
+        _normalize_block_semantics(self, update=False)
         return self
+
+
+class BlockUpdate(BaseModel):
+    name:         str | None = None
+    model_type:   BlockModelType | None = None
+    failure_process: FailureProcess | None = None
+    repair_process:  RepairProcess | None = None
+    ttf:          list[float] = []
+    suspended:    list[float] = []
+    repairable:   bool        = False
+    repair_times: list[float] = []
+    repair_policy: RepairPolicy = "perfect_repair"
+    repair_effectiveness_q: float | None = None
+    feasibility:  float       = 0.5
+    r_max:        float       = 1.0
+    custo_pmm:    float | None = None
+    codigo_bom:   str | None   = None
+
+    @field_validator("name")
+    @classmethod
+    def name_valid(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        name = v.strip()
+        if not name:
+            raise ValueError("Nome do bloco é obrigatório.")
+        if "/" in name:
+            raise ValueError("Nome do bloco não pode conter '/'.")
+        return name
+
+    @field_validator("feasibility")
+    @classmethod
+    def feasibility_range(cls, v: float) -> float:
+        if not 0.0 <= v < 1.0:
+            raise ValueError("feasibility deve estar em [0, 1).")
+        return v
+
+    @field_validator("r_max")
+    @classmethod
+    def r_max_range(cls, v: float) -> float:
+        if not 0.0 < v <= 1.0:
+            raise ValueError("r_max deve estar em (0, 1].")
+        return v
+
+    @field_validator("ttf", "suspended", "repair_times")
+    @classmethod
+    def positive_times(cls, v: list[float]) -> list[float]:
+        if any(x <= 0 for x in v):
+            raise ValueError("Todos os tempos devem ser > 0.")
+        return v
+
+    @field_validator("repair_effectiveness_q")
+    @classmethod
+    def repair_effectiveness_q_range(cls, v: float | None) -> float | None:
+        if v is not None and not 0.0 <= v <= 1.0:
+            raise ValueError("repair_effectiveness_q deve estar em [0, 1].")
+        return v
+
+    @model_validator(mode="after")
+    def normalize_model_type(self) -> "BlockUpdate":
+        _normalize_block_semantics(self, update=True)
+        return self
+
+
+def _normalize_block_semantics(block: BlockCreate | BlockUpdate, *, update: bool) -> None:
+    if block.model_type == "repairable_crow":
+        block.repairable = True
+    if block.repairable and block.model_type is None:
+        block.model_type = "repairable_crow"
+    if block.model_type is None:
+        block.model_type = infer_block_model_type(
+            repairable=block.repairable, repair_times=block.repair_times,
+        )
+    if update or block.failure_process is None:
+        block.failure_process = infer_failure_process(model_type=block.model_type)
+    if update or block.repair_process is None:
+        block.repair_process = infer_repair_process(
+            model_type=block.model_type,
+            repairable=block.repairable,
+            repair_times=block.repair_times,
+        )
+    if block.repairable and len(block.repair_times) < 2:
+        raise ValueError("Blocos reparáveis precisam de ao menos 2 repair_times.")
+    if update and block.ttf and len(block.ttf) < 2:
+        raise ValueError("Mínimo 2 TTFs para ajuste.")
+    if block.repair_policy == "perfect_repair":
+        if block.repair_effectiveness_q not in (None, 0.0):
+            raise ValueError("perfect_repair exige repair_effectiveness_q = 0.")
+        block.repair_effectiveness_q = 0.0
+    elif block.repair_policy == "minimal_repair":
+        if block.repair_effectiveness_q not in (None, 1.0):
+            raise ValueError("minimal_repair exige repair_effectiveness_q = 1.")
+        block.repair_effectiveness_q = 1.0
+    elif block.repair_effectiveness_q is None or not 0.0 < block.repair_effectiveness_q < 1.0:
+        raise ValueError("Kijima exige repair_effectiveness_q em (0, 1).")
+    validate_block_semantics(
+        model_type=block.model_type,
+        failure_process=block.failure_process,
+        repair_process=block.repair_process,
+        repair_policy=block.repair_policy,
+        repair_effectiveness_q=block.repair_effectiveness_q,
+    )
 
 
 class GateCreate(BaseModel):
     name: str
     type: Literal["series", "parallel", "koon"]
     k:    int = 1
+
+    @field_validator("k")
+    @classmethod
+    def k_positive(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("k deve ser >= 1.")
+        return v
+
+
+class GateUpdate(BaseModel):
+    name: str | None = None
+    type: Literal["series", "parallel", "koon"]
+    k:    int = 1
+
+    @field_validator("name")
+    @classmethod
+    def name_valid(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        name = v.strip()
+        if not name:
+            raise ValueError("Nome do gate é obrigatório.")
+        if "/" in name:
+            raise ValueError("Nome do gate não pode conter '/'.")
+        return name
 
     @field_validator("k")
     @classmethod
@@ -349,10 +459,26 @@ class GateConnectRequest(BaseModel):
     target_type: Literal["gate", "system"]
 
 
+class GateInsertAfterRequest(BaseModel):
+    gate: str
+
+
+class SystemConnectRequest(BaseModel):
+    gate: str
+
+
 class FailureModeCreate(BaseModel):
     name:      str
     ttf:       list[float]
     suspended: list[float] = []   # right-censored externos ao modo
+
+
+def _validate_append_ttf(v: list[float]) -> list[float]:
+    if not v:
+        raise ValueError("Informe ao menos 1 TTF para acrescentar.")
+    if any(x <= 0 for x in v):
+        raise ValueError("Todos os TTFs devem ser > 0.")
+    return v
 
 
 class FailureModeAppend(BaseModel):
@@ -361,11 +487,7 @@ class FailureModeAppend(BaseModel):
     @field_validator("ttf")
     @classmethod
     def ttf_valid(cls, v: list[float]) -> list[float]:
-        if not v:
-            raise ValueError("Informe ao menos 1 TTF para acrescentar.")
-        if any(x <= 0 for x in v):
-            raise ValueError("Todos os TTFs devem ser > 0.")
-        return v
+        return _validate_append_ttf(v)
 
 
 class BlockTTFAppend(BaseModel):
@@ -374,11 +496,7 @@ class BlockTTFAppend(BaseModel):
     @field_validator("ttf")
     @classmethod
     def ttf_valid(cls, v: list[float]) -> list[float]:
-        if not v:
-            raise ValueError("Informe ao menos 1 TTF para acrescentar.")
-        if any(x <= 0 for x in v):
-            raise ValueError("Todos os TTFs devem ser > 0.")
-        return v
+        return _validate_append_ttf(v)
 
 
 class CanvasPayload(BaseModel):
@@ -400,6 +518,7 @@ class CanvasPayload(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────────
 
 class SystemResponse(BaseModel):
+    id: str
     name: str
 
 
@@ -431,8 +550,6 @@ class BlockResponse(BaseModel):
                 repair_times=self.repair_times,
             )
         return self
-
-
 
 
 class BlockFeasibilityUpdate(BaseModel):
@@ -468,6 +585,7 @@ class FailureModeResponse(BaseModel):
 class FailureModeCalcResult(BaseModel):
     name:       str
     dist:       str
+    fit_method: str = "MLE"
     R_t:        float
     aicc_table: list[AICcEntry]
     ad_warn:    bool
@@ -503,6 +621,7 @@ class BlockCalcResult(BaseModel):
     repair_process:  RepairProcess | None = None
     repairable:    bool = False
     dist:          str
+    fit_method:    str = "MLE"
     R_t:           float
     aicc_table:    list[AICcEntry]
     ad_warn:       bool
@@ -641,7 +760,7 @@ class BlockAllocationResult(BaseModel):
     R_target:    float   # R(t) necessário para atingir a meta
     delta_R:     float   # R_target - R_current (ganho necessário)
     feasibility: float   # dificuldade de melhoria (0-1)
-    cost:        float   # C_i(R_target) — custo normalizado
+    cost:        float   # C_i(R_target) — índice de custo normalizado, não monetário
     ib:          float   # Importância de Birnbaum em t
 
 
@@ -651,7 +770,7 @@ class OptimizeResponse(BaseModel):
     R_current:    float
     R_target:     float
     R_achieved:   float   # R_sys resultante da solução ótima
-    total_cost:   float
+    total_cost:   float   # soma dos índices normalizados; não representa moeda
     blocks:       list[BlockAllocationResult]
     feasible:     bool    # True se a meta é atingível
 

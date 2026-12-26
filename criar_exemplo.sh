@@ -1214,9 +1214,9 @@ run_cenario_13() {
     echo "$SUBSEP"
     rbd simulate "$SYS" \
         --T 5000 \
-        --n-sim 10000 \
-        --n-points 25 \
-        --workers 1 \
+        --n-sim 100000 \
+        --n-points 50 \
+        --workers 5 \
         --seed 42
 
     echo ""

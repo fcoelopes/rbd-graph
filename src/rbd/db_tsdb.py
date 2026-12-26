@@ -210,13 +210,19 @@ def load_system_series(
     Retorna a série temporal de todos os blocos de um sistema para uma métrica.
     Útil para BOCPD e análise comparativa.
     """
-    cols_allowed = {
-        "R_componente", "R_equipamento", "R_sistema",
-        "criticality_importance", "birnbaum_importance",
-        "beta_crow", "mttf", "hazard_t",
+    metric_columns = {
+        "R_componente": "R_componente",
+        "R_equipamento": "R_equipamento",
+        "R_sistema": "R_sistema",
+        "criticality_importance": "criticality_importance",
+        "birnbaum_importance": "birnbaum_importance",
+        "beta_crow": "beta_crow",
+        "mttf": "mttf",
+        "hazard_t": "hazard_t",
     }
-    if metric not in cols_allowed:
-        raise ValueError(f"Métrica '{metric}' não permitida. Use: {cols_allowed}")
+    column = metric_columns.get(metric)
+    if column is None:
+        raise ValueError(f"Métrica '{metric}' não permitida. Use: {set(metric_columns)}")
 
     try:
         with _conn() as conn:
@@ -224,7 +230,7 @@ def load_system_series(
                 return None
             with conn.cursor() as cur:
                 cur.execute(f"""
-                    SELECT time, block, {metric}
+                    SELECT time, block, {column}
                     FROM snapshots
                     WHERE system = %s
                     ORDER BY time ASC

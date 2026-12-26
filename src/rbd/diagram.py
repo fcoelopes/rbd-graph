@@ -15,10 +15,12 @@ Layout adaptativo:
 """
 from __future__ import annotations
 
-import math
 from html import escape
 from dataclasses import dataclass, field
-from typing import Any
+
+from rbd.reliability_palette import (
+    GREEN, YELLOW, RED, FILL_GREEN, FILL_YELLOW, FILL_RED, reliability_colors,
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -35,12 +37,12 @@ MARGIN       = 48    # margem externa do diagrama
 RAIL_H       = 16    # altura das linhas de barramento paralelo acima/abaixo
 
 # Cores por faixa de R(t)
-COLOR_GREEN  = "#2d9e5f"
-COLOR_YELLOW = "#d4920a"
-COLOR_RED    = "#c0392b"
-COLOR_FILL_G = "#e8f7ef"
-COLOR_FILL_Y = "#fef9e7"
-COLOR_FILL_R = "#fdecea"
+COLOR_GREEN  = GREEN
+COLOR_YELLOW = YELLOW
+COLOR_RED    = RED
+COLOR_FILL_G = FILL_GREEN
+COLOR_FILL_Y = FILL_YELLOW
+COLOR_FILL_R = FILL_RED
 COLOR_WIRE   = "#4a5568"
 COLOR_GATE   = "#6b7280"
 COLOR_SYS    = "#1e3a5f"
@@ -48,13 +50,7 @@ COLOR_SYS    = "#1e3a5f"
 
 def _r_color(r: float) -> tuple[str, str]:
     """Retorna (stroke_color, fill_color) para um dado R(t)."""
-    if r >= 0.90:
-        return COLOR_GREEN, COLOR_FILL_G
-    elif r >= 0.70:
-        return COLOR_YELLOW, COLOR_FILL_Y
-    else:
-        return COLOR_RED, COLOR_FILL_R
-
+    return reliability_colors(r)
 
 def _dist_short(dist_str: str) -> str:
     """Abrevia o nome da distribuição para caber no box."""
@@ -298,7 +294,7 @@ def _render_block(node: LayoutNode, lines: list[str], t: float) -> None:
     lines.append(
         f'<text x="{mx:.1f}" y="{y - 8:.1f}" '
         f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
-        f'font-size="10" font-weight="700" fill="{COLOR_SYS}">'
+        f'font-size="13" font-weight="700" fill="{COLOR_SYS}">'
         f'{name_display}</text>'
     )
 
@@ -321,7 +317,7 @@ def _render_block(node: LayoutNode, lines: list[str], t: float) -> None:
         lines.append(
             f'<text x="{mx:.1f}" y="{yy:.1f}" '
             f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
-            f'font-size="10" font-weight="600" fill="#4a5568">{part}</text>'
+            f'font-size="12" font-weight="600" fill="#4a5568">{part}</text>'
         )
 
     # Métricas abaixo do retângulo
@@ -337,14 +333,14 @@ def _render_block(node: LayoutNode, lines: list[str], t: float) -> None:
     lines.append(
         f'<text x="{mx:.1f}" y="{my0:.1f}" '
         f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
-        f'font-size="9" fill="#4a5568">{metric_label}</text>'
+        f'font-size="11" fill="#4a5568">{metric_label}</text>'
     )
 
     r_label = escape(f"R({t:.0f}h) = {node.R_t*100:.2f}%")
     lines.append(
         f'<text x="{mx:.1f}" y="{my0 + 14:.1f}" '
         f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
-        f'font-size="9" font-weight="600" fill="{stroke}">{r_label}</text>'
+        f'font-size="11" font-weight="600" fill="{stroke}">{r_label}</text>'
     )
 
 
@@ -417,7 +413,7 @@ def _render_parallel(node: LayoutNode, lines: list[str], t: float) -> None:
         lines.append(
             f'<text x="{lx:.1f}" y="{ly:.1f}" '
             f'text-anchor="end" font-family="\'IBM Plex Mono\', monospace" '
-            f'font-size="9" fill="{COLOR_GATE}">{node.k}/n</text>'
+            f'font-size="11" fill="{COLOR_GATE}">{node.k}/n</text>'
         )
 
     # Renderiza cada filho com fios horizontais
@@ -442,11 +438,11 @@ def _render_parallel(node: LayoutNode, lines: list[str], t: float) -> None:
 def _render_legend(lines: list[str], x: float, y: float, R_sys: float, t: float,
                    system_name: str) -> float:
     """Renderiza legenda de cores e info do sistema. Retorna altura usada."""
-    lh = 18
-    pad = 12
+    lh = 24
+    pad = 16
 
     # Fundo da legenda
-    legend_w = 300
+    legend_w = 390
     legend_h = lh * 5 + pad * 2
     lines.append(
         f'<rect x="{x:.1f}" y="{y:.1f}" width="{legend_w}" height="{legend_h:.1f}" '
@@ -456,14 +452,14 @@ def _render_legend(lines: list[str], x: float, y: float, R_sys: float, t: float,
     ty = y + pad + lh * 0.7
     lines.append(
         f'<text x="{x + pad:.1f}" y="{ty:.1f}" '
-        f'font-family="\'IBM Plex Mono\', monospace" font-size="10" '
+        f'font-family="\'IBM Plex Mono\', monospace" font-size="15" '
         f'font-weight="700" fill="{COLOR_SYS}">Sistema: {escape(system_name)}</text>'
     )
     ty += lh
     stroke_sys, _ = _r_color(R_sys)
     lines.append(
         f'<text x="{x + pad:.1f}" y="{ty:.1f}" '
-        f'font-family="\'IBM Plex Mono\', monospace" font-size="10" '
+        f'font-family="\'IBM Plex Mono\', monospace" font-size="15" '
         f'fill="{stroke_sys}">R_sistema(t={t:.0f}h) = {R_sys*100:.2f}%</text>'
     )
     ty += lh * 1.3
@@ -480,12 +476,345 @@ def _render_legend(lines: list[str], x: float, y: float, R_sys: float, t: float,
         )
         lines.append(
             f'<text x="{x + pad + 18:.1f}" y="{ty:.1f}" '
-            f'font-family="\'IBM Plex Mono\', monospace" font-size="9" '
+            f'font-family="\'IBM Plex Mono\', monospace" font-size="14" '
             f'fill="#374151">{escape(label)}</text>'
         )
         ty += lh
 
     return legend_h
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RENDERIZAÇÃO A PARTIR DO CANVAS SALVO
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _num(value, fallback: float) -> float:
+    return float(value) if isinstance(value, (int, float)) else fallback
+
+
+def _node_pos(node: dict) -> tuple[float, float]:
+    pos = node.get("position") if isinstance(node.get("position"), dict) else {}
+    return _num(pos.get("x"), 0.0), _num(pos.get("y"), 0.0)
+
+
+def _node_size(node: dict, default_w: float, default_h: float) -> tuple[float, float]:
+    style = node.get("style") if isinstance(node.get("style"), dict) else {}
+    return _num(style.get("width"), default_w), _num(style.get("height"), default_h)
+
+
+def _node_label(node: dict) -> str:
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    return str(data.get("label") or node.get("id") or "")
+
+
+def _node_entity_type(node: dict) -> str:
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    return str(data.get("entityType") or "")
+
+
+def _gate_type(raw: dict, gate_name: str) -> str:
+    gate = (raw.get("gates") or {}).get(gate_name) or {}
+    gate_type = gate.get("type") or "gate"
+    if gate_type == "koon":
+        return f"{gate.get('k', 1)}/N"
+    return str(gate_type).upper()
+
+
+def _canvas_bounds(nodes: list[dict]) -> tuple[float, float, float, float]:
+    if not nodes:
+        return 0.0, 0.0, 900.0, 520.0
+    min_x, min_y, max_x, max_y = float("inf"), float("inf"), float("-inf"), float("-inf")
+    for node in nodes:
+        entity = _node_entity_type(node)
+        default_w, default_h = (420.0, 240.0) if entity == "system" else ((240.0, 126.0) if entity == "gate" else (160.0, 84.0))
+        x, y = _node_pos(node)
+        w, h = _node_size(node, default_w, default_h)
+        min_x = min(min_x, x)
+        min_y = min(min_y, y)
+        max_x = max(max_x, x + w)
+        max_y = max(max_y, y + h)
+    return min_x, min_y, max_x, max_y
+
+
+def _endpoint(node: dict, side: str, offset_x: float, offset_y: float) -> tuple[float, float]:
+    entity = _node_entity_type(node)
+    default_w, default_h = (420.0, 240.0) if entity == "system" else ((240.0, 126.0) if entity == "gate" else (160.0, 84.0))
+    x, y = _node_pos(node)
+    w, h = _node_size(node, default_w, default_h)
+    x -= offset_x
+    y -= offset_y
+    if side == "left":
+        return x, y + h / 2
+    return x + w, y + h / 2
+
+
+def _render_canvas_block(lines: list[str], node: dict, metrics: dict[str, dict], t: float,
+                         offset_x: float, offset_y: float) -> None:
+    name = _node_label(node)
+    x, y = _node_pos(node)
+    w, h = _node_size(node, 160.0, 84.0)
+    x -= offset_x
+    y -= offset_y
+    m = metrics.get(name, {})
+    r_value = float(m.get("R_t", 1.0))
+    stroke, fill = _r_color(r_value)
+    title_h = 32
+
+    lines.append(
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="7" '
+        f'fill="{fill}" stroke="{stroke}" stroke-width="2.3"/>'
+    )
+    lines.append(
+        f'<line x1="{x:.1f}" y1="{y + title_h:.1f}" x2="{x + w:.1f}" y2="{y + title_h:.1f}" '
+        f'stroke="#cbd5e1" stroke-width="1.2"/>'
+    )
+    lines.append(
+        f'<text x="{x + 14:.1f}" y="{y + 22:.1f}" font-size="17" font-weight="700" '
+        f'fill="{COLOR_SYS}">{escape(name)}</text>'
+    )
+    dist = escape(_dist_short(str(m.get("dist_str") or "non_repairable")))
+    lines.append(
+        f'<text x="{x + 14:.1f}" y="{y + 52:.1f}" font-size="13" fill="#334155">{dist}</text>'
+    )
+    metric = f"MTTF {float(m.get('mttf') or 0):,.0f} h".replace(",", ".") if m.get("mttf") else "MTTF —"
+    lines.append(
+        f'<text x="{x + 14:.1f}" y="{y + 70:.1f}" font-size="12" fill="#475569">{escape(metric)}</text>'
+    )
+    lines.append(
+        f'<text x="{x + w - 14:.1f}" y="{y + 70:.1f}" text-anchor="end" font-size="12" '
+        f'font-weight="700" fill="{stroke}">R({t:.0f}h) {r_value*100:.1f}%</text>'
+    )
+
+
+def _render_canvas_gate(lines: list[str], node: dict, raw: dict, offset_x: float, offset_y: float) -> None:
+    name = _node_label(node)
+    gate_name = name or str(node.get("id", "")).split(":", 1)[-1]
+    x, y = _node_pos(node)
+    w, h = _node_size(node, 240.0, 126.0)
+    x -= offset_x
+    y -= offset_y
+    header_h = 38
+    lines.append(
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="8" '
+        f'fill="#f8fafc" stroke="#5b86ff" stroke-width="2.2"/>'
+    )
+    lines.append(
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{header_h:.1f}" rx="8" '
+        f'fill="#e9f1ff" stroke="none"/>'
+    )
+    lines.append(
+        f'<line x1="{x:.1f}" y1="{y + header_h:.1f}" x2="{x + w:.1f}" y2="{y + header_h:.1f}" '
+        f'stroke="#5b86ff" stroke-width="1.4"/>'
+    )
+    lines.append(
+        f'<text x="{x + 14:.1f}" y="{y + 24:.1f}" font-size="14" fill="#475569">{escape(_gate_type(raw, gate_name))}</text>'
+    )
+    lines.append(
+        f'<text x="{x + w - 14:.1f}" y="{y + 24:.1f}" text-anchor="end" font-size="14" '
+        f'font-weight="700" fill="{COLOR_SYS}">{escape(gate_name)}</text>'
+    )
+
+
+def _render_canvas_system(lines: list[str], node: dict, offset_x: float, offset_y: float) -> None:
+    label = _node_label(node)
+    x, y = _node_pos(node)
+    w, h = _node_size(node, 420.0, 240.0)
+    x -= offset_x
+    y -= offset_y
+    header_h = 46
+    lines.append(
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="10" '
+        f'fill="#f4fbf7" stroke="{COLOR_GREEN}" stroke-width="2.4"/>'
+    )
+    lines.append(
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{header_h:.1f}" rx="10" '
+        f'fill="#e7f7ee" stroke="none"/>'
+    )
+    lines.append(
+        f'<line x1="{x:.1f}" y1="{y + header_h:.1f}" x2="{x + w:.1f}" y2="{y + header_h:.1f}" '
+        f'stroke="{COLOR_GREEN}" stroke-width="1.4"/>'
+    )
+    lines.append(
+        f'<text x="{x + 18:.1f}" y="{y + 29:.1f}" font-size="15" fill="{COLOR_GREEN}">SISTEMA</text>'
+    )
+    lines.append(
+        f'<text x="{x + w - 18:.1f}" y="{y + 29:.1f}" text-anchor="end" font-size="15" '
+        f'font-weight="700" fill="{COLOR_SYS}">{escape(label)}</text>'
+    )
+
+
+def generate_rbd_svg_from_canvas(
+    system_name: str,
+    raw: dict,
+    canvas: dict,
+    t: float,
+    metrics: dict[str, dict],
+    R_sys: float = 1.0,
+) -> str | None:
+    nodes = [node for node in (canvas.get("nodes") or []) if isinstance(node, dict)]
+    edges = [edge for edge in (canvas.get("edges") or []) if isinstance(edge, dict)]
+    drawable = [node for node in nodes if _node_entity_type(node) in {"system", "gate", "block", "systemRef"}]
+    if not drawable:
+        return None
+
+    min_x, min_y, max_x, max_y = _canvas_bounds(drawable)
+    offset_x = min_x - MARGIN
+    offset_y = min_y - MARGIN
+    legend_h_est = 170
+    canvas_w = max_x - min_x + MARGIN * 2
+    canvas_h = max_y - min_y + MARGIN * 2 + legend_h_est
+    lines: list[str] = [
+        f'<svg width="{canvas_w:.0f}" height="{canvas_h:.0f}" viewBox="0 0 {canvas_w:.0f} {canvas_h:.0f}" '
+        f'xmlns="http://www.w3.org/2000/svg" style="background:#ffffff;font-family:Arial,Helvetica,sans-serif">',
+        '<rect width="100%" height="100%" fill="#ffffff"/>',
+        f'<text x="{MARGIN:.1f}" y="{MARGIN * 0.65:.1f}" font-size="18" font-weight="700" fill="{COLOR_SYS}">'
+        f'RBD — {escape(system_name)}</text>',
+    ]
+
+    node_by_id = {str(node.get("id")): node for node in drawable}
+
+    for node in drawable:
+        if _node_entity_type(node) == "system":
+            _render_canvas_system(lines, node, offset_x, offset_y)
+
+    for edge in edges:
+        source = node_by_id.get(str(edge.get("source")))
+        target = node_by_id.get(str(edge.get("target")))
+        if not source or not target:
+            continue
+        x1, y1 = _endpoint(source, "right", offset_x, offset_y)
+        x2, y2 = _endpoint(target, "left", offset_x, offset_y)
+        mid_x = (x1 + x2) / 2
+        lines.append(
+            f'<path d="M {x1:.1f} {y1:.1f} L {mid_x:.1f} {y1:.1f} L {mid_x:.1f} {y2:.1f} L {x2:.1f} {y2:.1f}" '
+            f'fill="none" stroke="{COLOR_WIRE}" stroke-width="2.2"/>'
+        )
+
+    for node in drawable:
+        if _node_entity_type(node) == "gate":
+            _render_canvas_gate(lines, node, raw, offset_x, offset_y)
+
+    for node in drawable:
+        if _node_entity_type(node) == "block":
+            _render_canvas_block(lines, node, metrics, t, offset_x, offset_y)
+
+    _render_legend(lines, MARGIN, max_y - min_y + MARGIN + 24, R_sys, t, system_name)
+    lines.append("</svg>")
+    return "\n".join(lines)
+
+
+def raw_ordered_by_canvas(raw: dict, canvas: dict) -> dict | None:
+    """Monta uma visão lógica limpa seguindo a ordem visual dos gates no canvas.
+
+    O canvas usa gates como contêineres encadeados horizontalmente. No grafo de
+    cálculo, uma ligação gate->gate aparece como entrada de outro gate, o que é
+    correto para o motor, mas não representa bem a intenção visual do editor no
+    relatório. Esta rotina preserva os blocos locais de cada gate e ordena os
+    gates como uma cadeia em série para o SVG.
+    """
+    nodes = [node for node in (canvas.get("nodes") or []) if isinstance(node, dict)]
+    if not nodes:
+        return None
+
+    raw_gates = raw.get("gates") or {}
+    gate_nodes = [
+        node for node in nodes
+        if _node_entity_type(node) == "gate" and str(node.get("id", "")).startswith("gate:")
+    ]
+    if not gate_nodes:
+        return None
+
+    gate_nodes.sort(key=lambda node: (_node_pos(node)[0], _node_pos(node)[1], _node_label(node)))
+    gate_order = [str(node.get("id", "")).split(":", 1)[1] for node in gate_nodes]
+    gate_order = [name for name in gate_order if name in raw_gates]
+    if not gate_order:
+        return None
+
+    raw_blocks_by_name: dict[str, dict] = {}
+    raw_systems_by_name: dict[str, dict] = {}
+    for gate in raw_gates.values():
+        for child in gate.get("children", []):
+            if not isinstance(child, dict):
+                continue
+            child_name = child.get("name")
+            if not child_name:
+                continue
+            if child.get("kind") == "block":
+                raw_blocks_by_name[str(child_name)] = child
+            elif child.get("kind") == "system":
+                raw_systems_by_name[str(child_name)] = child
+
+    local_children: dict[str, list[dict]] = {name: [] for name in gate_order}
+    for node in nodes:
+        entity = _node_entity_type(node)
+        parent_id = str(node.get("parentId") or "")
+        if not parent_id.startswith("gate:"):
+            continue
+        gate_name = parent_id.split(":", 1)[1]
+        if gate_name not in local_children:
+            continue
+        name = _node_label(node)
+        if not name:
+            continue
+        if entity == "block":
+            child = dict(raw_blocks_by_name.get(name, {"kind": "block", "name": name}))
+            child["_x"] = _node_pos(node)[0]
+            child["_y"] = _node_pos(node)[1]
+            local_children[gate_name].append(child)
+        elif entity == "systemRef":
+            child = dict(raw_systems_by_name.get(name, {"kind": "system", "name": name}))
+            child["_x"] = _node_pos(node)[0]
+            child["_y"] = _node_pos(node)[1]
+            local_children[gate_name].append(child)
+
+    synthetic_gates: dict[str, dict] = {}
+    visible_gate_order: list[str] = []
+    for gate_name in gate_order:
+        gate = raw_gates[gate_name]
+        children = local_children.get(gate_name, [])
+        if gate.get("type") == "series":
+            children.sort(key=lambda child: (child.get("_x", 0), child.get("_y", 0), child.get("name", "")))
+        else:
+            children.sort(key=lambda child: (child.get("_y", 0), child.get("_x", 0), child.get("name", "")))
+        clean_children = [
+            {key: value for key, value in child.items() if not key.startswith("_")}
+            for child in children
+        ]
+        if not clean_children:
+            continue
+        visible_gate_order.append(gate_name)
+        synthetic_gates[gate_name] = {
+            "name": gate_name,
+            "type": gate.get("type", "series"),
+            "k": gate.get("k", 1),
+            "children": clean_children,
+        }
+
+    if not visible_gate_order:
+        return None
+
+    if len(visible_gate_order) == 1:
+        root_name = visible_gate_order[0]
+        return {
+            "root_gate": {
+                "name": root_name,
+                "type": synthetic_gates[root_name].get("type", "series"),
+                "k": synthetic_gates[root_name].get("k", 1),
+            },
+            "gates": synthetic_gates,
+        }
+
+    root_name = "__CANVAS_SERIES__"
+    synthetic_gates[root_name] = {
+        "name": root_name,
+        "type": "series",
+        "k": 1,
+        "children": [{"kind": "gate", "name": gate_name} for gate_name in visible_gate_order],
+    }
+    return {
+        "root_gate": {"name": root_name, "type": "series", "k": 1},
+        "gates": synthetic_gates,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -551,7 +880,7 @@ def generate_rbd_svg(
     # Título
     lines.append(
         f'<text x="{MARGIN:.1f}" y="{MARGIN * 0.65:.1f}" '
-        f'font-family="\'IBM Plex Mono\', monospace" font-size="14" '
+        f'font-family="\'IBM Plex Mono\', monospace" font-size="17" '
         f'font-weight="700" fill="{COLOR_SYS}">'
         f'RBD — {escape(system_name)}'
         f'</text>'
@@ -593,6 +922,49 @@ def generate_rbd_svg(
 
     lines.append("</svg>")
     return "\n".join(lines)
+
+
+def generate_rbd_detail_svgs(
+    system_name: str,
+    raw: dict,
+    t: float,
+    metrics: dict[str, dict],
+) -> list[tuple[str, str]]:
+    """Gera diagramas ampliados para os gates imediatamente abaixo da raiz.
+
+    A visão geral pode ficar muito larga em sistemas com muitos subsistemas em
+    série. Cada detalhe mantém a topologia real do gate, mas usa uma página
+    própria no relatório, evitando reduzir os blocos até ficarem ilegíveis.
+    """
+    gates = raw.get("gates") or {}
+    root_name = (raw.get("root_gate") or {}).get("name")
+    root = gates.get(root_name) if root_name else None
+    if not root:
+        return []
+
+    details: list[tuple[str, str]] = []
+    r_by_name = {name: float(data.get("R_t", 1.0)) for name, data in metrics.items()}
+    for child in root.get("children") or []:
+        if child.get("kind") != "gate" or child.get("name") not in gates:
+            continue
+        gate_name = child["name"]
+        detail_raw = {
+            "root_gate": {
+                "name": gate_name,
+                "type": gates[gate_name].get("type", "series"),
+                "k": gates[gate_name].get("k", 1),
+            },
+            "gates": gates,
+        }
+        tree = _build_layout_tree(detail_raw)
+        _enrich_tree(tree, metrics)
+        detail_r = _eval_rbd_from_layout(tree, r_by_name)
+        label = gate_name.replace("_", " ")
+        details.append((
+            label,
+            generate_rbd_svg(f"{system_name} — {label}", detail_raw, t, metrics, detail_r),
+        ))
+    return details
 
 
 
@@ -677,11 +1049,11 @@ def collect_diagram_metrics(raw: dict, t: float) -> tuple[dict[str, dict], float
     from rbd.engine import build_tree_analytic, _collect_nodes, _mttf
 
     root    = build_tree_analytic(raw)
-    dominant = root._dominant_type()
     all_nr, all_r = [], []
     _collect_nodes(root, all_nr, all_r)
+    dominant = "mixed" if all_nr and all_r else ("r" if all_r else "nr")
 
-    R_sys = root.A() if dominant == "r" else root.R(t)
+    R_sys = root.A(t) if dominant == "mixed" else (root.A() if dominant == "r" else root.R(t))
     F_sys = 1.0 - R_sys
     metrics: dict[str, dict] = {}
 

@@ -10,7 +10,7 @@ from rbd.engine import (
     BlockNode, GateNode, RepairableBlockNode, FailureModeNode,
     _birnbaum, _birnbaum_avail, _bx_life, _event_space,
     _koon_binomial, _all_identical, _mttf, build_tree, build_tree_ram, calc,
-    fit_crow_amsaa,
+    fit_best, fit_crow_amsaa,
 )
 from rbd.models import Distribution, CrowAMSAA
 
@@ -35,6 +35,26 @@ def make_gate(gate_type: str, children: list, k: int = 1) -> GateNode:
     g = GateNode(name="G", gate_type=gate_type, k=k)
     g.children = children
     return g
+
+
+def test_optimize_high_target_returns_only_constraint_satisfying_solution(monkeypatch):
+    """Regressão: objetivo exponencial não pode devolver solução inválida como ótima."""
+    from rbd import engine
+
+    blocks = [
+        make_exp_block("B1", 0.0057, feasibility=0.5, r_max=1.0),
+        make_exp_block("B2", 0.00075, feasibility=0.5, r_max=1.0),
+        make_exp_block("B3", 0.00157, feasibility=0.5, r_max=1.0),
+    ]
+    root = make_gate("series", blocks)
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: root)
+
+    result = engine.optimize_allocation("S", {}, t=150.0, R_target=0.98)
+
+    assert result.feasible
+    assert result.R_achieved >= 0.98 - 1e-6
+    assert math.isfinite(result.total_cost)
+    assert result.total_cost == pytest.approx(sum(block.cost for block in result.blocks))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -65,6 +85,14 @@ class TestDistribution:
         ts = [0, 100, 500, 1000, 5000, 10000]
         rs = [d.R(t) for t in ts]
         assert all(rs[i] >= rs[i+1] for i in range(len(rs)-1))
+
+    def test_reliasoft_life_data_example_uses_mle_weibull_fit(self):
+        ttf = [2145, 3031, 3373, 3847, 4347, 4624, 5381, 5568, 6591, 7171, 7765, 8893]
+        dist, _, _ = fit_best(ttf)
+
+        assert dist.dist_type == "weibull"
+        assert dist.params["beta"] == pytest.approx(2.9169, abs=0.0001)
+        assert dist.params["eta"] == pytest.approx(5878.84, abs=0.01)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -142,6 +170,50 @@ class TestParallel:
         gate   = make_gate("parallel", blocks)
         assert abs(gate.R(t) - expected) < 1e-10
 
+    def test_composed_pump_systems_as_parallel_equipment(self):
+        """
+        Um equipamento maior pode usar subsistemas já expandidos como gates filhos.
+        Exemplo: Bomba A 1oo1 + Bomba B 1oo1 em paralelo no pacote.
+        """
+        raw = {
+            "root_gate": {"name": "Pacote/G_PAR", "type": "parallel", "k": 1},
+            "gates": {
+                "Pacote/G_PAR": {
+                    "name": "Pacote/G_PAR",
+                    "type": "parallel",
+                    "k": 1,
+                    "children": [
+                        {"kind": "gate", "name": "Bomba A/G_ROOT"},
+                        {"kind": "gate", "name": "Bomba B/G_ROOT"},
+                    ],
+                },
+                "Bomba A/G_ROOT": {
+                    "name": "Bomba A/G_ROOT",
+                    "type": "series",
+                    "k": 1,
+                    "children": [
+                        {"kind": "block", "name": "Bomba A/Motor", "ttf": [100, 200, 300, 400]},
+                    ],
+                },
+                "Bomba B/G_ROOT": {
+                    "name": "Bomba B/G_ROOT",
+                    "type": "series",
+                    "k": 1,
+                    "children": [
+                        {"kind": "block", "name": "Bomba B/Motor", "ttf": [120, 220, 320, 420]},
+                    ],
+                },
+            },
+        }
+
+        root = build_tree(raw)
+        t = 100.0
+        r_a = root.children[0].R(t)
+        r_b = root.children[1].R(t)
+        expected = 1.0 - (1.0 - r_a) * (1.0 - r_b)
+
+        assert root.R(t) == pytest.approx(expected)
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 4. k-OUT-OF-n — binomial vs Event Space
@@ -198,6 +270,7 @@ class TestKoon:
         rs = [0.91, 0.73, 0.82, 0.66, 0.95]
         k = 3
         expected = 0.0
+        # Enumeração exponencial apenas para este caso pequeno (n <= 10).
         for mask in range(1 << len(rs)):
             if bin(mask).count("1") >= k:
                 p = 1.0
@@ -355,13 +428,7 @@ class TestExemplosAulas:
         blocks = []
         for i, R in enumerate(reliabilities):
             b = BlockNode(name=f"B{i+1}", ttf=[])
-            # λ=0 seria infinito; usamos t=1 e λ tal que e^{-λ}=R → λ=-ln(R)
-            # Mais simples: força _override_r diretamente via dist constante
-            b.dist = Distribution(
-                "exponential",
-                {"lambda_": -math.log(max(R, 1e-15))},
-                aicc=0.0,
-            )
+            b._override_r = R
             blocks.append(b)
         gate = GateNode(name="G", gate_type=gate_type, k=k)
         gate.children = blocks
@@ -532,8 +599,8 @@ class TestMixedSystem:
 
         assert abs(root.R(t) - expected) < 1e-10
 
-    def test_homogeneous_validation_repairable_nonrepairable_mix(self):
-        """Gate com mix reparável/não reparável deve lançar ValueError."""
+    def test_analytical_builder_accepts_repairable_nonrepairable_mix(self):
+        """Gate misto expõe confiabilidade de missão e disponibilidade estrutural."""
         raw = {
             "root_gate": {"name": "G", "type": "series", "k": 1},
             "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
@@ -545,8 +612,22 @@ class TestMixedSystem:
                  "repair_times": [10, 12, 11, 13], "feasibility": 0.5, "r_max": 1.0},
             ]}},
         }
-        with pytest.raises(ValueError, match="mistura"):
-            build_tree(raw)
+        root = build_tree(raw)
+        all_nr, all_r = [], []
+        from rbd.engine import _collect_nodes
+        _collect_nodes(root, all_nr, all_r)
+
+        assert [b.name for b in all_nr] == ["A"]
+        assert [b.name for b in all_r] == ["B"]
+        assert 0.0 < root.R(100.0) < 1.0
+        assert 0.0 < root.A(100.0) < 1.0
+
+        result = calc("Mixed", raw, t=100.0)
+        assert [b.name for b in result.blocks_nr] == ["A"]
+        assert [b.name for b in result.blocks_r] == ["B"]
+        assert result.R is not None
+        assert result.availability is not None
+        assert result.metrics.metric_type == "availability"
 
     def test_ram_builder_allows_repairable_nonrepairable_mix(self):
         """Builder RAM aceita topologia mista para simulação por estados."""
@@ -586,12 +667,15 @@ class TestMixedSystem:
             ]}},
         }
 
-        with pytest.raises(ValueError, match="mistura"):
-            build_tree(raw)
+        analytic_root = build_tree(raw)
+        analytic_nr, analytic_r = [], []
+        from rbd.engine import _collect_nodes
+        _collect_nodes(analytic_root, analytic_nr, analytic_r)
+        assert [(b.name, b.model_type) for b in analytic_nr] == [("A", "replaceable")]
+        assert [(b.name, b.model_type) for b in analytic_r] == [("B", "repairable_crow")]
 
         root = build_tree_ram(raw)
         all_nr, all_r = [], []
-        from rbd.engine import _collect_nodes
         _collect_nodes(root, all_nr, all_r)
 
         assert [(b.name, b.model_type) for b in all_nr] == [("A", "replaceable")]
@@ -640,6 +724,39 @@ class TestPersistedProcesses:
 
         assert result.root.blocks[0].failure_process == "fitted_lifetime"
         assert result.root.blocks[0].repair_process == "fixed_mttr"
+
+    def test_summary_accepts_repairable_crow_system(self):
+        from rbd.engine import summary
+
+        raw = {
+            "root_gate": {"name": "G", "type": "series", "k": 1},
+            "gates": {"G": {"name": "G", "type": "series", "k": 1, "children": [
+                {"kind": "block", "name": "Bomba",
+                 "model_type": "repairable_crow",
+                 "failure_process": "crow_amsaa",
+                 "repair_process": "fitted_ttr",
+                 "repairable": True,
+                 "ttf": [5200, 4800, 4400, 4100, 3800, 3500],
+                 "repair_times": [8, 12, 10, 6, 14, 9],
+                 "feasibility": 0.5, "r_max": 1.0},
+                {"kind": "block", "name": "Motor",
+                 "model_type": "repairable_crow",
+                 "failure_process": "crow_amsaa",
+                 "repair_process": "fitted_ttr",
+                 "repairable": True,
+                 "ttf": [7200, 7800, 8400, 8900, 9500, 10200],
+                 "repair_times": [18, 24, 20, 16, 28, 22],
+                 "feasibility": 0.5, "r_max": 1.0},
+            ]}},
+        }
+
+        result = summary("S1", raw, t=3860)
+
+        assert result.R_sistema > 0
+        assert result.root.R_t == result.R_sistema
+        assert [b.name for b in result.root.blocks] == ["Bomba", "Motor"]
+        assert all(b.model_type == "repairable_crow" for b in result.root.blocks)
+        assert all(0 < b.R_t <= 1 for b in result.root.blocks)
 
     def test_build_tree_accepts_repairable_failure_modes(self):
         raw = {

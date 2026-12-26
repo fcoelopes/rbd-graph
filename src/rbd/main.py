@@ -4,10 +4,16 @@ main.py — FastAPI app
 from __future__ import annotations
 
 import os
+import logging
+import threading
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -16,18 +22,27 @@ from rbd import auth as auth_utils
 from rbd import db_auth
 from rbd import db_tsdb
 from rbd.models import (
-    ARINCResponse, ARINCICResponse, SimulationResponse, SimBlockResult,
-    BlockConnectRequest, BlockCreate, BlockCostUpdate, BlockFeasibilityUpdate, BlockResponse,
+    ARINCResponse, ARINCICResponse, SimulationResponse, BlockConnectRequest, BlockCreate, BlockUpdate, BlockCostUpdate, BlockFeasibilityUpdate, BlockResponse,
     CanvasPayload,
     BlockTTFAppend, CriteriaResponse, ComponentCriteria,
     FailureModeCreate, FailureModeAppend, FailureModeResponse,
-    GateConnectRequest, GateCreate, GateResponse,
-    SystemCreate, SystemResponse,
+    GateConnectRequest, GateCreate, GateInsertAfterRequest, GateResponse, GateUpdate,
+    SystemConnectRequest,
+    SystemCreate, SystemResponse, SystemUpdate,
     AuthRequest, TokenResponse, UserResponse,
     SummaryResponse, CalcResponse,
 )
 
 load_dotenv()
+logger = logging.getLogger("rbd.audit")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    audit_handler = logging.StreamHandler()
+    audit_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(audit_handler)
+logger.propagate = False
+_auth_attempts: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+_auth_attempts_lock = threading.Lock()
 
 
 @asynccontextmanager
@@ -42,7 +57,15 @@ async def lifespan(app: FastAPI):
     db.close()
 
 
-app = FastAPI(title="RBD Graph Calculator", version="0.1.0", lifespan=lifespan)
+docs_enabled = os.getenv("ENABLE_DOCS", "false").lower() in {"1", "true", "yes", "on"}
+app = FastAPI(
+    title="RBD Graph Calculator",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url="/docs" if docs_enabled else None,
+    redoc_url="/redoc" if docs_enabled else None,
+    openapi_url="/openapi.json" if docs_enabled else None,
+)
 cors_origins = [
     origin.strip()
     for origin in os.getenv(
@@ -51,17 +74,24 @@ cors_origins = [
     ).split(",")
     if origin.strip()
 ]
+if "*" in cors_origins:
+    raise RuntimeError("CORS_ORIGINS não pode usar wildcard '*'. Configure origens explícitas.")
 if cors_origins:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept"],
     )
 
 
 def _auth_required() -> bool:
     return os.getenv("AUTH_REQUIRED", "false").lower() in {"1", "true", "yes", "on"}
+
+
+if _auth_required():
+    auth_utils.validate_auth_config()
 
 
 def _bearer_subject(authorization: str | None) -> str | None:
@@ -71,27 +101,92 @@ def _bearer_subject(authorization: str | None) -> str | None:
     if scheme.lower() != "bearer" or not token:
         return None
     try:
-        return str(auth_utils.decode_access_token(token)["sub"])
+        payload = auth_utils.decode_access_token(token)
+        if _auth_required() and db_auth.token_is_revoked(str(payload.get("jti", ""))):
+            return None
+        return str(payload["sub"])
     except ValueError:
         return None
 
 
+def _security_headers(response: Response, request: Request) -> Response:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if docs_enabled and request.url.path in {"/docs", "/redoc"}:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
+            "style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com 'unsafe-inline'; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'none'"
+        )
+    else:
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    if request.url.scheme == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+
+def _rate_limited(request: Request) -> bool:
+    limits = {"/auth/login": 10, "/auth/register": 5}
+    limit = limits.get(request.url.path)
+    if request.method != "POST" or limit is None:
+        return False
+    now = time.monotonic()
+    key = (request.client.host if request.client else "unknown", request.url.path)
+    with _auth_attempts_lock:
+        attempts = _auth_attempts[key]
+        while attempts and attempts[0] <= now - 60:
+            attempts.popleft()
+        if len(attempts) >= limit:
+            return True
+        attempts.append(now)
+        return False
+
+
 @app.middleware("http")
 async def require_jwt_when_enabled(request, call_next):
-    if not _auth_required():
-        return await call_next(request)
-    if request.method == "OPTIONS":
-        return await call_next(request)
-    public_prefixes = ("/auth/", "/docs", "/redoc", "/openapi.json")
-    if request.url.path == "/" or request.url.path.startswith(public_prefixes):
-        return await call_next(request)
-    if _bearer_subject(request.headers.get("Authorization")):
-        return await call_next(request)
-    return JSONResponse(status_code=401, content={"detail": "Token JWT ausente ou inválido."})
+    if _rate_limited(request):
+        return _security_headers(
+            JSONResponse(status_code=429, content={"detail": "Muitas tentativas. Aguarde 60 segundos."}), request,
+        )
+    subject = None
+    if _auth_required() and request.method != "OPTIONS":
+        public_paths = {"/", "/health", "/auth/login", "/auth/register", "/auth/refresh", "/auth/logout"}
+        if docs_enabled:
+            public_paths.update({"/docs", "/redoc", "/openapi.json"})
+        if request.url.path not in public_paths:
+            subject = _bearer_subject(request.headers.get("Authorization"))
+            if not subject:
+                return _security_headers(
+                    JSONResponse(status_code=401, content={"detail": "Token JWT ausente ou inválido."}), request,
+                )
+        parts = request.url.path.split("/")
+        if subject and len(parts) >= 3 and parts[1] == "systems" and parts[2]:
+            system_name = unquote(parts[2])
+            if not db.system_owned_by(system_name, subject):
+                return _security_headers(
+                    JSONResponse(status_code=404, content={"detail": "Sistema não encontrado."}), request,
+                )
+    elif request.headers.get("Authorization"):
+        subject = _bearer_subject(request.headers.get("Authorization"))
+
+    response = await call_next(request)
+    if request.url.path.startswith("/systems") or request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        logger.info(
+            "security_audit subject=%s method=%s path=%s status=%s",
+            subject or "anonymous", request.method, request.url.path, response.status_code,
+        )
+    return _security_headers(response, request)
+
+
+@app.get("/health", include_in_schema=False)
+def health():
+    return {"status": "ok"}
 
 
 @app.post("/auth/register", response_model=TokenResponse, status_code=201)
-def register(body: AuthRequest):
+def register(body: AuthRequest, response: Response):
     try:
         user = db_auth.create_user(body.username, body.password)
     except ValueError as exc:
@@ -100,17 +195,54 @@ def register(body: AuthRequest):
         if "duplicate" in str(exc).lower() or "unique" in str(exc).lower():
             raise HTTPException(409, "Usuário já existe.")
         raise
-    token = auth_utils.create_access_token(user["username"])
-    return TokenResponse(access_token=token, username=user["username"])
+    return _create_session(user["username"], response)
 
 
 @app.post("/auth/login", response_model=TokenResponse)
-def login(body: AuthRequest):
+def login(body: AuthRequest, response: Response):
     user = db_auth.authenticate_user(body.username, body.password)
     if not user:
         raise HTTPException(401, "Usuário ou senha inválidos.")
-    token = auth_utils.create_access_token(user["username"])
-    return TokenResponse(access_token=token, username=user["username"])
+    return _create_session(user["username"], response)
+
+
+REFRESH_COOKIE = "rbd_refresh_token"
+
+
+def _set_refresh_cookie(response: Response, token: str) -> None:
+    ttl_days = auth_utils.refresh_token_ttl_days()
+    response.set_cookie(
+        REFRESH_COOKIE, token, max_age=ttl_days * 24 * 60 * 60,
+        httponly=True,
+        secure=os.getenv("COOKIE_SECURE", "false").lower() in {"1", "true", "yes", "on"},
+        samesite="lax", path="/auth",
+    )
+
+
+def _create_session(username: str, response: Response) -> TokenResponse:
+    refresh_token = auth_utils.create_refresh_token()
+    expires_at = datetime.now(timezone.utc) + timedelta(days=auth_utils.refresh_token_ttl_days())
+    db_auth.store_refresh_token(username, auth_utils.hash_refresh_token(refresh_token), expires_at)
+    _set_refresh_cookie(response, refresh_token)
+    return TokenResponse(access_token=auth_utils.create_access_token(username), username=username)
+
+
+@app.post("/auth/refresh", response_model=TokenResponse)
+def refresh(request: Request, response: Response):
+    old_token = request.cookies.get(REFRESH_COOKIE)
+    if not old_token:
+        raise HTTPException(401, "Refresh token ausente ou inválido.")
+    new_token = auth_utils.create_refresh_token()
+    expires_at = datetime.now(timezone.utc) + timedelta(days=auth_utils.refresh_token_ttl_days())
+    username = db_auth.rotate_refresh_token(
+        auth_utils.hash_refresh_token(old_token), auth_utils.hash_refresh_token(new_token), expires_at,
+    )
+    if not username:
+        invalid = JSONResponse(status_code=401, content={"detail": "Refresh token ausente ou inválido."})
+        invalid.delete_cookie(REFRESH_COOKIE, path="/auth")
+        return invalid
+    _set_refresh_cookie(response, new_token)
+    return TokenResponse(access_token=auth_utils.create_access_token(username), username=username)
 
 
 @app.get("/auth/me", response_model=UserResponse)
@@ -122,6 +254,24 @@ def me(authorization: str | None = Header(None)):
     if not user or not user.get("active"):
         raise HTTPException(401, "Usuário inativo ou inexistente.")
     return UserResponse(username=user["username"])
+
+
+@app.post("/auth/logout", status_code=204)
+def logout(request: Request, response: Response, authorization: str | None = Header(None)):
+    refresh_token = request.cookies.get(REFRESH_COOKIE)
+    if refresh_token:
+        db_auth.revoke_refresh_token(auth_utils.hash_refresh_token(refresh_token))
+    response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    if authorization:
+        _, _, token = authorization.partition(" ")
+        try:
+            payload = auth_utils.decode_access_token(token)
+            expires_at = datetime.fromtimestamp(int(payload["exp"]), tz=timezone.utc)
+            db_auth.revoke_token(str(payload["jti"]), expires_at)
+        except (KeyError, TypeError, ValueError):
+            pass
+    response.status_code = 204
+    return response
 
 
 def _select_reliability_chart_blocks(blocks, metrics: dict, horizon: float, limit: int = 5):
@@ -139,16 +289,31 @@ def _select_reliability_chart_blocks(blocks, metrics: dict, horizon: float, limi
 # ─────────────────────────────────────────────────────────────────────────────
 
 @app.post("/systems", response_model=SystemResponse, status_code=201)
-def create_system(body: SystemCreate):
+def create_system(body: SystemCreate, authorization: str | None = Header(None)):
     if db.system_exists(body.name):
         raise HTTPException(409, f"Sistema '{body.name}' já existe.")
-    db.create_system(body.name)
-    return SystemResponse(name=body.name)
+    owner = _bearer_subject(authorization) if _auth_required() else None
+    created = db.create_system(body.name, owner) if owner else db.create_system(body.name)
+    return SystemResponse(**created)
 
 
 @app.get("/systems", response_model=list[SystemResponse])
-def list_systems():
-    return [SystemResponse(name=n) for n in db.list_systems()]
+def list_systems(authorization: str | None = Header(None)):
+    owner = _bearer_subject(authorization) if _auth_required() else None
+    systems = db.list_systems(owner) if owner else db.list_systems()
+    return [SystemResponse(**system) for system in systems]
+
+
+@app.patch("/systems/{name}", response_model=SystemResponse, status_code=200)
+def update_system(name: str, body: SystemUpdate):
+    if not db.system_exists(name):
+        raise HTTPException(404, f"Sistema '{name}' não existe.")
+    if body.name != name and db.system_exists(body.name):
+        raise HTTPException(409, f"Sistema '{body.name}' já existe.")
+    updated = db.update_system(name, body.name)
+    if not updated:
+        raise HTTPException(404, f"Sistema '{name}' não existe.")
+    return SystemResponse(**updated)
 
 
 @app.delete("/systems/{name}", status_code=204)
@@ -173,12 +338,8 @@ def save_system_canvas(system: str, body: CanvasPayload):
 
 
 @app.get("/systems/{system}/topology")
-def get_system_topology(system: str):
-    _require_system(system)
-    try:
-        return db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+def get_system_topology(system: str, expanded: bool = Query(True, description="Expande referências a subsistemas.")):
+    return _load_graph_or_400(system, expand_systems=expanded)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -215,6 +376,28 @@ def list_blocks(system: str):
     return [BlockResponse(**b) for b in db.list_blocks(system)]
 
 
+@app.patch("/systems/{system}/blocks/{block}", response_model=BlockResponse, status_code=200)
+def update_block(system: str, block: str, body: BlockUpdate):
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    next_name = body.name or block
+    if next_name != block and db.block_exists(system, next_name):
+        raise HTTPException(409, f"Bloco '{next_name}' já existe no sistema '{system}'.")
+    updated = db.update_block(system, block, body.model_dump())
+    if not updated:
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    return BlockResponse(**updated)
+
+
+@app.delete("/systems/{system}/blocks/{block}", status_code=204)
+def delete_block(system: str, block: str):
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    db.delete_block(system, block)
+
+
 @app.patch("/systems/{system}/blocks/{block}/ttf", response_model=BlockResponse, status_code=200)
 def append_block_ttf(system: str, block: str, body: BlockTTFAppend):
     _require_system(system)
@@ -236,11 +419,7 @@ def criteria(
     Exporta critérios por componente prontos para o PROMETHEE II.
     Payload enxuto: R(t), F(t), MTTF, Bx Life, λ(t), IB, CI.
     """
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    raw = _load_graph_or_400(system)
 
     try:
         result = engine.calc(system, raw, t, bx=bx)
@@ -304,11 +483,7 @@ def optimize(
     t:        float = Query(..., gt=0,          description="Instante t para a análise"),
     r_target: float = Query(..., gt=0, lt=1.0,  description="Meta de confiabilidade do sistema (ex: 0.95)"),
 ):
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    raw = _load_graph_or_400(system)
     try:
         return engine.optimize_allocation(system, raw, t, r_target)
     except (ValueError, RuntimeError) as e:
@@ -322,11 +497,7 @@ def importance_curve(
     system:   str,
     n_points: int = Query(50, ge=10, le=200, description="Número de pontos na curva"),
 ):
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    raw = _load_graph_or_400(system)
     try:
         return engine.importance_curve(system, raw, n_points)
     except (ValueError, RuntimeError) as e:
@@ -349,11 +520,7 @@ def arinc_allocation(
     - gap > 0 → bloco precisa melhorar (revisar periodicidade do plano PM)
     - gap < 0 → bloco já supera a meta (pode relaxar frequência de manutenção)
     """
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    raw = _load_graph_or_400(system)
     try:
         lambda_req = 1.0 / mtbf_target
         return engine.arinc_allocation(system, raw, t, lambda_req)
@@ -380,11 +547,7 @@ def arinc_ic_allocation(
     - lambda_target / mtbf_target → meta operacional para o plano PM no SAP
     - R_target / delta_R          → meta de projeto com sinal CAPEX vs OPEX
     """
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    raw = _load_graph_or_400(system)
     try:
         lambda_req = 1.0 / mtbf_target
         return engine.arinc_ic_allocation(system, raw, t, lambda_req, f_max)
@@ -418,11 +581,7 @@ def simulate(
 
     Pré-requisito: rbd calc deve ter sido executado para ajustar as distribuições.
     """
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    raw = _load_graph_or_400(system)
     try:
         from rbd.engine_sim import simulate_ram
         from rbd.models import SimBlockResult
@@ -456,15 +615,12 @@ def diagram(
     Retorna SVG inline. Para salvar em arquivo, redirecione a saída:
         curl "http://localhost:8000/systems/{system}/diagram?t=8760" > diagrama.svg
     """
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    raw = _load_graph_or_400(system)
     try:
         from rbd.diagram import generate_rbd_svg, collect_diagram_metrics
-        metrics, R_sys = collect_diagram_metrics(raw, t)
-        svg = generate_rbd_svg(system, raw, t, metrics, R_sys)
+        diagram_raw = _canvas_analysis_raw(system, raw)
+        metrics, R_sys = collect_diagram_metrics(diagram_raw, t)
+        svg = generate_rbd_svg(system, diagram_raw, t, metrics, R_sys)
         return Response(content=svg, media_type="image/svg+xml")
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
@@ -477,6 +633,11 @@ def report(
     mtbf_target: float | None  = Query(None, gt=0,  description="MTBF alvo para ARINC-IC (opcional)"),
     f_max:       float         = Query(0.75, gt=0, lt=1.0, description="Limiar feasibility ARINC-IC"),
     n_sim:       int           = Query(0,    ge=0,  description="Iterações MCS (0 = sem simulação)"),
+    T_missao:    float | None  = Query(None, gt=0,  description="Horizonte da simulação RAM; padrão: 2 × t"),
+    n_points:    int           = Query(24,   ge=10, le=200, description="Pontos nas curvas RAM"),
+    confidence:  float         = Query(0.90, gt=0, lt=1.0, description="Nível do intervalo de confiança RAM"),
+    n_workers:   int           = Query(-1, description="Workers da simulação RAM"),
+    seed:        int | None    = Query(None, description="Semente RAM para reprodutibilidade"),
     analyst:     str           = Query("",          description="Nome do analista"),
     company:     str           = Query("",          description="Empresa / Unidade"),
 ):
@@ -490,23 +651,25 @@ def report(
     - ARINC-IC (se mtbf_target informado)
     - Simulação RAM (se n_sim > 0)
     """
-    _require_system(system)
+    raw = _load_graph_or_400(system)
     try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    try:
-        from rbd.diagram import generate_rbd_svg, collect_diagram_metrics
+        from rbd.diagram import generate_rbd_svg, generate_rbd_detail_svgs, collect_diagram_metrics
         from rbd.report  import generate_report_pdf
-        from rbd.engine  import arinc_ic_allocation, build_tree_analytic, _collect_nodes
+        from rbd.engine  import arinc_ic_allocation, build_tree_analytic, _collect_nodes, summary
         from rbd.engine_sim import simulate_ram
 
-        metrics, R_sys = collect_diagram_metrics(raw, t)
-        svg_str = generate_rbd_svg(system, raw, t, metrics, R_sys)
+        diagram_raw = _canvas_analysis_raw(system, raw)
+        metrics, R_sys = collect_diagram_metrics(diagram_raw, t)
+        svg_str = generate_rbd_svg(system, diagram_raw, t, metrics, R_sys)
+        diagram_details = generate_rbd_detail_svgs(system, diagram_raw, t, metrics)
+        try:
+            summary_data = summary(system, diagram_raw, t).model_dump()
+        except (ValueError, RuntimeError):
+            summary_data = None
         reliability_chart_data = None
         if not (metrics and all(m.get("repairable") for m in metrics.values())):
             try:
-                root = build_tree_analytic(raw)
+                root = build_tree_analytic(diagram_raw)
                 blocks_nr = []
                 blocks_r = []
                 _collect_nodes(root, blocks_nr, blocks_r)
@@ -532,7 +695,7 @@ def report(
         arinc_data = None
         if mtbf_target:
             try:
-                ar = arinc_ic_allocation(system, raw, t, 1.0/mtbf_target, f_max)
+                ar = arinc_ic_allocation(system, diagram_raw, t, 1.0/mtbf_target, f_max)
                 arinc_data = ar.model_dump()
             except ValueError as e:
                 arinc_data = {
@@ -543,8 +706,16 @@ def report(
 
         sim_data = None
         if n_sim > 0:
-            sim_data = simulate_ram(system, raw, T_missao=t*2, n_sim=n_sim,
-                                    n_points=24, n_workers=-1)
+            sim_data = simulate_ram(
+                system,
+                diagram_raw,
+                T_missao=T_missao if T_missao is not None else t * 2,
+                n_sim=n_sim,
+                n_points=n_points,
+                confidence=confidence,
+                n_workers=n_workers,
+                seed=seed,
+            )
 
         pdf_bytes = generate_report_pdf(
             system_name = system,
@@ -555,6 +726,8 @@ def report(
             arinc_data  = arinc_data,
             sim_data    = sim_data,
             reliability_chart_data = reliability_chart_data,
+            summary_data = summary_data,
+            diagram_details = diagram_details,
             analyst     = analyst,
             company     = company,
         )
@@ -691,8 +864,30 @@ def list_gates(system: str):
     return [GateResponse(**g) for g in db.list_gates(system)]
 
 
+@app.patch("/systems/{system}/gates/{gate}", response_model=GateResponse, status_code=200)
+def update_gate(system: str, gate: str, body: GateUpdate):
+    _require_system(system)
+    if not db.gate_exists(system, gate):
+        raise HTTPException(404, f"Gate '{gate}' não existe.")
+    next_name = body.name or gate
+    if next_name != gate and db.gate_exists(system, next_name):
+        raise HTTPException(409, f"Gate '{next_name}' já existe no sistema '{system}'.")
+    updated = db.update_gate(system, gate, body.type, body.k, next_name)
+    if not updated:
+        raise HTTPException(404, f"Gate '{gate}' não existe.")
+    return GateResponse(**updated)
+
+
+@app.delete("/systems/{system}/gates/{gate}", status_code=204)
+def delete_gate(system: str, gate: str):
+    _require_system(system)
+    if not db.gate_exists(system, gate):
+        raise HTTPException(404, f"Gate '{gate}' não existe.")
+    db.delete_gate(system, gate)
+
+
 @app.post("/systems/{system}/gates/{gate}/connect", status_code=204)
-def connect_gate(system: str, gate: str, body: GateConnectRequest):
+def connect_gate(system: str, gate: str, body: GateConnectRequest, authorization: str | None = Header(None)):
     _require_system(system)
     if not db.gate_exists(system, gate):
         raise HTTPException(404, f"Gate '{gate}' não existe no sistema '{system}'.")
@@ -701,8 +896,49 @@ def connect_gate(system: str, gate: str, body: GateConnectRequest):
         if not db.gate_exists(system, body.target):
             raise HTTPException(404, f"Gate destino '{body.target}' não existe.")
         db.connect_gate_to_gate(system, gate, body.target)
-    else:
+    elif body.target == system:
         db.connect_gate_to_system(system, gate)
+    else:
+        if not db.system_exists(body.target):
+            raise HTTPException(404, f"Sistema filho '{body.target}' não existe.")
+        owner = _bearer_subject(authorization) if _auth_required() else None
+        if owner and not db.system_owned_by(body.target, owner):
+            raise HTTPException(404, f"Sistema filho '{body.target}' não existe.")
+        if db.system_reference_would_cycle(system, body.target):
+            raise HTTPException(409, f"Conectar '{body.target}' em '{system}' criaria ciclo.")
+        db.connect_system_to_gate(system, body.target, gate)
+
+
+@app.post("/systems/{system}/gates/{gate}/insert-after", status_code=204)
+def insert_gate_after(system: str, gate: str, body: GateInsertAfterRequest):
+    _require_system(system)
+    if not db.gate_exists(system, gate):
+        raise HTTPException(404, f"Gate '{gate}' não existe no sistema '{system}'.")
+    if not db.gate_exists(system, body.gate):
+        raise HTTPException(404, f"Gate novo '{body.gate}' não existe no sistema '{system}'.")
+    if gate == body.gate:
+        raise HTTPException(409, "Gate novo não pode ser o mesmo gate anterior.")
+    db.insert_gate_after(system, gate, body.gate)
+
+
+@app.post("/systems/{system}/systems/{child_system}/connect", status_code=204)
+def connect_child_system(
+    system: str,
+    child_system: str,
+    body: SystemConnectRequest,
+    authorization: str | None = Header(None),
+):
+    _require_system(system)
+    if not db.system_exists(child_system):
+        raise HTTPException(404, f"Sistema filho '{child_system}' não existe.")
+    owner = _bearer_subject(authorization) if _auth_required() else None
+    if owner and not db.system_owned_by(child_system, owner):
+        raise HTTPException(404, f"Sistema filho '{child_system}' não existe.")
+    if not db.gate_exists(system, body.gate):
+        raise HTTPException(404, f"Gate '{body.gate}' não existe no sistema '{system}'.")
+    if db.system_reference_would_cycle(system, child_system):
+        raise HTTPException(409, f"Conectar '{child_system}' em '{system}' criaria ciclo.")
+    db.connect_system_to_gate(system, child_system, body.gate)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -828,17 +1064,34 @@ def _all_block_ttf_series(raw: dict) -> dict[str, list[float]]:
 def _block_ttf_series(raw: dict, block: str) -> list[float]:
     return _all_block_ttf_series(raw).get(block, [])
 
+
+def _resolve_analysis_time(t: float | None, tempo: float | None) -> float:
+    if t is None and tempo is None:
+        raise HTTPException(422, "Informe o tempo de análise em 't' ou 'tempo'.")
+    if t is not None and tempo is not None and t != tempo:
+        raise HTTPException(422, "Use apenas um tempo de análise: 't' ou 'tempo'.")
+    if t is not None:
+        return t
+    assert tempo is not None
+    return tempo
+
+
+def _canvas_analysis_raw(system: str, raw: dict) -> dict:
+    from rbd.diagram import raw_ordered_by_canvas
+
+    return raw_ordered_by_canvas(raw, db.get_canvas(system)) or raw
+
+
 @app.get("/systems/{system}/summary", response_model=SummaryResponse)
 def system_summary(
     system: str,
-    t: float = Query(..., gt=0, description="Instante t para R(t)"),
+    t: float | None = Query(None, gt=0, description="Instante t para R(t)"),
+    tempo: float | None = Query(None, gt=0, description="Alias de 't' para o tempo de análise"),
 ):
     """Visão hierárquica do sistema por equipamento."""
-    _require_system(system)
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    t = _resolve_analysis_time(t, tempo)
+    raw = _load_graph_or_400(system)
+    raw = _canvas_analysis_raw(system, raw)
     try:
         return engine.summary(system, raw, t)
     except RuntimeError as e:
@@ -848,26 +1101,30 @@ def system_summary(
 @app.get("/systems/{system}/calc", response_model=CalcResponse)
 def calc(
     system: str,
-    t:     float       = Query(...,  gt=0,                description="Instante t para R(t)"),
+    t:     float | None = Query(None, gt=0,               description="Instante t para R(t)"),
+    tempo: float | None = Query(None, gt=0,               description="Alias de 't' para o tempo de análise"),
     bx:    float       = Query(10.0, gt=0, lt=100,        description="Percentil Bx (ex: 10 para B10)"),
     curve: str | None  = Query(None,                      description="Instantes adicionais ex: 500,1000,3000"),
 ):
-    _require_system(system)
-
-    try:
-        raw = db.load_graph(system)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    t = _resolve_analysis_time(t, tempo)
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
 
     curve_ts = None
     if curve:
+        values = [x.strip() for x in curve.split(",") if x.strip()]
+        if len(values) > 100:
+            raise HTTPException(422, "Parâmetro 'curve' aceita no máximo 100 pontos.")
         try:
-            curve_ts = [float(x.strip()) for x in curve.split(",")]
+            curve_ts = [float(x) for x in values]
+            if any(not (0 < value < float("inf")) for value in curve_ts):
+                raise ValueError
         except ValueError:
-            raise HTTPException(422, "Parâmetro 'curve' deve ser lista de números separados por vírgula.")
+            raise HTTPException(422, "Parâmetro 'curve' deve conter números positivos e finitos.")
 
     try:
         result = engine.calc(system, raw, t, bx=bx, curve_ts=curve_ts)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     except RuntimeError as e:
         raise HTTPException(500, str(e))
 
@@ -928,6 +1185,16 @@ def calc(
 # HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _require_system(name: str):
+def _require_system(name: str) -> None:
     if not db.system_exists(name):
         raise HTTPException(404, f"Sistema '{name}' não existe.")
+
+
+def _load_graph_or_400(system: str, *, expand_systems: bool = True) -> dict:
+    _require_system(system)
+    try:
+        if expand_systems:
+            return db.load_graph(system)
+        return db.load_graph(system, expand_systems=False)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc

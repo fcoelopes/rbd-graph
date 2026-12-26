@@ -1,22 +1,45 @@
 import type { Edge, Node } from "@xyflow/react";
-import type { Block, CanvasPayload, Gate, SystemTopology } from "../types/api";
+import type { Block, CanvasPayload, Gate, SystemReference, SystemTopology } from "../types/api";
+
+export type SystemVisual = {
+  name: string;
+};
 
 export type RbdNodeData = {
   label: string;
   subtitle: string;
-  entityType: "block" | "gate";
-  raw: Block | Gate;
+  entityType: "block" | "gate" | "system" | "systemRef";
+  raw: Block | Gate | SystemVisual | SystemReference;
+  onAddBlock?: (gate: Gate) => void;
+  addBlockDisabled?: boolean;
+  onAddGate?: (type: Gate["type"]) => void;
+  addGateDisabled?: boolean;
+  onAddGateFromGate?: (gate: Gate, type: Gate["type"]) => void;
+  addGateSide?: "left" | "right" | null;
+  minWidth?: number;
+  minHeight?: number;
 };
 
 export type RbdFlowNode = Node<RbdNodeData>;
 
-export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPayload, topology?: SystemTopology | null) {
-  const savedNodes = new Map((canvas?.nodes || []).map((node) => [String(node.id), node]));
+export function graphToFlow(
+  systemName: string,
+  blocks: Block[],
+  gates: Gate[],
+  canvas?: CanvasPayload,
+  topology?: SystemTopology | null,
+) {
+  const savedNodes = new Map(
+    ((canvas?.version ?? 0) >= 3 ? canvas?.nodes || [] : []).map((node) => [String(node.id), node]),
+  );
+  const savedEdges = ((canvas?.edges || []) as unknown as Edge[]).filter(
+    (edge) => typeof edge.source === "string" && typeof edge.target === "string",
+  );
   const blockByName = new Map(blocks.map((block) => [block.name, block]));
   const gateByName = new Map(gates.map((gate) => [gate.name, gate]));
 
   if (topology) {
-    const flow = topologyToFlow(topology, blockByName, gateByName);
+    const flow = topologyToFlow(systemName, topology, blockByName, gateByName, savedNodes);
     return {
       nodes: flow.nodes,
       edges: flow.edges,
@@ -57,7 +80,7 @@ export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPaylo
     });
   });
 
-  const savedEdges = ((canvas?.edges || []) as unknown as Edge[]).filter(
+  const savedGateEdges = savedEdges.filter(
     (edge) =>
       typeof edge.id === "string" &&
       typeof edge.source === "string" &&
@@ -65,7 +88,9 @@ export function graphToFlow(blocks: Block[], gates: Gate[], canvas?: CanvasPaylo
       isGateToGateEdge(edge),
   );
 
-  return { nodes, edges: savedEdges };
+  addSystemFrame(systemName, nodes, savedNodes);
+
+  return { nodes, edges: savedGateEdges };
 }
 
 const BLOCK_W = 160;
@@ -77,6 +102,9 @@ const GATE_PAD_Y = 30;
 const GATE_HEADER_H = 42;
 const START_X = 120;
 const START_Y = 90;
+const SYSTEM_PAD_X = 44;
+const SYSTEM_PAD_Y = 54;
+const SYSTEM_HEADER_H = 44;
 
 type GatePlan = {
   kind: "gate";
@@ -93,12 +121,21 @@ type BlockPlan = {
   height: number;
 };
 
-type ChildPlan = GatePlan | BlockPlan;
+type SystemPlan = {
+  kind: "system";
+  system: SystemReference;
+  width: number;
+  height: number;
+};
+
+type ChildPlan = GatePlan | BlockPlan | SystemPlan;
 
 function topologyToFlow(
+  systemName: string,
   topology: SystemTopology,
   blocks: Map<string, Block>,
   gates: Map<string, Gate>,
+  savedNodes: Map<string, Record<string, unknown>>,
 ): { nodes: RbdFlowNode[]; edges: Edge[] } {
   const nodes: RbdFlowNode[] = [];
   const edges: Edge[] = [];
@@ -109,17 +146,19 @@ function topologyToFlow(
   placeGate(rootPlan, START_X, START_Y);
 
   let orphanY = START_Y + rootPlan.height + STACK_GAP;
-  blocks.forEach((block) => {
+  [...blocks.values()].sort(byName).forEach((block) => {
     if (plannedBlocks.has(block.name)) return;
     pushBlockNode(block, START_X, orphanY);
-    orphanY += BLOCK_H + STACK_GAP;
+    orphanY += blockDimensions(block).height + STACK_GAP;
   });
-  gates.forEach((gate) => {
+  [...gates.values()].sort(byName).forEach((gate) => {
     if (plannedGates.has(gate.name)) return;
     const plan = buildGatePlan(gate.name);
     placeGate(plan, START_X, orphanY);
     orphanY += plan.height + STACK_GAP;
   });
+
+  addSystemFrame(systemName, nodes, savedNodes);
 
   return { nodes, edges };
 
@@ -134,12 +173,19 @@ function topologyToFlow(
         const block = blocks.get(child.name);
         if (!block) return;
         plannedBlocks.add(block.name);
-        children.push({ kind: "block", block, width: BLOCK_W, height: BLOCK_H });
+        children.push({ kind: "block", block, ...blockDimensions(block) });
         return;
       }
 
-      if (!topology.gates[child.name]) return;
-      children.push(buildGatePlan(child.name));
+      if (child.kind === "gate") {
+        if (!topology.gates[child.name]) return;
+        pushGateLink(child.name, gate.name);
+        return;
+      }
+
+      if (child.kind === "system") {
+        children.push({ kind: "system", system: { name: child.name }, ...systemRefDimensions(child.name) });
+      }
     });
 
     const content = measureChildren(gate.type, children);
@@ -157,7 +203,7 @@ function topologyToFlow(
     nodes.push({
       id,
       type: "gateFrame",
-      position: { x, y },
+      position: readNestedPosition(savedNodes.get(id), parentId, { x, y }),
       parentId,
       extent: parentId ? "parent" : undefined,
       data: {
@@ -165,26 +211,27 @@ function topologyToFlow(
         subtitle: plan.gate.type === "koon" ? `${plan.gate.k}/n` : plan.gate.type,
         entityType: "gate",
         raw: plan.gate,
+        minWidth: 240,
+        minHeight: 126,
       },
-      style: {
-        width: plan.width,
-        height: plan.height,
-      },
+      style: readNodeSize(savedNodes.get(id), plan.width, plan.height, 240, 126),
     });
 
     const childPositions = childLayoutPositions(plan);
     plan.children.forEach((child, index) => {
       const pos = childPositions[index];
-      const childId = child.kind === "block" ? `block:${child.block.name}` : `gate:${child.gate.name}`;
+      const childId = childNodeId(child, plan.gate.name);
       if (child.kind === "block") {
         pushBlockNode(child.block, pos.x, pos.y, id);
+      } else if (child.kind === "system") {
+        pushSystemRefNode(child.system, plan.gate.name, pos.x, pos.y, id);
       } else {
         placeGate(child, pos.x, pos.y, id);
       }
 
       if (plan.gate.type === "series" && index > 0) {
         const previous = plan.children[index - 1];
-        const previousId = previous.kind === "block" ? `block:${previous.block.name}` : `gate:${previous.gate.name}`;
+        const previousId = childNodeId(previous, plan.gate.name);
         edges.push({
           id: `internal:${previousId}->${childId}`,
           source: previousId,
@@ -220,15 +267,17 @@ function topologyToFlow(
   }
 
   function pushBlockNode(block: Block, x: number, y: number, parentId?: string) {
+    const id = `block:${block.name}`;
+    const dimensions = blockDimensions(block);
     nodes.push({
-      id: `block:${block.name}`,
+      id,
       type: "block",
-      position: { x, y },
+      position: readNestedPosition(savedNodes.get(id), parentId, { x, y }),
       parentId,
       extent: parentId ? "parent" : undefined,
       style: {
-        width: BLOCK_W,
-        height: BLOCK_H,
+        width: dimensions.width,
+        height: dimensions.height,
       },
       data: {
         label: block.name,
@@ -238,6 +287,156 @@ function topologyToFlow(
       },
     });
   }
+
+  function pushSystemRefNode(systemRef: SystemReference, parentGate: string, x: number, y: number, parentId?: string) {
+    const id = systemRefNodeId(systemRef.name, parentGate);
+    const dimensions = systemRefDimensions(systemRef.name);
+    nodes.push({
+      id,
+      type: "systemRef",
+      position: readNestedPosition(savedNodes.get(id), parentId, { x, y }),
+      parentId,
+      extent: parentId ? "parent" : undefined,
+      style: dimensions,
+      data: {
+        label: systemRef.name,
+        subtitle: "UNIAO",
+        entityType: "systemRef",
+        raw: systemRef,
+      },
+    });
+  }
+
+  function pushGateLink(sourceGate: string, targetGate: string) {
+    const source = `gate:${sourceGate}`;
+    const target = `gate:${targetGate}`;
+    if (edges.some((edge) => edge.source === source && edge.target === target)) return;
+    edges.push({
+      id: `${source}->${target}`,
+      source,
+      target,
+      type: "smoothstep",
+    });
+  }
+}
+
+function childNodeId(child: ChildPlan, parentGate: string) {
+  if (child.kind === "block") return `block:${child.block.name}`;
+  if (child.kind === "system") return systemRefNodeId(child.system.name, parentGate);
+  return `gate:${child.gate.name}`;
+}
+
+function blockDimensions(block: Block) {
+  const estimatedWidth = 32 + block.name.length * 8;
+  const width = Math.max(BLOCK_W, Math.min(240, estimatedWidth));
+  return {
+    width,
+    height: estimatedWidth > 240 ? 100 : BLOCK_H,
+  };
+}
+
+function systemRefDimensions(name: string) {
+  const estimatedWidth = 40 + name.length * 8;
+  return {
+    width: Math.max(BLOCK_W, Math.min(260, estimatedWidth)),
+    height: BLOCK_H,
+  };
+}
+
+function systemRefNodeId(systemName: string, parentGate: string) {
+  return `system-ref:${parentGate}:${systemName}`;
+}
+
+function byName(left: { name: string }, right: { name: string }) {
+  return left.name.localeCompare(right.name);
+}
+
+function addSystemFrame(
+  systemName: string,
+  nodes: RbdFlowNode[],
+  savedNodes?: Map<string, Record<string, unknown>>,
+) {
+  const framedNodes = nodes.filter((node) => node.type !== "systemFrame" && !node.parentId);
+  const systemId = `system:${systemName}`;
+  const savedSystem = savedNodes?.get(systemId);
+  const hasChildren = framedNodes.length > 0;
+  const bounds = hasChildren
+    ? framedNodes.reduce(
+        (acc, node) => {
+          const width = numericStyleValue(node.style?.width, 180);
+          const height = numericStyleValue(node.style?.height, 100);
+          return {
+            minX: Math.min(acc.minX, node.position.x),
+            minY: Math.min(acc.minY, node.position.y),
+            maxX: Math.max(acc.maxX, node.position.x + width),
+            maxY: Math.max(acc.maxY, node.position.y + height),
+          };
+        },
+        { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
+      )
+    : {
+        minX: START_X,
+        minY: START_Y,
+        maxX: START_X + 420,
+        maxY: START_Y + 240,
+      };
+  const calculatedPosition = {
+    x: bounds.minX - SYSTEM_PAD_X,
+    y: bounds.minY - SYSTEM_HEADER_H - SYSTEM_PAD_Y / 2,
+  };
+  const systemPosition = readPosition(savedSystem, calculatedPosition);
+  const calculatedWidth = bounds.maxX - systemPosition.x + SYSTEM_PAD_X;
+  const calculatedHeight = bounds.maxY - systemPosition.y + SYSTEM_HEADER_H + SYSTEM_PAD_Y / 2;
+  const systemSize = readNodeSize(savedSystem, calculatedWidth, calculatedHeight, 320, 180);
+
+  framedNodes.forEach((node) => {
+    node.position = {
+      x: node.position.x - systemPosition.x,
+      y: node.position.y - systemPosition.y,
+    };
+    node.parentId = systemId;
+    node.extent = "parent";
+  });
+
+  nodes.unshift({
+    id: systemId,
+    type: "systemFrame",
+    position: systemPosition,
+    selectable: true,
+    draggable: false,
+    data: {
+      label: systemName,
+      subtitle: "SISTEMA",
+      entityType: "system",
+      raw: { name: systemName },
+      minWidth: 320,
+      minHeight: 180,
+    },
+    style: {
+      ...systemSize,
+      zIndex: -1,
+    },
+  });
+}
+
+function numericStyleValue(value: unknown, fallback: number) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function readNodeSize(
+  raw: Record<string, unknown> | undefined,
+  defaultWidth: number,
+  defaultHeight: number,
+  minWidth = defaultWidth,
+  minHeight = defaultHeight,
+) {
+  const style = raw?.style as Record<string, unknown> | undefined;
+  const savedWidth = numericStyleValue(style?.width, defaultWidth);
+  const savedHeight = numericStyleValue(style?.height, defaultHeight);
+  return {
+    width: Math.max(minWidth, defaultWidth, savedWidth),
+    height: Math.max(minHeight, defaultHeight, savedHeight),
+  };
 }
 
 function measureChildren(gateType: Gate["type"], children: ChildPlan[]) {
@@ -273,4 +472,13 @@ function readPosition(raw: Record<string, unknown> | undefined, fallback: { x: n
     x: typeof position?.x === "number" ? position.x : fallback.x,
     y: typeof position?.y === "number" ? position.y : fallback.y,
   };
+}
+
+function readNestedPosition(
+  raw: Record<string, unknown> | undefined,
+  parentId: string | undefined,
+  fallback: { x: number; y: number },
+) {
+  if (parentId && raw?.parentId !== parentId) return fallback;
+  return readPosition(raw, fallback);
 }

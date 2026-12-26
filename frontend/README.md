@@ -6,13 +6,13 @@ Frontend estático mínimo para operar a API por comandos HTTP.
 
 ```bash
 cd frontend
-python3 -m http.server 5173
+python3 -m http.server 5174
 ```
 
 Acesse:
 
 ```text
-http://localhost:5173
+http://localhost:5174
 ```
 
 ## Sintaxe
@@ -21,6 +21,7 @@ http://localhost:5173
 GET /systems
 POST /systems {"name":"S1"}
 DELETE /systems/S1
+GET /systems/S1/diagram?t=1000
 GET /systems/S1/calc?t=1000&bx=10
 GET /systems/S1/report?t=1000
 ```

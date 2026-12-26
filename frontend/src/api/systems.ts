@@ -11,6 +11,11 @@ export async function createSystem(name: string) {
   return response.data;
 }
 
+export async function updateSystem(name: string, nextName: string) {
+  const response = await api.patch<System>(`/systems/${encodeURIComponent(name)}`, { name: nextName });
+  return response.data;
+}
+
 export async function deleteSystem(name: string) {
   await api.delete(`/systems/${encodeURIComponent(name)}`);
 }

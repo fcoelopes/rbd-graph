@@ -9,6 +9,11 @@ export type TokenResponse = {
 };
 
 export type System = {
+  id: string;
+  name: string;
+};
+
+export type SystemReference = {
   name: string;
 };
 
@@ -37,11 +42,34 @@ export type Block = {
   system: string;
 };
 
+export type BlockCreatePayload = {
+  name: string;
+  model_type?: BlockModelType;
+  failure_process?: string | null;
+  repair_process?: string | null;
+  ttf?: number[];
+  suspended?: number[];
+  repairable?: boolean;
+  repair_times?: number[];
+  repair_policy?: string;
+  repair_effectiveness_q?: number | null;
+  feasibility?: number;
+  r_max?: number;
+  custo_pmm?: number | null;
+  codigo_bom?: string | null;
+};
+
 export type Gate = {
   name: string;
   type: "series" | "parallel" | "koon";
   k: number;
   system: string;
+};
+
+export type GateCreatePayload = {
+  name: string;
+  type: Gate["type"];
+  k?: number;
 };
 
 export type CanvasPayload = {
@@ -51,8 +79,8 @@ export type CanvasPayload = {
   viewport: Record<string, unknown> | null;
 };
 
-export type TopologyChild = {
-  kind: "block" | "gate";
+export type TopologyChild = Partial<Block> & {
+  kind: "block" | "gate" | "system";
   name: string;
 };
 

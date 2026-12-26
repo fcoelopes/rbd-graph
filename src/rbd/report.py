@@ -21,13 +21,14 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+
+from rbd.reliability_palette import reliability_colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import cm, mm
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import cm
 from reportlab.platypus import (
-    BaseDocTemplate, Frame, HRFlowable, Image, NextPageTemplate,
-    KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
+    BaseDocTemplate, Frame, HRFlowable, Image, KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -49,12 +50,7 @@ CONTENT_W     = PAGE_W - 2 * MARGIN
 
 
 def _color_for_r(r: float) -> Any:
-    if r >= 0.90:
-        return GREEN
-    elif r >= 0.70:
-        return YELLOW
-    return RED
-
+    return colors.HexColor(reliability_colors(r)[0])
 
 def _color_for_availability(a: float) -> Any:
     if a >= 0.995:
@@ -109,6 +105,23 @@ def _chart_image_from_matplotlib(fig, max_width: float, max_height: float):
     return img
 
 
+def _setup_matplotlib():
+    if not os.environ.get("MPLCONFIGDIR"):
+        os.environ["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="rbd-mpl-")
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt
+
+
+def _finish_chart(fig, plt, max_width: float, height: float):
+    fig.tight_layout()
+    try:
+        return _chart_image_from_matplotlib(fig, max_width, height)
+    finally:
+        plt.close(fig)
+
+
 def _reliability_curves_chart(curve_data: dict, max_width: float):
     """Gera gráfico R(t) sistema + componentes."""
     if not curve_data:
@@ -120,11 +133,7 @@ def _reliability_curves_chart(curve_data: dict, max_width: float):
         return None
 
     try:
-        if not os.environ.get("MPLCONFIGDIR"):
-            os.environ["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="rbd-mpl-")
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
+        plt = _setup_matplotlib()
 
         fig, ax = plt.subplots(figsize=(7.2, 3.8))
         ax.plot(t_points, system_values, color="#1e3a5f", linewidth=2.6, label="Sistema", zorder=5)
@@ -141,11 +150,7 @@ def _reliability_curves_chart(curve_data: dict, max_width: float):
         ax.spines[["top", "right"]].set_visible(False)
         ax.legend(loc="upper right", fontsize=7, frameon=True, framealpha=0.92)
         ax.tick_params(labelsize=8)
-        fig.tight_layout()
-        try:
-            return _chart_image_from_matplotlib(fig, max_width, 8.0*cm)
-        finally:
-            plt.close(fig)
+        return _finish_chart(fig, plt, max_width, 8.0*cm)
     except Exception:
         return None
 
@@ -159,11 +164,7 @@ def _ram_curves_chart(sim_data: dict, max_width: float):
         return None
 
     try:
-        if not os.environ.get("MPLCONFIGDIR"):
-            os.environ["MPLCONFIGDIR"] = tempfile.mkdtemp(prefix="rbd-mpl-")
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
+        plt = _setup_matplotlib()
 
         fig, ax = plt.subplots(figsize=(7.2, 3.8))
         ax.plot(t_points, a_mean, color="#2d9e5f", linewidth=2.6, label="Disponibilidade A(t)", zorder=5)
@@ -186,11 +187,56 @@ def _ram_curves_chart(sim_data: dict, max_width: float):
         ax.spines[["top", "right"]].set_visible(False)
         ax.legend(loc="lower left", fontsize=7, frameon=True, framealpha=0.92)
         ax.tick_params(labelsize=8)
-        fig.tight_layout()
-        try:
-            return _chart_image_from_matplotlib(fig, max_width, 8.0*cm)
-        finally:
-            plt.close(fig)
+        return _finish_chart(fig, plt, max_width, 8.0*cm)
+    except Exception:
+        return None
+
+
+def _availability_curve_chart(sim_data: dict, max_width: float):
+    """Gera gráfico dedicado de A(t), com IC e escala ampliada."""
+    t_points = sim_data.get("t_points") or []
+    a_mean = sim_data.get("A_mean_curve") or []
+    if len(t_points) < 2 or len(a_mean) != len(t_points):
+        return None
+
+    try:
+        plt = _setup_matplotlib()
+        from matplotlib.ticker import PercentFormatter
+
+        a_lo = sim_data.get("A_p_lo_curve") or []
+        a_hi = sim_data.get("A_p_hi_curve") or []
+        has_interval = len(a_lo) == len(t_points) and len(a_hi) == len(t_points)
+        lower_values = a_lo if has_interval else a_mean
+        upper_values = a_hi if has_interval else a_mean
+        observed_min = min(float(value) for value in lower_values)
+        observed_max = max(float(value) for value in upper_values)
+        padding = max((observed_max - observed_min) * 0.18, 0.0005)
+        y_min = max(0.0, observed_min - padding)
+        y_max = min(1.0, max(observed_max + padding, y_min + 0.001))
+
+        fig, ax = plt.subplots(figsize=(7.2, 3.15))
+        if has_interval:
+            confidence = int(float(sim_data.get("confidence", 0.90)) * 100)
+            ax.fill_between(
+                t_points, a_lo, a_hi,
+                color="#2d9e5f", alpha=0.16, linewidth=0,
+                label=f"IC {confidence}%",
+            )
+        ax.plot(
+            t_points, a_mean,
+            color="#2d9e5f", linewidth=2.6,
+            label="Disponibilidade média A(t)", zorder=5,
+        )
+        ax.set_title("Curva de Disponibilidade RAM — A(t)", fontsize=11, fontweight="bold")
+        ax.set_xlabel("Tempo (h)", fontsize=9)
+        ax.set_ylabel("Disponibilidade", fontsize=9)
+        ax.set_ylim(y_min, y_max)
+        ax.yaxis.set_major_formatter(PercentFormatter(xmax=1.0, decimals=2))
+        ax.grid(True, color="#e2e8f0", linewidth=0.8)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.legend(loc="lower left", fontsize=7, frameon=True, framealpha=0.92)
+        ax.tick_params(labelsize=8)
+        return _finish_chart(fig, plt, max_width, 7.0*cm)
     except Exception:
         return None
 
@@ -304,8 +350,63 @@ def _critical_components_table(metrics: dict[str, dict], s: dict, limit: int = 5
     return table
 
 
+def _hierarchical_summary_table(summary_data: dict, s: dict) -> Table | None:
+    """Renderiza gates, blocos e modos de falha mantendo a hierarquia do RBD."""
+    root = summary_data.get("root") if summary_data else None
+    if not isinstance(root, dict):
+        return None
+
+    rows = [["Tipo", "Elemento", "Modelo / processo", "R(t) / A"]]
+
+    def cell(value: object, style: str = "td_l") -> Paragraph:
+        return Paragraph(xml_escape(str(value)), s[style])
+
+    def walk_gate(gate: dict, depth: int = 0) -> None:
+        indent = "&nbsp;" * (depth * 4)
+        rows.append([
+            cell("Gate", "td"),
+            Paragraph(f"{indent}<b>{xml_escape(str(gate.get('name', '—')))}</b>", s["td_l"]),
+            cell(str(gate.get("gate_type", "—")).upper()),
+            cell(_fmt_pct(gate.get("R_t")), "td"),
+        ])
+        for block in gate.get("blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            process = (
+                f"{str(block.get('model_type', '—')).replace('_', ' ')}; "
+                f"falha={str(block.get('failure_process', '—')).replace('_', ' ')}; "
+                f"reparo={str(block.get('repair_process', '—')).replace('_', ' ')}; "
+                f"{block.get('dist', '—')}"
+            )
+            rows.append([
+                cell("Bloco", "td"),
+                Paragraph(f"{indent}&nbsp;&nbsp;{xml_escape(str(block.get('name', '—')))}", s["td_l"]),
+                cell(process),
+                cell(_fmt_pct(block.get("R_t")), "td"),
+            ])
+            for mode in block.get("failure_modes") or []:
+                if not isinstance(mode, dict):
+                    continue
+                rows.append([
+                    cell("Modo", "td"),
+                    Paragraph(
+                        f"{indent}&nbsp;&nbsp;&nbsp;&nbsp;{xml_escape(str(mode.get('name', '—')))}",
+                        s["td_l"],
+                    ),
+                    cell(mode.get("dist", "—")),
+                    cell(_fmt_pct(mode.get("R_t")), "td"),
+                ])
+        for child in gate.get("children") or []:
+            if isinstance(child, dict):
+                walk_gate(child, depth + 1)
+
+    walk_gate(root)
+    table = Table(rows, colWidths=[1.5*cm, 4.1*cm, 7.7*cm, 2.2*cm], repeatRows=1)
+    table.setStyle(_TABLE_STYLE_BASE)
+    return table
+
+
 def _styles() -> dict:
-    base = getSampleStyleSheet()
     return {
         "title": ParagraphStyle(
             "RBDTitle",
@@ -686,6 +787,8 @@ def generate_report_pdf(
     arinc_data:   dict | None = None,
     sim_data:     dict | None = None,
     reliability_chart_data: dict | None = None,
+    summary_data: dict | None = None,
+    diagram_details: list[tuple[str, str]] | None = None,
     analyst:      str = "",
     company:      str = "",
 ) -> bytes:
@@ -701,6 +804,8 @@ def generate_report_pdf(
         arinc_data   : resultado do arinc_ic_allocation (opcional)
         sim_data     : resultado do simulate_ram (opcional)
         reliability_chart_data : séries analíticas para gráfico R(t) (opcional)
+        summary_data : árvore hierárquica do sumário (opcional)
+        diagram_details : diagramas ampliados por subsistema (opcional)
         analyst      : nome do analista (opcional)
         company      : nome da empresa (opcional)
 
@@ -839,8 +944,8 @@ def generate_report_pdf(
 
     # Sumário do conteúdo
     story.append(Paragraph("Conteúdo deste relatório:", s["section"]))
-    items = ["1. Diagrama RBD com topologia e métricas por componente"]
-    items.append("2. Gráficos de confiabilidade")
+    items = ["1. Diagrama RBD com visão geral e detalhes ampliados por subsistema"]
+    items.append("2. Sumário hierárquico e gráficos de confiabilidade")
     items.append("3. Tabela de métricas analíticas (R(t), MTTF, B10, IB, CI, Feasibility)")
     if arinc_data:
         if arinc_data.get("error"):
@@ -856,11 +961,11 @@ def generate_report_pdf(
     story.append(PageBreak())
 
     # ── DIAGRAMA RBD ──────────────────────────────────────────────────────────
-    story.append(Paragraph("1. Diagrama RBD", s["section"]))
+    story.append(Paragraph("1. Diagrama RBD — visão geral", s["section"]))
     story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
     story.append(Spacer(1, 0.3*cm))
 
-    img = _svg_to_image(svg_str, CONTENT_W, 14*cm)
+    img = _svg_to_image(svg_str, CONTENT_W, 17*cm)
     if hasattr(img, "drawOn"):
         story.append(img)
     else:
@@ -877,6 +982,23 @@ def generate_report_pdf(
         "vermelho = R < 0,70 (crítico)",
         s["note"]
     ))
+
+    for index, (detail_name, detail_svg) in enumerate(diagram_details or [], 1):
+        story.append(PageBreak())
+        story.append(Paragraph(f"1.{index} Detalhe — {xml_escape(detail_name)}", s["section"]))
+        story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+        story.append(Spacer(1, 0.35*cm))
+        detail_img = _svg_to_image(detail_svg, CONTENT_W, 16*cm)
+        if hasattr(detail_img, "drawOn"):
+            story.append(detail_img)
+        else:
+            msg = detail_img if isinstance(detail_img, str) else "svglib não retornou um Drawing válido"
+            story.append(Paragraph(f"[Detalhe não disponível - {msg}]", s["note"]))
+        story.append(Spacer(1, 0.3*cm))
+        story.append(Paragraph(
+            "Este detalhe preserva a mesma topologia e métricas da visão geral, em escala ampliada.",
+            s["note"],
+        ))
 
     story.append(PageBreak())
 
@@ -906,13 +1028,30 @@ def generate_report_pdf(
     ]))
     story.append(kpi_table)
     story.append(Spacer(1, 0.4*cm))
+    summary_table = _hierarchical_summary_table(summary_data or {}, s)
+    if summary_table:
+        story.append(Paragraph("2.1 Sumário Hierárquico do Sistema", s["section"]))
+        story.append(Paragraph(
+            "Decomposição do resultado do sistema por gate, bloco e modo de falha.",
+            s["body"],
+        ))
+        story.append(summary_table)
+        story.append(Spacer(1, 0.4*cm))
     reliability_chart = _reliability_curves_chart(reliability_chart_data or {}, CONTENT_W)
+    availability_chart = _availability_curve_chart(sim_data or {}, CONTENT_W)
+    availability_chart_placed = False
     if reliability_chart:
         story.append(Paragraph("Curvas analíticas — sistema e componentes críticos:", s["body"]))
         story.append(Spacer(1, 0.2*cm))
         story.append(reliability_chart)
+        if availability_chart:
+            story.append(Spacer(1, 0.25*cm))
+            story.append(Paragraph("Disponibilidade simulada ao longo da missão:", s["body"]))
+            story.append(Spacer(1, 0.15*cm))
+            story.append(availability_chart)
+            availability_chart_placed = True
         story.append(PageBreak())
-        story.append(Paragraph("2.1 Tabelas Analíticas", s["section"]))
+        story.append(Paragraph("2.2 Tabelas Analíticas", s["section"]))
         story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
         story.append(Spacer(1, 0.3*cm))
 
@@ -993,7 +1132,6 @@ def generate_report_pdf(
         # KPIs de disponibilidade
         ic_pct = int(sim_data.get("confidence", 0.90) * 100)
         A      = sim_data.get("A_mean", 0)
-        c_a    = _color_for_availability(A)
         sim_kpis = [
             ["Disponibilidade média",   f"A = {A*100:.4f}%"],
             [f"IC {ic_pct}%",           f"[{sim_data.get('A_p_lo',0)*100:.4f}%, {sim_data.get('A_p_hi',0)*100:.4f}%]"],
@@ -1017,10 +1155,11 @@ def generate_report_pdf(
         story.append(sim_kpi_table)
         story.append(Spacer(1, 0.4*cm))
 
-        # Curvas R(t), A(t) e mantenabilidade
-        ram_chart = _ram_curves_chart(sim_data, CONTENT_W)
+        # Exibe A(t) nesta seção apenas quando não foi posicionada logo abaixo
+        # da curva analítica de confiabilidade.
+        ram_chart = None if availability_chart_placed else availability_chart
         if ram_chart:
-            story.append(Paragraph("Curvas RAM — disponibilidade e confiabilidade:", s["body"]))
+            story.append(Paragraph("Curva RAM — disponibilidade ao longo da missão:", s["body"]))
             story.append(Spacer(1, 0.2*cm))
             story.append(ram_chart)
             story.append(PageBreak())

@@ -17,6 +17,9 @@ Referência:
 from __future__ import annotations
 
 import math
+import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
@@ -42,6 +45,20 @@ from rbd.models import Distribution, CrowAMSAA
 # ─────────────────────────────────────────────────────────────────────────────
 
 SamplerFn = Callable[[int, np.random.Generator], np.ndarray]
+
+
+def _downsample_empirical_cdf(values: np.ndarray, max_points: int = 200) -> tuple[list[float], list[float]]:
+    """Compacta uma amostra ordenada preservando toda a faixa de percentis."""
+    if len(values) == 0:
+        return [], []
+    sorted_values = np.sort(values.astype(float, copy=False))
+    if len(sorted_values) <= max_points:
+        indexes = np.arange(len(sorted_values))
+    else:
+        indexes = np.unique(np.linspace(0, len(sorted_values) - 1, max_points, dtype=int))
+    times = sorted_values[indexes].tolist()
+    probabilities = ((indexes + 1) / len(sorted_values)).tolist()
+    return times, probabilities
 
 
 def _make_sampler(dist: Distribution) -> SamplerFn:
@@ -349,10 +366,6 @@ def validate_topology(raw: dict) -> dict:
 #   Brauning et al. (2025) J Bioeng. Tech. Health 8(2):180-187.
 # ─────────────────────────────────────────────────────────────────────────────
 
-import time
-from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
-
 
 @dataclass
 class _BlockSpec:
@@ -589,14 +602,6 @@ def _run_chunk(args: tuple) -> dict:
         n_blocks        : int
         block_names     : list[str]
     """
-    import numpy as np
-    from rbd.engine_sim import (
-        _make_sampler, _make_crow_sampler,
-        _make_repair_sampler_from_spec, _make_system_state_fn,
-        _sample_lifetime_from_virtual_age, _virtual_age_after_repair,
-    )
-    from rbd.models import Distribution
-
     (n_chunk, specs, raw, block_names,
      T_missao, t_checkpoints, seed) = args
 
@@ -849,7 +854,6 @@ def simulate_ram(
     # Prepara dados
     specs        = _build_block_specs(raw)
     _, block_names = _make_system_state_fn(raw)
-    n_blocks     = len(block_names)
 
     # Checkpoints uniformes em (0, T_missao]
     t_checkpoints = list(np.linspace(T_missao / n_points, T_missao, n_points))
@@ -938,9 +942,7 @@ def simulate_ram(
     enf_individual  = float(np.mean(enf_all.sum(axis=1)))
 
     # M(t) — CDF dos tempos de reparo
-    repair_sorted = np.sort(repair_arr)
-    M_cdf_values  = np.linspace(0, 1, len(repair_sorted)).tolist() if len(repair_sorted) > 1 else [0.0, 1.0]
-    M_cdf_times   = repair_sorted.tolist()
+    M_cdf_times, M_cdf_values = _downsample_empirical_cdf(repair_arr)
 
     # MTTR simulado
     MTTR_sim = float(np.mean(repair_arr)) if len(repair_arr) > 1 else 0.0
@@ -1040,8 +1042,8 @@ def simulate_ram(
         "A_mean_curve":    [round(v, 6) for v in A_mean_curve],
         "A_p_lo_curve":    [round(v, 6) for v in A_p_lo_curve],
         "A_p_hi_curve":    [round(v, 6) for v in A_p_hi_curve],
-        "M_cdf_times":     [round(v, 2) for v in M_cdf_times[:200]],
-        "M_cdf_values":    [round(v, 6) for v in M_cdf_values[:200]],
+        "M_cdf_times":     [round(v, 2) for v in M_cdf_times],
+        "M_cdf_values":    [round(v, 6) for v in M_cdf_values],
         # Blocos
         "blocks":          blocks_result,
         "method_note":     method_note,

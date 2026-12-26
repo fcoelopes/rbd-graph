@@ -2,7 +2,7 @@ services:
   neo4j:
     image: neo4j:5-community
     ports:
-      - "7474:7474"
+      - "7475:7474"
       - "7687:7687"
     environment:
       NEO4J_AUTH: ${NEO4J_USER}/${NEO4J_PASSWORD}
@@ -19,13 +19,13 @@ services:
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_DB:       ${TSDB_DB:-rbd}
-      POSTGRES_USER:     ${TSDB_USER:-rbd}
-      POSTGRES_PASSWORD: ${TSDB_PASSWORD:-rbd}
+      POSTGRES_DB:       ${TSDB_DB:?Defina TSDB_DB}
+      POSTGRES_USER:     ${TSDB_USER:?Defina TSDB_USER}
+      POSTGRES_PASSWORD: ${TSDB_PASSWORD:?Defina TSDB_PASSWORD}
     volumes:
       - tsdb_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${TSDB_USER:-rbd}"]
+      test: ["CMD-SHELL", "pg_isready -U ${TSDB_USER:?Defina TSDB_USER}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -38,7 +38,14 @@ services:
       NEO4J_URI:      bolt://neo4j:7687
       NEO4J_USER:     ${NEO4J_USER}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD}
-      TSDB_URL:       postgresql://${TSDB_USER:-rbd}:${TSDB_PASSWORD:-rbd}@timescaledb:5432/${TSDB_DB:-rbd}
+      TSDB_URL:       postgresql://${TSDB_USER:?Defina TSDB_USER}:${TSDB_PASSWORD:?Defina TSDB_PASSWORD}@timescaledb:5432/${TSDB_DB:?Defina TSDB_DB}
+      AUTH_REQUIRED:  ${AUTH_REQUIRED:-true}
+      JWT_SECRET:     ${JWT_SECRET:?Defina JWT_SECRET com pelo menos 32 bytes}
+      JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRES_DAYS: ${REFRESH_TOKEN_EXPIRES_DAYS:-30}
+      COOKIE_SECURE:  ${COOKIE_SECURE:-false}
+      ENABLE_DOCS:    ${ENABLE_DOCS:-false}
+      CORS_ORIGINS:   ${CORS_ORIGINS:?Defina as origens permitidas}
     depends_on:
       neo4j:
         condition: service_healthy
@@ -48,7 +55,7 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "5173:80"
+      - "5175:8080"
     depends_on:
       - api
 

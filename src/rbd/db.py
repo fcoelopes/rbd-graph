@@ -40,6 +40,10 @@ def setup_constraints():
             FOR (s:System) REQUIRE s.name IS UNIQUE
         """)
         s.run("""
+            CREATE CONSTRAINT system_id IF NOT EXISTS
+            FOR (s:System) REQUIRE s.id IS UNIQUE
+        """)
+        s.run("""
             CREATE INDEX block_system IF NOT EXISTS
             FOR (b:Block) ON (b.system)
         """)
@@ -53,37 +57,76 @@ def setup_constraints():
 # SYSTEMS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def create_system(name: str):
+def create_system(name: str, owner: str | None = None) -> dict:
     with session() as s:
-        s.run("""
-            MATCH (stale:System {name: $name})
-            WHERE coalesce(stale.active, false) = false
-            WITH collect(stale) AS stale_systems,
+        result = s.run("""
+            OPTIONAL MATCH (stale:System {name: $name})
+            WITH [node IN collect(stale)
+                  WHERE node IS NOT NULL AND coalesce(node.active, false) = false] AS stale_systems,
                  datetime() AS archived_at,
                  timestamp() AS archived_ts
             FOREACH (stale IN stale_systems |
                 SET stale.original_name = coalesce(stale.original_name, stale.name),
-                    stale.name          = $name + '__archived__' + toString(archived_ts) + '__' + toString(id(stale)),
+                    stale.name          = $name + '__archived__' + toString(archived_ts) + '__' + elementId(stale),
                     stale.active        = false,
                     stale.archived_at   = archived_at
             )
-            CREATE (:System {
+            CREATE (s:System {
+                id:         randomUUID(),
                 name:       $name,
+                owner:      $owner,
                 active:     true,
                 created_at: datetime()
             })
-        """, name=name)
+            RETURN s.id AS id, s.name AS name
+        """, name=name, owner=owner)
+        return dict(result.single())
 
 
-def list_systems() -> list[str]:
+def list_systems(owner: str | None = None) -> list[dict]:
     with session() as s:
         result = s.run("""
             MATCH (s:System)
             WHERE coalesce(s.active, true) = true
-            RETURN s.name AS name
+              AND ($owner IS NULL OR s.owner = $owner OR s.owner IS NULL)
+            SET s.id = coalesce(s.id, randomUUID())
+            RETURN s.id AS id, s.name AS name
             ORDER BY s.name
-        """)
-        return [r["name"] for r in result]
+        """, owner=owner)
+        return [dict(r) for r in result]
+
+
+def system_owned_by(name: str, owner: str) -> bool:
+    with session() as s:
+        result = s.run("""
+            MATCH (sys:System {name: $name})
+            WHERE coalesce(sys.active, true) = true
+              AND (sys.owner = $owner OR sys.owner IS NULL)
+            RETURN count(sys) AS n
+        """, name=name, owner=owner)
+        return result.single()["n"] > 0
+
+
+def update_system(name: str, new_name: str) -> dict | None:
+    with session() as s:
+        result = s.run("""
+            MATCH (sys:System {name: $name})
+            WHERE coalesce(sys.active, true) = true
+            SET sys.id = coalesce(sys.id, randomUUID()),
+                sys.name = $new_name
+            WITH sys
+            OPTIONAL MATCH (b:Block {system: $name})
+            SET b.system = $new_name
+            WITH sys
+            OPTIONAL MATCH (fm:FailureMode {system: $name})
+            SET fm.system = $new_name
+            WITH sys
+            OPTIONAL MATCH (g:Gate {system: $name})
+            SET g.system = $new_name
+            RETURN sys.id AS id, sys.name AS name
+        """, name=name, new_name=new_name)
+        record = result.single()
+        return dict(record) if record else None
 
 
 def system_exists(name: str) -> bool:
@@ -247,6 +290,52 @@ def update_block_feasibility(system: str, name: str, feasibility: float) -> None
         """, name=name, system=system, feasibility=feasibility)
 
 
+def update_block(system: str, name: str, data: dict) -> dict:
+    new_name = data.get("name") or name
+    fields = {key: value for key, value in data.items() if key != "name"}
+    with session() as s:
+        result = s.run("""
+            MATCH (b:Block {name: $name, system: $system})
+            SET b.name = $new_name,
+                b.model_type = $model_type,
+                b.failure_process = $failure_process,
+                b.repair_process = $repair_process,
+                b.ttf = $ttf,
+                b.suspended = $suspended,
+                b.repairable = $repairable,
+                b.repair_times = $repair_times,
+                b.repair_policy = $repair_policy,
+                b.repair_effectiveness_q = $repair_effectiveness_q,
+                b.feasibility = $feasibility,
+                b.r_max = $r_max,
+                b.custo_pmm = $custo_pmm,
+                b.codigo_bom = $codigo_bom
+            WITH b
+            OPTIONAL MATCH (fm:FailureMode {block: $name, system: $system})
+            SET fm.block = $new_name
+            WITH b
+            OPTIONAL MATCH (sn:Snapshot {block: $name, system: $system})
+            SET sn.block = $new_name
+            WITH b
+            RETURN b.name AS name, b.ttf AS ttf,
+                   b.model_type AS model_type,
+                   b.failure_process AS failure_process,
+                   b.repair_process AS repair_process,
+                   coalesce(b.suspended, []) AS suspended,
+                   b.repairable AS repairable,
+                   coalesce(b.repair_times, []) AS repair_times,
+                   coalesce(b.repair_policy, 'perfect_repair') AS repair_policy,
+                   coalesce(b.repair_effectiveness_q, 0.0) AS repair_effectiveness_q,
+                   b.feasibility AS feasibility,
+                   b.r_max AS r_max,
+                   b.custo_pmm AS custo_pmm,
+                   b.codigo_bom AS codigo_bom,
+                   b.system AS system
+        """, name=name, new_name=new_name, system=system, **fields)
+        record = result.single()
+        return dict(record) if record else {}
+
+
 def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
     """Acrescenta novos TTFs ao histórico direto de um bloco."""
     with session() as s:
@@ -272,19 +361,7 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
         if not record:
             return {}
         data = dict(record)
-        data["model_type"] = infer_block_model_type(
-            model_type=data.get("model_type"),
-            repairable=bool(data.get("repairable")),
-            repair_times=list(data.get("repair_times") or []),
-        )
-        data["failure_process"] = data.get("failure_process") or infer_failure_process(
-            model_type=data["model_type"],
-        )
-        data["repair_process"] = data.get("repair_process") or infer_repair_process(
-            model_type=data["model_type"],
-            repairable=bool(data.get("repairable")),
-            repair_times=list(data.get("repair_times") or []),
-        )
+        _infer_block_fields(data)
         return data
 
 
@@ -313,21 +390,7 @@ def list_blocks(system: str) -> list[dict]:
         for r in result:
             data = dict(r)
             failure_mode_count = int(data.pop("failure_mode_count") or 0)
-            data["model_type"] = infer_block_model_type(
-                model_type=data.get("model_type"),
-                repairable=bool(data.get("repairable")),
-                repair_times=list(data.get("repair_times") or []),
-                failure_modes=[None] * failure_mode_count,
-            )
-            data["failure_process"] = data.get("failure_process") or infer_failure_process(
-                model_type=data["model_type"],
-                failure_modes=[None] * failure_mode_count,
-            )
-            data["repair_process"] = data.get("repair_process") or infer_repair_process(
-                model_type=data["model_type"],
-                repairable=bool(data.get("repairable")),
-                repair_times=list(data.get("repair_times") or []),
-            )
+            _infer_block_fields(data, failure_modes=[None] * failure_mode_count)
             rows.append(data)
         return rows
 
@@ -339,6 +402,19 @@ def block_exists(system: str, name: str) -> bool:
             RETURN count(b) AS n
         """, name=name, system=system)
         return result.single()["n"] > 0
+
+
+def delete_block(system: str, name: str) -> None:
+    with session() as s:
+        s.run("""
+            MATCH (b:Block {name: $name, system: $system})
+            OPTIONAL MATCH (fm:FailureMode {block: $name, system: $system})
+            OPTIONAL MATCH (b)-[:HAS_SNAPSHOT]->(sn:Snapshot)
+            WITH b, collect(DISTINCT fm) AS failure_modes, collect(DISTINCT sn) AS snapshots
+            DETACH DELETE b
+            FOREACH (fm IN failure_modes | DETACH DELETE fm)
+            FOREACH (sn IN snapshots | DETACH DELETE sn)
+        """, name=name, system=system)
 
 
 def connect_block_to_gate(system: str, block: str, gate: str):
@@ -516,6 +592,44 @@ def gate_exists(system: str, name: str) -> bool:
         return result.single()["n"] > 0
 
 
+def update_gate(system: str, name: str, gate_type: str, k: int, new_name: str | None = None) -> dict | None:
+    new_name = new_name or name
+    with session() as s:
+        result = s.run("""
+            MATCH (g:Gate {name: $name, system: $system})
+            SET g.name = $new_name,
+                g.type = $type,
+                g.k = $k
+            RETURN g.name AS name, g.type AS type, g.k AS k, g.system AS system
+        """, name=name, new_name=new_name, system=system, type=gate_type, k=k)
+        record = result.single()
+        return dict(record) if record else None
+
+
+def delete_gate(system: str, name: str) -> None:
+    with session() as s:
+        s.run("""
+            MATCH (g:Gate {name: $name, system: $system})
+            OPTIONAL MATCH (desc)-[:INPUT*1..]->(g)
+            WHERE (desc:Block OR desc:Gate) AND desc.system = $system
+            WITH g, collect(DISTINCT desc) AS descendants
+            WITH g,
+                 [node IN descendants WHERE node:Block] AS child_blocks,
+                 [node IN descendants WHERE node:Gate] AS child_gates
+            OPTIONAL MATCH (b:Block)-[:HAS_SNAPSHOT]->(sn:Snapshot)
+            WHERE b IN child_blocks
+            WITH g, child_blocks, child_gates, collect(DISTINCT sn) AS snapshots
+            OPTIONAL MATCH (fm:FailureMode {system: $system})
+            WHERE fm.block IN [b IN child_blocks | b.name]
+            WITH g, child_blocks, child_gates, snapshots, collect(DISTINCT fm) AS failure_modes
+            FOREACH (sn IN snapshots | DETACH DELETE sn)
+            FOREACH (fm IN failure_modes | DETACH DELETE fm)
+            FOREACH (b IN child_blocks | DETACH DELETE b)
+            FOREACH (cg IN child_gates | DETACH DELETE cg)
+            DETACH DELETE g
+        """, name=name, system=system)
+
+
 def connect_gate_to_gate(system: str, src: str, dst: str):
     with session() as s:
         s.run("""
@@ -534,11 +648,242 @@ def connect_gate_to_system(system: str, gate: str):
         """, system=system, gate=gate)
 
 
+def insert_gate_after(system: str, source: str, new_gate: str):
+    with session() as s:
+        s.run("""
+            MATCH (src:Gate {name: $source, system: $system})
+            MATCH (new:Gate {name: $new_gate, system: $system})
+            OPTIONAL MATCH (src)-[old:INPUT]->(parent)
+            WHERE (parent:Gate AND parent.system = $system)
+               OR (parent:System AND parent.name = $system)
+            WITH src, new, collect(old) AS old_rels, collect(parent) AS parents
+            FOREACH (rel IN old_rels | DELETE rel)
+            MERGE (src)-[:INPUT]->(new)
+            FOREACH (parent IN parents | MERGE (new)-[:INPUT]->(parent))
+        """, system=system, source=source, new_gate=new_gate)
+
+
+def system_reference_would_cycle(parent_system: str, child_system: str) -> bool:
+    if parent_system == child_system:
+        return True
+    with session() as s:
+        result = s.run("""
+            MATCH (parent:System {name: $parent_system})
+            MATCH (child:System {name: $child_system})
+            OPTIONAL MATCH path = (parent)-[:INPUT*1..]->(child)
+            RETURN path IS NOT NULL AS would_cycle
+        """, parent_system=parent_system, child_system=child_system)
+        record = result.single()
+        return bool(record and record["would_cycle"])
+
+
+def connect_system_to_gate(parent_system: str, child_system: str, gate: str):
+    with session() as s:
+        s.run("""
+            MATCH (child:System {name: $child_system})
+            WHERE coalesce(child.active, true) = true
+            MATCH (g:Gate {name: $gate, system: $parent_system})
+            MERGE (child)-[:INPUT]->(g)
+        """, parent_system=parent_system, child_system=child_system, gate=gate)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # LOAD GRAPH — retorna estrutura pura para o engine
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_graph(system: str) -> dict:
+def _infer_block_fields(data: dict, failure_modes: list | None = None) -> None:
+    """Completa a semântica de blocos legados sem sobrescrever campos explícitos."""
+    repairable = bool(data.get("repairable"))
+    repair_times = list(data.get("repair_times") or [])
+    model_type = infer_block_model_type(
+        model_type=data.get("model_type"), repairable=repairable,
+        repair_times=repair_times, failure_modes=failure_modes,
+    )
+    data["model_type"] = model_type
+    data["failure_process"] = data.get("failure_process") or infer_failure_process(
+        model_type=model_type, failure_modes=failure_modes,
+    )
+    data["repair_process"] = data.get("repair_process") or infer_repair_process(
+        model_type=model_type, repairable=repairable, repair_times=repair_times,
+    )
+
+
+def _prefixed_name(prefix: str, name: str) -> str:
+    return f"{prefix}/{name}" if prefix else name
+
+
+def _load_single(s, system_name: str) -> dict:
+    # Gate raiz = gate com INPUT direto para o System
+    root_result = s.run("""
+        MATCH (g:Gate {system: $system})-[:INPUT]->(:System {name: $system})
+        RETURN g.name AS name, g.type AS type, g.k AS k
+    """, system=system_name)
+    root_rows = list(root_result)
+
+    if not root_rows:
+        raise ValueError(f"Nenhum gate conectado ao sistema '{system_name}'.")
+    if len(root_rows) > 1:
+        names = [r["name"] for r in root_rows]
+        raise ValueError(f"Múltiplos gates conectados ao sistema: {names}. Apenas um é permitido.")
+
+    root_row = root_rows[0]
+
+    # Todos os gates do sistema e seus filhos diretos
+    children_result = s.run("""
+        MATCH (g:Gate {system: $system})
+        OPTIONAL MATCH (child)-[:INPUT]->(g)
+        RETURN
+            g.name  AS gate_name,
+            g.type  AS gate_type,
+            g.k     AS gate_k,
+            CASE
+                WHEN child:Block THEN 'block'
+                WHEN child:Gate  THEN 'gate'
+                WHEN child:System THEN 'system'
+                ELSE null
+            END AS child_kind,
+            CASE WHEN child IS NOT NULL THEN child.name ELSE null END AS child_name,
+            CASE WHEN child:Block THEN child.model_type                 ELSE null END AS child_model_type,
+            CASE WHEN child:Block THEN child.failure_process            ELSE null END AS child_failure_process,
+            CASE WHEN child:Block THEN child.repair_process             ELSE null END AS child_repair_process,
+            CASE WHEN child:Block THEN child.ttf                        ELSE null END AS child_ttf,
+            CASE WHEN child:Block THEN coalesce(child.suspended, [])    ELSE null END AS child_suspended,
+            CASE WHEN child:Block THEN child.repairable                 ELSE null END AS child_repairable,
+            CASE WHEN child:Block THEN child.repair_times               ELSE null END AS child_repair_times,
+            CASE WHEN child:Block THEN coalesce(child.repair_policy, 'perfect_repair') ELSE null END AS child_repair_policy,
+            CASE WHEN child:Block THEN coalesce(child.repair_effectiveness_q, 0.0) ELSE null END AS child_repair_effectiveness_q,
+            CASE WHEN child:Block THEN coalesce(child.feasibility, 0.5) ELSE null END AS child_feasibility,
+            CASE WHEN child:Block THEN coalesce(child.r_max, 1.0)       ELSE null END AS child_r_max,
+            CASE WHEN child:Block THEN child.custo_pmm                  ELSE null END AS child_custo_pmm,
+            CASE WHEN child:Block THEN child.codigo_bom                 ELSE null END AS child_codigo_bom
+        ORDER BY gate_name, child_name
+    """, system=system_name)
+
+    gates: dict[str, dict] = {}
+    for row in children_result:
+        gname = row["gate_name"]
+        if gname not in gates:
+            gates[gname] = {
+                "name": gname,
+                "type": row["gate_type"],
+                "k":    row["gate_k"] or 1,
+                "children": [],
+            }
+        if row["child_kind"] == "block":
+            # Busca modos de falha deste bloco
+            fm_result = s.run("""
+                MATCH (fm:FailureMode {block: $block, system: $system})
+                RETURN fm.name      AS name,
+                       fm.ttf       AS ttf,
+                       coalesce(fm.suspended, []) AS suspended,
+                       fm.prior_params AS prior_params_json
+                ORDER BY fm.name
+            """, block=row["child_name"], system=system_name)
+            failure_modes = [
+                {
+                    "name":         r["name"],
+                    "ttf":          list(r["ttf"] or []),
+                    "suspended":    list(r["suspended"] or []),
+                    "prior_params": json.loads(r["prior_params_json"])
+                                    if r.get("prior_params_json") else None,
+                }
+                for r in fm_result
+            ]
+            block_fields = {
+                "model_type": row.get("child_model_type"),
+                "failure_process": row.get("child_failure_process"),
+                "repair_process": row.get("child_repair_process"),
+                "repairable": bool(row.get("child_repairable")),
+                "repair_times": list(row.get("child_repair_times") or []),
+            }
+            _infer_block_fields(block_fields, failure_modes=failure_modes)
+            gates[gname]["children"].append({
+                "kind": "block",
+                "name": row["child_name"],
+                "model_type": block_fields["model_type"],
+                "failure_process": block_fields["failure_process"],
+                "repair_process": block_fields["repair_process"],
+                "ttf":           list(row["child_ttf"] or []),
+                "suspended":     list(row.get("child_suspended") or []),
+                "repairable":    row.get("child_repairable") or False,
+                "repair_times":  list(row.get("child_repair_times") or []),
+                "repair_policy": row.get("child_repair_policy") or "perfect_repair",
+                "repair_effectiveness_q": float(row.get("child_repair_effectiveness_q") or 0.0),
+                "feasibility":   float(row.get("child_feasibility") or 0.5),
+                "r_max":         float(row.get("child_r_max") or 1.0),
+                "custo_pmm":     row.get("child_custo_pmm"),
+                "codigo_bom":    row.get("child_codigo_bom"),
+                "failure_modes": failure_modes,
+            })
+        elif row["child_kind"] == "gate":
+            gates[gname]["children"].append({
+                "kind": "gate",
+                "name": row["child_name"],
+            })
+        elif row["child_kind"] == "system":
+            gates[gname]["children"].append({
+                "kind": "system",
+                "name": row["child_name"],
+            })
+
+    return {
+        "root_gate": {"name": root_row["name"], "type": root_row["type"], "k": root_row["k"] or 1},
+        "gates": gates,
+    }
+
+def _expand_systems(s, raw: dict, stack: list[str], prefix: str = "") -> dict:
+    expanded_gates: dict[str, dict] = {}
+    root_name = _prefixed_name(prefix, raw["root_gate"]["name"])
+
+    for gate_name, gate in raw["gates"].items():
+        expanded_name = _prefixed_name(prefix, gate_name)
+        expanded_gate = {
+            "name": expanded_name,
+            "type": gate["type"],
+            "k": gate.get("k") or 1,
+            "children": [],
+        }
+        for child in gate.get("children", []):
+            if child.get("kind") == "gate":
+                expanded_gate["children"].append({
+                    "kind": "gate",
+                    "name": _prefixed_name(prefix, child["name"]),
+                })
+            elif child.get("kind") == "block":
+                expanded_child = dict(child)
+                expanded_child["name"] = _prefixed_name(prefix, child["name"])
+                expanded_gate["children"].append(expanded_child)
+            elif child.get("kind") == "system":
+                child_system = child["name"]
+                if child_system in stack:
+                    chain = " -> ".join(stack + [child_system])
+                    raise ValueError(f"Referência circular entre sistemas: {chain}.")
+                child_raw = _load_single(s, child_system)
+                child_prefix = _prefixed_name(prefix, child_system)
+                child_expanded = _expand_systems(
+                    s,
+                    child_raw,
+                    stack + [child_system],
+                    child_prefix,
+                )
+                expanded_gates.update(child_expanded["gates"])
+                expanded_gate["children"].append({
+                    "kind": "gate",
+                    "name": child_expanded["root_gate"]["name"],
+                })
+        expanded_gates[expanded_name] = expanded_gate
+
+    return {
+        "root_gate": {
+            "name": root_name,
+            "type": raw["root_gate"]["type"],
+            "k": raw["root_gate"].get("k") or 1,
+        },
+        "gates": expanded_gates,
+    }
+
+
+def load_graph(system: str, expand_systems: bool = True) -> dict:
     """
     Retorna o grafo do sistema como dict pronto para engine.build_tree().
 
@@ -557,131 +902,10 @@ def load_graph(system: str) -> dict:
     }
     """
     with session() as s:
-        # Gate raiz = gate com INPUT direto para o System
-        root_result = s.run("""
-            MATCH (g:Gate {system: $system})-[:INPUT]->(:System {name: $system})
-            RETURN g.name AS name, g.type AS type, g.k AS k
-        """, system=system)
-        root_rows = list(root_result)
-
-        if not root_rows:
-            raise ValueError(f"Nenhum gate conectado ao sistema '{system}'.")
-        if len(root_rows) > 1:
-            names = [r["name"] for r in root_rows]
-            raise ValueError(f"Múltiplos gates conectados ao sistema: {names}. Apenas um é permitido.")
-
-        root_row = root_rows[0]
-
-        # Todos os gates do sistema e seus filhos diretos
-        children_result = s.run("""
-            MATCH (g:Gate {system: $system})
-            OPTIONAL MATCH (child)-[:INPUT]->(g)
-            RETURN
-                g.name  AS gate_name,
-                g.type  AS gate_type,
-                g.k     AS gate_k,
-                CASE
-                    WHEN child:Block THEN 'block'
-                    WHEN child:Gate  THEN 'gate'
-                    ELSE null
-                END AS child_kind,
-                CASE WHEN child IS NOT NULL THEN child.name ELSE null END AS child_name,
-                CASE WHEN child:Block THEN child.model_type                 ELSE null END AS child_model_type,
-                CASE WHEN child:Block THEN child.failure_process            ELSE null END AS child_failure_process,
-                CASE WHEN child:Block THEN child.repair_process             ELSE null END AS child_repair_process,
-                CASE WHEN child:Block THEN child.ttf                        ELSE null END AS child_ttf,
-                CASE WHEN child:Block THEN coalesce(child.suspended, [])    ELSE null END AS child_suspended,
-                CASE WHEN child:Block THEN child.repairable                 ELSE null END AS child_repairable,
-                CASE WHEN child:Block THEN child.repair_times               ELSE null END AS child_repair_times,
-                CASE WHEN child:Block THEN coalesce(child.repair_policy, 'perfect_repair') ELSE null END AS child_repair_policy,
-                CASE WHEN child:Block THEN coalesce(child.repair_effectiveness_q, 0.0) ELSE null END AS child_repair_effectiveness_q,
-                CASE WHEN child:Block THEN coalesce(child.feasibility, 0.5) ELSE null END AS child_feasibility,
-                CASE WHEN child:Block THEN coalesce(child.r_max, 1.0)       ELSE null END AS child_r_max,
-                CASE WHEN child:Block THEN child.custo_pmm                  ELSE null END AS child_custo_pmm,
-                CASE WHEN child:Block THEN child.codigo_bom                 ELSE null END AS child_codigo_bom
-            ORDER BY gate_name, child_name
-        """, system=system)
-
-        gates: dict[str, dict] = {}
-        for row in children_result:
-            gname = row["gate_name"]
-            if gname not in gates:
-                gates[gname] = {
-                    "name": gname,
-                    "type": row["gate_type"],
-                    "k":    row["gate_k"] or 1,
-                    "children": [],
-                }
-            if row["child_kind"] == "block":
-                # Busca modos de falha deste bloco
-                fm_result = s.run("""
-                    MATCH (fm:FailureMode {block: $block, system: $system})
-                    RETURN fm.name      AS name,
-                           fm.ttf       AS ttf,
-                           coalesce(fm.suspended, []) AS suspended,
-                           fm.prior_params AS prior_params_json
-                    ORDER BY fm.name
-                """, block=row["child_name"], system=system)
-                failure_modes = [
-                    {
-                        "name":         r["name"],
-                        "ttf":          list(r["ttf"] or []),
-                        "suspended":    list(r["suspended"] or []),
-                        "prior_params": __import__("json").loads(r["prior_params_json"])
-                                        if r.get("prior_params_json") else None,
-                    }
-                    for r in fm_result
-                ]
-                gates[gname]["children"].append({
-                    "kind":          "block",
-                    "name":          row["child_name"],
-                    "model_type":    infer_block_model_type(
-                        model_type=row.get("child_model_type"),
-                        repairable=bool(row.get("child_repairable")),
-                        repair_times=list(row.get("child_repair_times") or []),
-                        failure_modes=failure_modes,
-                    ),
-                    "failure_process": row.get("child_failure_process") or infer_failure_process(
-                        model_type=infer_block_model_type(
-                            model_type=row.get("child_model_type"),
-                            repairable=bool(row.get("child_repairable")),
-                            repair_times=list(row.get("child_repair_times") or []),
-                            failure_modes=failure_modes,
-                        ),
-                        failure_modes=failure_modes,
-                    ),
-                    "repair_process": row.get("child_repair_process") or infer_repair_process(
-                        model_type=infer_block_model_type(
-                            model_type=row.get("child_model_type"),
-                            repairable=bool(row.get("child_repairable")),
-                            repair_times=list(row.get("child_repair_times") or []),
-                            failure_modes=failure_modes,
-                        ),
-                        repairable=bool(row.get("child_repairable")),
-                        repair_times=list(row.get("child_repair_times") or []),
-                    ),
-                    "ttf":           list(row["child_ttf"] or []),
-                    "suspended":     list(row.get("child_suspended") or []),
-                    "repairable":    row.get("child_repairable") or False,
-                    "repair_times":  list(row.get("child_repair_times") or []),
-                    "repair_policy": row.get("child_repair_policy") or "perfect_repair",
-                    "repair_effectiveness_q": float(row.get("child_repair_effectiveness_q") or 0.0),
-                    "feasibility":   float(row.get("child_feasibility") or 0.5),
-                    "r_max":         float(row.get("child_r_max") or 1.0),
-                    "custo_pmm":     row.get("child_custo_pmm"),
-                    "codigo_bom":    row.get("child_codigo_bom"),
-                    "failure_modes": failure_modes,
-                })
-            elif row["child_kind"] == "gate":
-                gates[gname]["children"].append({
-                    "kind": "gate",
-                    "name": row["child_name"],
-                })
-
-        return {
-            "root_gate": {"name": root_row["name"], "type": root_row["type"], "k": root_row["k"] or 1},
-            "gates": gates,
-        }
+        raw = _load_single(s, system)
+        if not expand_systems:
+            return raw
+        return _expand_systems(s, raw, [system])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -690,7 +914,6 @@ def load_graph(system: str) -> dict:
 
 def save_prior(system: str, block: str, mode: str, prior_params: dict):
     """Persiste os parâmetros do prior após cada ajuste Bayesiano."""
-    import json
     with session() as s:
         s.run("""
             MATCH (fm:FailureMode {name: $mode, block: $block, system: $system})
@@ -705,7 +928,6 @@ def save_prior(system: str, block: str, mode: str, prior_params: dict):
 
 def load_prior(system: str, block: str, mode: str) -> dict | None:
     """Carrega prior salvo. Retorna None se não existir."""
-    import json
     with session() as s:
         result = s.run("""
             MATCH (fm:FailureMode {name: $mode, block: $block, system: $system})

@@ -105,3 +105,6 @@ build/
 
 # Generated reports
 reports/
+
+# Ruff cache
+.ruff_cache/

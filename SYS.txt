@@ -46,8 +46,6 @@ rbd criteria "SYS_TESTE" --t 2000 --bx 10
 
 # Query
 
-MATCH path = (n)-[:INPUT|MODE_OF*]->(s:System {name: 'SYS_TESTE'})
-RETURN path
 
 MATCH (b:Block {system: 'SYS_TESTE'})-[:HAS_SNAPSHOT]->(s:Snapshot)
 RETURN b.name AS componente, 
@@ -181,3 +179,52 @@ rbd gate connect "G_BOMBAS"   -s "ESTUDO_BOMBEAMENTO_KOON" --to "ESTUDO_BOMBEAME
 # ── Calcular ──────────────────────────────────────────────────────────────
 rbd calc    "ESTUDO_BOMBEAMENTO_KOON" --t 2000 --bx 10
 rbd summary "ESTUDO_BOMBEAMENTO_KOON" --t 2000
+
+
+
+
+rbd system create VAL_C12_Misto_RAM
+
+rbd gate add G_ROOT -s VAL_C12_Misto_RAM --type series
+rbd gate connect G_ROOT -s VAL_C12_Misto_RAM --to VAL_C12_Misto_RAM --target-type system
+
+rbd block add Sensor_NR -s VAL_C12_Misto_RAM \
+  --model non_repairable \
+  --ttf 900,1000,1100,950,1050 \
+  --repair-times 2,3,2.5
+
+rbd block connect Sensor_NR -s VAL_C12_Misto_RAM --gate G_ROOT
+
+rbd block add Motor_R -s VAL_C12_Misto_RAM \
+  --model repairable_crow \
+  --ttf 300,350,420,500,620 \
+  --repair-times 8,9,10,9
+
+rbd block connect Motor_R -s VAL_C12_Misto_RAM --gate G_ROOT
+
+rbd block add Atuador_Substituivel -s VAL_C12_Misto_RAM \
+  --model replaceable \
+  --ttf 1500,1700,1600,1800,1550 \
+  --repair-times 4,5,4.5
+
+rbd block connect Atuador_Substituivel -s VAL_C12_Misto_RAM --gate G_ROOT
+
+###################################################################
+
+:param system => 'VAL_C13_Reparavel_Modos_Falha';
+
+MATCH (s:System)
+WHERE s.name = $system OR s.original_name = $system
+
+WITH collect(s.name) + collect(s.original_name) AS system_names
+UNWIND system_names AS system_name
+WITH DISTINCT system_name
+WHERE system_name IS NOT NULL
+
+OPTIONAL MATCH (b:Block {system: system_name})
+OPTIONAL MATCH (b)-[:HAS_SNAPSHOT]->(sn:Snapshot)
+OPTIONAL MATCH (fm:FailureMode {system: system_name})
+OPTIONAL MATCH (g:Gate {system: system_name})
+OPTIONAL MATCH (s:System {name: system_name})
+
+DETACH DELETE s, b, sn, fm, g;

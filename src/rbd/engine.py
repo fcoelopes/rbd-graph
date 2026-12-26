@@ -6,16 +6,21 @@ from __future__ import annotations
 import math
 import warnings
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
+from scipy.integrate import quad
 from scipy.optimize import brentq, minimize
-from scipy.stats import norm as _norm
 
 from rbd.models import (
-    AICcEntry, BlockCalcResult, BlockMetrics,
-    BlockRGAResult, CalcResponse, CrowAMSAA,
-    Distribution, FailureModeCalcResult, RGAMetrics,
-    RepairDistribution, SystemMetrics, infer_block_model_type,
+    AICcEntry, ARINCAllocationResult, ARINCICBlockResult,
+    ARINCICResponse, ARINCResponse, BlockAllocationResult,
+    BlockCalcResult, BlockImportanceCurve, BlockMetrics,
+    BlockRGAResult, BlockSummary, CalcResponse, CrowAMSAA,
+    Distribution, FailureModeCalcResult, FailureModeSummary,
+    GateSummary, ImportanceCurveResponse, ImportancePoint,
+    OptimizeResponse, RGAMetrics, RepairDistribution,
+    SummaryResponse, SystemMetrics, infer_block_model_type,
     infer_failure_process, infer_repair_process,
 )
 
@@ -26,6 +31,7 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 # ─────────────────────────────────────────────────────────────────────────────
 
 AD_WARN_THRESHOLD = 0.752
+LIFETIME_FIT_METHOD = "MLE"
 
 
 def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Distribution, list[AICcEntry], bool]:
@@ -42,6 +48,7 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
         right_censored=suspended if suspended else None,
         show_probability_plot=False,
         print_results=False,
+        method=LIFETIME_FIT_METHOD,
     )
     candidates: list[tuple[float, Distribution, float]] = []
 
@@ -143,17 +150,7 @@ def _repair_mean(dist_type: str, params: dict) -> float:
 
 
 def _repair_dist_str(rd: RepairDistribution) -> str:
-    p = rd.params
-    match rd.dist_type:
-        case "weibull":
-            return f"Weibull(β={p['beta']:.4f}, η={p['eta']:.4f})"
-        case "exponential":
-            return f"Exponential(λ={p['lambda_']:.6g})"
-        case "normal":
-            return f"Normal(μ={p['mu']:.4f}, σ={p['sigma']:.4f})"
-        case "lognormal":
-            return f"Lognormal(μ_ln={p['mu_ln']:.4f}, σ_ln={p['sigma_ln']:.4f})"
-    return "?"
+    return str(Distribution(rd.dist_type, rd.params, rd.aicc))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -194,18 +191,16 @@ def fit_crow_amsaa(times_between_failures: list[float]) -> CrowAMSAA:
 # MÉTRICAS — não reparável
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _mttf(R_func) -> float:
+def _mttf(R_func: Callable[[float], float]) -> float:
     t_max = 1.0
     for _ in range(60):
         if R_func(t_max) < 1e-6:
             break
         t_max *= 2.0
-    ts = np.linspace(0, t_max, 10_000)
-    rs = np.array([R_func(float(t)) for t in ts])
-    return float(np.trapezoid(rs, ts))
+    return float(quad(R_func, 0.0, t_max, epsabs=1e-8, epsrel=1e-8)[0])
 
 
-def _bx_life(R_func, bx: float) -> float:
+def _bx_life(R_func: Callable[[float], float], bx: float) -> float:
     target = 1.0 - bx / 100.0
     if target <= 0:
         return 0.0
@@ -222,7 +217,7 @@ def _bx_life(R_func, bx: float) -> float:
         return float("nan")
 
 
-def _hazard(R_func, t: float, dt: float = 1e-3) -> float:
+def _hazard(R_func: Callable[[float], float], t: float, dt: float = 1e-3) -> float:
     r = R_func(t)
     if r <= 0:
         return float("inf")
@@ -247,7 +242,9 @@ def _birnbaum(root: "GateNode", block: "BlockNode", t: float, delta: float = 1e-
     return (sys_hi - sys_lo) / (r_hi - r_lo)
 
 
-def _birnbaum_avail(root: "GateNode", block: "RepairableBlockNode", delta: float = 1e-4) -> float:
+def _birnbaum_avail(
+    root: "GateNode", block: "RepairableBlockNode", t: float | None = None, delta: float = 1e-4,
+) -> float:
     a_i  = block.availability
     a_hi = min(a_i + delta, 1.0)
     a_lo = max(a_i - delta, 0.0)
@@ -255,9 +252,9 @@ def _birnbaum_avail(root: "GateNode", block: "RepairableBlockNode", delta: float
         return 0.0
     try:
         block._override_a = a_hi
-        sys_hi = root.A()
+        sys_hi = root.A(t)
         block._override_a = a_lo
-        sys_lo = root.A()
+        sys_lo = root.A(t)
     finally:
         block._override_a = None
     return (sys_hi - sys_lo) / (a_hi - a_lo)
@@ -467,6 +464,12 @@ class BlockNode:
             raise RuntimeError(f"Bloco '{self.name}' não foi ajustado.")
         return self.dist.R(t)
 
+    def A(self, t: float | None = None) -> float:
+        """Disponibilidade de bloco sem reparo: probabilidade de ainda estar operante em t."""
+        if t is None:
+            raise ValueError("O tempo t é obrigatório para disponibilidade de bloco não reparável.")
+        return self.R(t)
+
 
 @dataclass
 class RepairableBlockNode:
@@ -508,6 +511,15 @@ class RepairableBlockNode:
     def A(self) -> float:
         return self.availability
 
+    def R(self, t: float) -> float:
+        """Confiabilidade de missão condicional: probabilidade de zero falhas nos próximos t."""
+        if t <= 0:
+            return 1.0
+        current_age = sum(self.ttf)
+        expected_now = self.model.expected_failures(current_age)
+        expected_end = self.model.expected_failures(current_age + t)
+        return math.exp(-max(expected_end - expected_now, 0.0))
+
 
 @dataclass
 class GateNode:
@@ -530,8 +542,8 @@ class GateNode:
         rs = [c.R(t) for c in self.children]
         return self._combine(rs)
 
-    def A(self) -> float:
-        avs = [c.A() for c in self.children]
+    def A(self, t: float | None = None) -> float:
+        avs = [c.A(t) if isinstance(c, (BlockNode, GateNode)) else c.A() for c in self.children]
         return self._combine(avs)
 
     def _combine(self, values: list[float]) -> float:
@@ -555,7 +567,7 @@ class GateNode:
 # BUILDER
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
+def _build_tree(raw: dict) -> GateNode:
     gates_raw = raw["gates"]
 
     def _block_model_type(child: dict) -> str:
@@ -565,40 +577,6 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
             repair_times=child.get("repair_times") or [],
             failure_modes=child.get("failure_modes") or [],
         )
-
-    def _is_crow_repairable(child: dict) -> bool:
-        return _block_model_type(child) == "repairable_crow"
-
-    def _get_raw_kinds(name: str) -> set:
-        g = gates_raw[name]
-        kinds = set()
-        for child in g.get("children", []):
-            if child["kind"] == "block":
-                kinds.add("r" if _is_crow_repairable(child) else "nr")
-            elif child["kind"] == "gate":
-                kinds |= _get_raw_kinds(child["name"])
-        return kinds
-
-    def _check_raw(name: str, visited: set):
-        if name in visited:
-            return
-        visited.add(name)
-        g = gates_raw[name]
-        kinds = set()
-        for child in g.get("children", []):
-            if child["kind"] == "block":
-                kinds.add("r" if _is_crow_repairable(child) else "nr")
-            elif child["kind"] == "gate":
-                _check_raw(child["name"], visited)
-                kinds |= _get_raw_kinds(child["name"])
-        if len(kinds) > 1:
-            raise ValueError(
-                f"Gate '{name}' mistura componentes reparáveis e não reparáveis. "
-                "Separe em subsistemas homogêneos."
-            )
-
-    if validate_homogeneous:
-        _check_raw(raw["root_gate"]["name"], set())
 
     cache: dict[str, GateNode] = {}
 
@@ -663,19 +641,14 @@ def _build_tree(raw: dict, *, validate_homogeneous: bool) -> GateNode:
     return resolve_gate(raw["root_gate"]["name"])
 
 
-def build_tree_analytic(raw: dict) -> GateNode:
-    """Constrói árvore para cálculo analítico, exigindo gates homogêneos."""
-    return _build_tree(raw, validate_homogeneous=True)
-
-
-def build_tree_ram(raw: dict) -> GateNode:
-    """Constrói árvore para simulação RAM, permitindo mistura de tipos."""
-    return _build_tree(raw, validate_homogeneous=False)
-
-
 def build_tree(raw: dict) -> GateNode:
-    """Alias retrocompatível para o builder analítico."""
-    return build_tree_analytic(raw)
+    """Constrói a árvore para análise e simulação RAM."""
+    return _build_tree(raw)
+
+
+# Nomes públicos mantidos por compatibilidade com consumidores existentes.
+build_tree_analytic = build_tree
+build_tree_ram = build_tree
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -691,65 +664,80 @@ def calc(
 ) -> CalcResponse:
 
     root     = build_tree_analytic(raw)
-    dominant = root._dominant_type()
-
     all_nr: list[BlockNode]           = []
     all_r:  list[RepairableBlockNode] = []
     _collect_nodes(root, all_nr, all_r)
 
-    # ── Sistema não reparável ─────────────────────────────────────────────
-    if dominant == "nr":
-        R_sys = root.R(t)
-        F_sys = 1.0 - R_sys
+    def non_repairable_results(R_sys: float, F_sys: float) -> list[BlockCalcResult]:
         parent_map = _block_parent_map(root)
-
-        block_results = []
+        results = []
         for b in all_nr:
-            R_b   = lambda t_, _b=b: _b.R(t_)
-            ib    = _birnbaum(root, b, t)
-            F_i   = 1.0 - b.R(t)
-            ci    = (ib * F_i / F_sys) if F_sys > 0 else 0.0
+            def R_b(t_, _b=b):
+                return _b.R(t_)
+            ib = _birnbaum(root, b, t)
+            F_i = 1.0 - b.R(t)
+            ci = (ib * F_i / F_sys) if F_sys > 0 else 0.0
             gate_parent = parent_map.get(b.name)
             R_equip = gate_parent.R(t) if gate_parent else R_sys
-
             fm_results = [
                 FailureModeCalcResult(
-                    name=fm.name,
-                    dist=str(fm.dist),
-                    R_t=fm.R(t),
-                    aicc_table=fm.aicc_table,
-                    ad_warn=fm.ad_warn,
+                    name=fm.name, dist=str(fm.dist), fit_method=LIFETIME_FIT_METHOD,
+                    R_t=fm.R(t), aicc_table=fm.aicc_table, ad_warn=fm.ad_warn,
                 )
                 for fm in b.failure_modes
             ]
-
-            block_results.append(BlockCalcResult(
+            results.append(BlockCalcResult(
                 name=b.name,
                 model_type=b.model_type,
                 failure_process=b.failure_process,
                 repair_process=b.repair_process,
-                dist=str(b.dist) if not b.failure_modes else
-                     f"Competing Failures ({len(b.failure_modes)} modos)",
+                dist=str(b.dist) if not b.failure_modes else f"Competing Failures ({len(b.failure_modes)} modos)",
+                fit_method=LIFETIME_FIT_METHOD,
                 R_t=b.R(t),
                 aicc_table=b.aicc_table,
                 ad_warn=b.ad_warn,
                 metrics=BlockMetrics(
-                    mttf=_mttf(R_b),
-                    bx_life=_bx_life(R_b, bx),
-                    bx=bx,
-                    hazard_t=_hazard(R_b, t),
-                    birnbaum_importance=ib,
-                    criticality_importance=ci,
-                    R_equipamento=R_equip,
-                    R_sistema=R_sys,
-                    custo_pmm=b.custo_pmm,
+                    mttf=_mttf(R_b), bx_life=_bx_life(R_b, bx), bx=bx,
+                    hazard_t=_hazard(R_b, t), birnbaum_importance=ib,
+                    criticality_importance=ci, R_equipamento=R_equip,
+                    R_sistema=R_sys, custo_pmm=b.custo_pmm,
                     custo_falha_esperado=(1.0 - b.R(t)) * b.custo_pmm if b.custo_pmm else None,
                 ),
                 failure_modes=fm_results,
             ))
-        block_results.sort(key=lambda b: b.metrics.criticality_importance, reverse=True)
+        return sorted(results, key=lambda item: item.metrics.criticality_importance, reverse=True)
 
-        R_sys_func = lambda t_: root.R(t_)
+    def repairable_results(A_sys: float, U_sys: float, mixed_time: float | None = None) -> list[BlockRGAResult]:
+        results = []
+        for b in all_r:
+            ib = _birnbaum_avail(root, b, mixed_time)
+            U_i = 1.0 - b.availability
+            ci = (ib * U_i / U_sys) if U_sys > 0 else 0.0
+            t_op = sum(b.ttf)
+            results.append(BlockRGAResult(
+                name=b.name, model_type=b.model_type,
+                failure_process=b.failure_process, repair_process=b.repair_process,
+                model=str(b.model),
+                repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
+                metrics=RGAMetrics(
+                    lambda_=b.model.lambda_, beta=b.model.beta, trend=b.model.trend,
+                    mttf_at_t=b.model.mttf_at(t_op), intensity_at_t=b.model.intensity(t_op),
+                    expected_failures=b.model.expected_failures(t_op), mttr=b.mttr,
+                    mttr_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
+                    availability=b.availability, birnbaum_importance=ib,
+                    criticality_importance=ci,
+                ),
+            ))
+        return sorted(results, key=lambda item: item.metrics.criticality_importance, reverse=True)
+
+    # ── Sistema não reparável ─────────────────────────────────────────────
+    if not all_r:
+        R_sys = root.R(t)
+        F_sys = 1.0 - R_sys
+        block_results = non_repairable_results(R_sys, F_sys)
+
+        def R_sys_func(t_):
+            return root.R(t_)
         curve = [(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None
 
         response = CalcResponse(
@@ -766,38 +754,28 @@ def calc(
         response._prior_updates = _collect_prior_updates(all_nr)
         return response
 
+    # ── Sistema misto: R de missão + disponibilidade estrutural ──────────
+    if all_nr and all_r:
+        R_sys = root.R(t)
+        F_sys = 1.0 - R_sys
+        A_sys = root.A(t)
+        U_sys = 1.0 - A_sys
+        response = CalcResponse(
+            system=system_name, t=t,
+            R=R_sys, F=F_sys, availability=A_sys,
+            blocks_nr=non_repairable_results(R_sys, F_sys),
+            blocks_r=repairable_results(A_sys, U_sys, t),
+            metrics=SystemMetrics(metric_type="availability", value=A_sys, availability=A_sys),
+            curve=[(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None,
+        )
+        response._prior_updates = _collect_prior_updates(all_nr)
+        return response
+
     # ── Sistema reparável ─────────────────────────────────────────────────
     A_sys = root.A()
     U_sys = 1.0 - A_sys
 
-    rga_results = []
-    for b in all_r:
-        ib   = _birnbaum_avail(root, b)
-        U_i  = 1.0 - b.availability
-        ci   = (ib * U_i / U_sys) if U_sys > 0 else 0.0
-        t_op = sum(b.ttf)
-        rga_results.append(BlockRGAResult(
-            name=b.name,
-            model_type=b.model_type,
-            failure_process=b.failure_process,
-            repair_process=b.repair_process,
-            model=str(b.model),
-            repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
-            metrics=RGAMetrics(
-                lambda_=b.model.lambda_,
-                beta=b.model.beta,
-                trend=b.model.trend,
-                mttf_at_t=b.model.mttf_at(t_op),
-                intensity_at_t=b.model.intensity(t_op),
-                expected_failures=b.model.expected_failures(t_op),
-                mttr=b.mttr,
-                mttr_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
-                availability=b.availability,
-                birnbaum_importance=ib,
-                criticality_importance=ci,
-            ),
-        ))
-    rga_results.sort(key=lambda b: b.metrics.criticality_importance, reverse=True)
+    rga_results = repairable_results(A_sys, U_sys)
 
     response = CalcResponse(
         system=system_name, t=t,
@@ -870,9 +848,23 @@ def _cost(R_i: float, R_min: float, R_max: float, f: float,
     return base
 
 
+def _log_cost(R_i: float, R_min: float, R_max: float, f: float,
+              custo_pmm: float | None = None, custo_ref: float = 1.0) -> float:
+    """Log de ``_cost`` para evitar overflow e gradientes exponenciais no SLSQP."""
+    denom = R_max - R_i
+    if denom <= 1e-9:
+        return -math.inf
+    value = (1.0 - f) * (R_i - R_min) / denom
+    if custo_pmm is not None and custo_ref > 0:
+        weight = custo_pmm / custo_ref
+        if weight > 0:
+            value += math.log(weight)
+    return float(value)
+
+
 def optimize_allocation(
     system_name: str, raw: dict, t: float, R_target: float,
-) -> "OptimizeResponse":
+) -> OptimizeResponse:
     """
     Alocação otimizada da confiabilidade via SLSQP.
 
@@ -882,13 +874,13 @@ def optimize_allocation(
     da otimização e mantidos fixos em R_atual — evita bounds degenerados
     e garante serialização JSON válida no output.
     """
-    from rbd.models import BlockAllocationResult, OptimizeResponse
 
     root = build_tree_analytic(raw)
     all_blocks: list[BlockNode] = []
-    _collect_nodes(root, all_blocks, [])
+    repairable_blocks: list[RepairableBlockNode] = []
+    _collect_nodes(root, all_blocks, repairable_blocks)
 
-    if root._dominant_type() != "nr":
+    if repairable_blocks:
         raise ValueError("Alocação otimizada só disponível para sistemas não reparáveis.")
 
     n             = len(all_blocks)
@@ -901,7 +893,6 @@ def optimize_allocation(
     # Blocos ativos: têm margem real de melhoria (R_atual < R_max - ε)
     # Blocos inativos: já em R_max ou muito próximos — mantidos fixos
     active_idx   = [i for i in range(n) if R_mins[i] < R_maxs[i] - 1e-6]
-    inactive_idx = [i for i in range(n) if i not in active_idx]
 
     ibs = [_birnbaum(root, all_blocks[i], t) for i in range(n)]
 
@@ -961,28 +952,54 @@ def optimize_allocation(
             for b in all_blocks:
                 b._override_r = None
 
-    def total_cost(Rs_active: np.ndarray) -> float:
-        return sum(
-            _cost(float(Rs_active[j]), R_mins_a[j], R_maxs_a[j], feas_a[j],
-                  custos_a[j], custo_ref)
-            for j in range(len(active_idx))
-        )
-
     bounds = [
         (R_mins_a[j], min(R_maxs_a[j] - 1e-6, 0.999999))
         for j in range(len(active_idx))
     ]
-    x0 = np.array([b[0] for b in bounds])
+
+    def log_total_cost(Rs_active: np.ndarray) -> float:
+        logs = [
+            _log_cost(float(Rs_active[j]), R_mins_a[j], R_maxs_a[j], feas_a[j],
+                      custos_a[j], custo_ref)
+            for j in range(len(active_idx))
+        ]
+        largest = max(logs)
+        return largest + math.log(sum(math.exp(value - largest) for value in logs))
+
+    lower = np.array([bound[0] for bound in bounds])
+    upper = np.array([bound[1] for bound in bounds])
+    R_max_system = sys_reliability(upper)
+    if R_max_system < R_target - 1e-6:
+        raise ValueError(
+            f"Meta R={R_target:.6f} não atingível: máximo configurado do sistema "
+            f"é R={R_max_system:.6f}. Revise R_max ou a meta."
+        )
+
+    # Começar em um ponto factível evita que o SLSQP se perca muito longe da
+    # restrição. A interpolação é monotônica para gates RBD suportados.
+    lo, hi = 0.0, 1.0
+    for _ in range(80):
+        mid = (lo + hi) / 2.0
+        candidate = lower + mid * (upper - lower)
+        if sys_reliability(candidate) >= R_target:
+            hi = mid
+        else:
+            lo = mid
+    x0 = lower + hi * (upper - lower)
 
     res = minimize(
-        total_cost, x0, method="SLSQP",
+        log_total_cost, x0, method="SLSQP",
         bounds=bounds,
         constraints=[{"type": "ineq", "fun": lambda Rs: sys_reliability(Rs) - R_target}],
         options={"ftol": 1e-9, "maxiter": 1000},
     )
 
     R_achieved  = sys_reliability(res.x)
-    Rs_full_opt = _Rs_full(res.x)
+    if not np.all(np.isfinite(res.x)) or R_achieved < R_target - 1e-6:
+        raise RuntimeError(
+            "O otimizador não convergiu para uma solução que satisfaça a meta "
+            f"(atingido={R_achieved:.6f}, meta={R_target:.6f}; {res.message})."
+        )
 
     # Monta resultado para todos os blocos
     # Ativos: valores otimizados; Inativos: fixos em R_atual com delta=0 e cost=0
@@ -1010,11 +1027,12 @@ def optimize_allocation(
 
     block_results.sort(key=lambda b: b.delta_R, reverse=True)
 
+    total_cost_value = sum(block.cost for block in block_results)
     return OptimizeResponse(
         system=system_name, t=t,
         R_current=R_current,
         R_target=R_target, R_achieved=R_achieved,
-        total_cost=float(res.fun),
+        total_cost=total_cost_value,
         blocks=block_results,
         feasible=R_achieved >= R_target - 1e-4,
     )
@@ -1026,14 +1044,14 @@ def optimize_allocation(
 
 def importance_curve(
     system_name: str, raw: dict, n_points: int = 50,
-) -> "ImportanceCurveResponse":
-    from rbd.models import BlockImportanceCurve, ImportanceCurveResponse, ImportancePoint
+) -> ImportanceCurveResponse:
 
     root = build_tree_analytic(raw)
     all_blocks: list[BlockNode] = []
-    _collect_nodes(root, all_blocks, [])
+    repairable_blocks: list[RepairableBlockNode] = []
+    _collect_nodes(root, all_blocks, repairable_blocks)
 
-    if root._dominant_type() != "nr":
+    if repairable_blocks:
         raise ValueError("Curva de importância só disponível para sistemas não reparáveis.")
 
     mttfs = [_mttf(lambda t_, _b=b: _b.dist.R(t_)) for b in all_blocks]
@@ -1059,10 +1077,16 @@ def importance_curve(
 # SUMMARY — visão hierárquica por equipamento
 # ─────────────────────────────────────────────────────────────────────────────
 
-def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
-    from rbd.models import BlockSummary, FailureModeSummary, GateSummary, SummaryResponse
+def summary(system_name: str, raw: dict, t: float) -> SummaryResponse:
 
     root = build_tree_analytic(raw)
+    summary_nr: list[BlockNode] = []
+    summary_r: list[RepairableBlockNode] = []
+    _collect_nodes(root, summary_nr, summary_r)
+    metric_kind = "mixed" if summary_nr and summary_r else ("r" if summary_r else "nr")
+
+    def node_value(node) -> float:
+        return node.A() if metric_kind == "r" else node.R(t)
 
     def render_gate(node: GateNode) -> GateSummary:
         blocks   = []
@@ -1089,13 +1113,23 @@ def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
                          f"Competing Failures ({len(child.failure_modes)} modos)",
                     failure_modes=fm_summaries,
                 ))
+            elif isinstance(child, RepairableBlockNode):
+                blocks.append(BlockSummary(
+                    name=child.name,
+                    model_type=child.model_type,
+                    failure_process=child.failure_process,
+                    repair_process=child.repair_process,
+                    R_t=child.A() if metric_kind == "r" else child.R(t),
+                    dist=str(child.model),
+                    failure_modes=[],
+                ))
             elif isinstance(child, GateNode):
                 children.append(render_gate(child))
 
         return GateSummary(
             name=node.name,
             gate_type=node.gate_type,
-            R_t=node.R(t),
+            R_t=node_value(node),
             blocks=blocks,
             children=children,
         )
@@ -1103,7 +1137,7 @@ def summary(system_name: str, raw: dict, t: float) -> "SummaryResponse":
     return SummaryResponse(
         system=system_name,
         t=t,
-        R_sistema=root.R(t),
+        R_sistema=node_value(root),
         root=render_gate(root),
     )
 
@@ -1249,7 +1283,6 @@ def _bayesian_update_weibull(
     onde ρₖₗ = ∂²log π/∂θₖ∂θₗ (curvatura do prior)
     """
     from scipy.optimize import minimize
-    from scipy.linalg import inv as mat_inv
 
     # Prior Gamma para β e η (non-informativo por padrão: a=1, b→0)
     a_beta = float(prior_params.get("a_beta", 1.0))
@@ -1615,9 +1648,8 @@ def arinc_allocation(
     system_name:       str,
     raw:               dict,
     t:                 float,
-    lambda_system_req: float,   # requisito: λ_alvo do sistema = 1/MTBF_alvo
-) -> "ARINCResponse":
-    from rbd.models import ARINCAllocationResult, ARINCResponse
+    lambda_system_req: float,
+) -> ARINCResponse:
 
     root    = build_tree_analytic(raw)
     all_nr: list[BlockNode]           = []
@@ -1631,7 +1663,8 @@ def arinc_allocation(
 
     # Blocos não reparáveis — λ_hist = 1/MTTF
     for b in all_nr:
-        R_func      = lambda t_, _b=b: _b.dist.R(t_)
+        def R_func(t_, _b=b):
+            return _b.dist.R(t_)
         mttf_i      = _mttf(R_func)
         lambda_hist = 1.0 / mttf_i if mttf_i > 0 else float("inf")
         blocks_data.append((b.name, lambda_hist, mttf_i))
@@ -1715,10 +1748,9 @@ def arinc_ic_allocation(
     system_name:        str,
     raw:                dict,
     t:                  float,
-    lambda_system_req:  float,   # 1 / MTBF_alvo_sistema
-    feasibility_threshold: float = 0.75,  # f_max: acima disso, componente excluído
-) -> "ARINCICResponse":
-    from rbd.models import ARINCICBlockResult, ARINCICResponse
+    lambda_system_req:  float,
+    feasibility_threshold: float = 0.75,
+) -> ARINCICResponse:
 
     root    = build_tree_analytic(raw)
     all_nr: list[BlockNode]           = []
@@ -1727,6 +1759,8 @@ def arinc_ic_allocation(
 
     if not all_nr:
         raise ValueError("ARINC-IC só disponível para sistemas não reparáveis.")
+    if all_r:
+        raise ValueError("ARINC-IC não aceita sistemas mistos; use a alocação ARINC básica.")
 
     R_sys = root.R(t)
     F_sys = 1.0 - R_sys
@@ -1744,7 +1778,8 @@ def arinc_ic_allocation(
         F_i    = 1.0 - R_i
         ib     = _birnbaum(root, b, t)
         ic     = (ib * F_i / F_sys) if F_sys > 0 else 0.0
-        R_func = lambda t_, _b=b: _b.dist.R(t_)
+        def R_func(t_, _b=b):
+            return _b.dist.R(t_)
         mttf_i = _mttf(R_func)
         lam_i  = 1.0 / mttf_i if mttf_i > 0 else float("inf")
         block_data.append({

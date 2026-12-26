@@ -4,7 +4,10 @@ cli.py — CLI Typer: client HTTP da FastAPI
 from __future__ import annotations
 
 import os
+import stat
 import sys
+import json
+from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -12,7 +15,6 @@ import typer
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
-from rich import print as rprint
 
 load_dotenv()
 
@@ -26,24 +28,117 @@ app = typer.Typer(help="RBD Graph Calculator", no_args_is_help=True)
 system_app = typer.Typer(help="Gerenciar sistemas RBD", no_args_is_help=True)
 block_app  = typer.Typer(help="Gerenciar blocos", no_args_is_help=True)
 gate_app   = typer.Typer(help="Gerenciar gates", no_args_is_help=True)
+analyze_app = typer.Typer(help="Cálculos e diagnósticos", no_args_is_help=True)
+allocate_app = typer.Typer(help="Alocação de metas e confiabilidade", no_args_is_help=True)
+ram_app = typer.Typer(help="Simulação RAM e artefatos", no_args_is_help=True)
 
 app.add_typer(system_app, name="system")
 app.add_typer(block_app,  name="block")
 app.add_typer(gate_app,   name="gate")
+app.add_typer(analyze_app, name="analyze")
+app.add_typer(allocate_app, name="allocate")
+app.add_typer(ram_app, name="ram")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # HTTP HELPER
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _token_file() -> Path:
+    return Path(os.getenv("RBD_TOKEN_FILE", "~/.config/rbd/token")).expanduser()
+
+
+def _refresh_file() -> Path:
+    return Path(os.getenv("RBD_REFRESH_TOKEN_FILE", str(_token_file()) + ".refresh")).expanduser()
+
+
+def _read_secure_file(path: Path) -> str:
+    try:
+        mode = path.stat().st_mode
+        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+            console.print(f"[red][ERROR] Permissões inseguras em {path}; use chmod 600.[/red]")
+            return ""
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        console.print(f"[yellow][WARN] Não foi possível ler {path}: {exc}[/yellow]")
+        return ""
+
+
+def _write_secure_file(path: Path, value: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(value, encoding="utf-8")
+    path.chmod(0o600)
+
+
+def _auth_token() -> str:
+    # A variável de ambiente tem precedência e mantém compatibilidade com CI/scripts.
+    return os.getenv("RBD_AUTH_TOKEN", "") or AUTH_TOKEN or _read_secure_file(_token_file())
+
+
+def _refresh_access_token() -> str:
+    refresh_token = _read_secure_file(_refresh_file())
+    if not refresh_token:
+        return ""
+    try:
+        response = httpx.post(
+            f"{API_URL}/auth/refresh",
+            headers={"Cookie": f"rbd_refresh_token={refresh_token}"},
+            timeout=DEFAULT_TIMEOUT,
+        )
+    except (httpx.ConnectError, httpx.ReadTimeout):
+        return ""
+    if not response.is_success:
+        return ""
+    try:
+        access_token = str(response.json()["access_token"])
+    except (ValueError, KeyError, TypeError):
+        return ""
+    rotated_refresh = response.cookies.get("rbd_refresh_token")
+    _write_secure_file(_token_file(), access_token)
+    if rotated_refresh:
+        _write_secure_file(_refresh_file(), rotated_refresh)
+    return access_token
+
+
+def _exclusive_aliases(first: str | None, second: str | None, first_name: str, second_name: str) -> None:
+    if first and second:
+        console.print(f"[red][ERROR] Use {first_name} ou {second_name}, não ambos.[/red]")
+        raise typer.Exit(1)
+
+
+def _request(method: str, path: str, *, timeout: float, headers: dict | None = None, **kwargs) -> httpx.Response:
+    request_headers = dict(headers or {})
+    token = _auth_token()
+    if token:
+        request_headers.setdefault("Authorization", f"Bearer {token}")
+    response = httpx.request(
+        method, f"{API_URL}{path}", timeout=timeout, headers=request_headers or None, **kwargs,
+    )
+    if response.status_code == 401 and not path.startswith("/auth/"):
+        token = _refresh_access_token()
+        if token:
+            request_headers["Authorization"] = f"Bearer {token}"
+            response = httpx.request(
+                method, f"{API_URL}{path}", timeout=timeout, headers=request_headers, **kwargs,
+            )
+    return response
+
+
+def _get(path: str, *, timeout: float, params: dict | None = None) -> httpx.Response:
+    """GET binário com a mesma renovação automática de _request."""
+    return _request("GET", path, timeout=timeout, params=params)
+
 def _req(method: str, path: str, **kwargs) -> dict | None:
     url = f"{API_URL}{path}"
     timeout = kwargs.pop("timeout", DEFAULT_TIMEOUT)
     headers = dict(kwargs.pop("headers", {}) or {})
-    if AUTH_TOKEN:
-        headers.setdefault("Authorization", f"Bearer {AUTH_TOKEN}")
+    auth_token = _auth_token()
+    if auth_token:
+        headers.setdefault("Authorization", f"Bearer {auth_token}")
     try:
-        r = httpx.request(method, url, timeout=timeout, headers=headers or None, **kwargs)
+        r = _request(method, path, timeout=timeout, headers=headers or None, **kwargs)
     except httpx.ConnectError:
         console.print(f"[red][ERROR] Não foi possível conectar à API em {API_URL}[/red]")
         sys.exit(1)
@@ -63,6 +158,8 @@ def _req(method: str, path: str, **kwargs) -> dict | None:
         except ValueError:
             detail = r.text.strip() or f"HTTP {r.status_code}"
         console.print(f"[red][ERROR] {detail}[/red]")
+        if r.status_code == 401:
+            console.print("[yellow]Execute 'rbd login' para autenticar o CLI.[/yellow]")
         sys.exit(1)
 
     try:
@@ -70,6 +167,73 @@ def _req(method: str, path: str, **kwargs) -> dict | None:
     except ValueError:
         console.print(f"[red][ERROR] Resposta inválida da API em {url}: não é JSON.[/red]")
         sys.exit(1)
+
+
+def _parse_float_csv(raw: str | None, label: str) -> list[float]:
+    if not raw:
+        return []
+    try:
+        return [float(x.strip()) for x in raw.split(",") if x.strip()]
+    except ValueError:
+        console.print(f"[red][ERROR] {label} devem ser números separados por vírgula.[/red]")
+        raise typer.Exit(1)
+
+
+def _find_block(system: str, block: str) -> dict:
+    blocks = _req("GET", f"/systems/{system}/blocks")
+    match = next((item for item in blocks or [] if item["name"] == block), None)
+    if not match:
+        console.print(f"[red][ERROR] Bloco '{block}' não existe no sistema '{system}'.[/red]")
+        raise typer.Exit(1)
+    return match
+
+
+@app.command()
+def login(
+    username: str = typer.Option(..., "--username", "-u", prompt="Usuário"),
+    password: str = typer.Option(..., "--password", "-p", prompt="Senha", hide_input=True),
+):
+    """Autentica o CLI e salva uma sessão local com permissões 0600."""
+    try:
+        response = httpx.post(
+            f"{API_URL}/auth/login",
+            json={"username": username, "password": password},
+            timeout=DEFAULT_TIMEOUT,
+        )
+    except httpx.ConnectError:
+        console.print(f"[red][ERROR] Não foi possível conectar à API em {API_URL}[/red]")
+        raise typer.Exit(1)
+    if not response.is_success:
+        try:
+            detail = response.json().get("detail", response.text)
+        except ValueError:
+            detail = response.text or f"HTTP {response.status_code}"
+        console.print(f"[red][ERROR] {detail}[/red]")
+        raise typer.Exit(1)
+    refresh_token = response.cookies.get("rbd_refresh_token")
+    if not refresh_token:
+        console.print("[red][ERROR] A API não retornou o refresh token.[/red]")
+        raise typer.Exit(1)
+    _write_secure_file(_token_file(), str(response.json()["access_token"]))
+    _write_secure_file(_refresh_file(), refresh_token)
+    console.print(f"[green]✓ CLI autenticado como '{response.json()['username']}'.[/green]")
+
+
+@app.command()
+def logout():
+    """Revoga a sessão do CLI e remove os tokens locais."""
+    refresh_token = _read_secure_file(_refresh_file())
+    headers = {"Cookie": f"rbd_refresh_token={refresh_token}"} if refresh_token else None
+    try:
+        _request("POST", "/auth/logout", timeout=DEFAULT_TIMEOUT, headers=headers)
+    except (httpx.ConnectError, httpx.ReadTimeout):
+        pass
+    for path in (_token_file(), _refresh_file()):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    console.print("[green]✓ Sessão local encerrada.[/green]")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -104,6 +268,67 @@ def system_delete(name: str = typer.Argument(..., help="Nome do sistema")):
     console.print(f"[green]✓ Sistema '{name}' arquivado.[/green]")
 
 
+@system_app.command("rename")
+def system_rename(
+    name: str = typer.Argument(..., help="Nome atual do sistema"),
+    new_name: str = typer.Option(..., "--to", help="Novo nome do sistema"),
+):
+    """Renomeia um sistema."""
+    data = _req("PATCH", f"/systems/{name}", json={"name": new_name})
+    console.print(f"[green]✓ Sistema renomeado: '{name}' → '{data['name']}'.[/green]")
+
+
+@system_app.command("topology")
+def system_topology(
+    system: str = typer.Argument(..., help="Nome do sistema"),
+    raw: bool = typer.Option(False, "--raw", help="Imprime o JSON bruto expandido"),
+):
+    """Mostra a topologia expandida que será enviada ao motor RBD/RAM."""
+    data = _req("GET", f"/systems/{system}/topology")
+    if raw:
+        console.print_json(json.dumps(data, ensure_ascii=False))
+        return
+
+    root_name = data["root_gate"]["name"]
+    gates = data["gates"]
+    console.rule(f"[bold cyan]Topologia — {system}[/bold cyan]")
+    console.print(f"  Raiz: [bold]{root_name}[/bold]")
+
+    def render_gate(name: str, indent: int = 0, seen: set[str] | None = None):
+        seen = seen or set()
+        pad = "  " * indent
+        gate = gates.get(name)
+        if not gate:
+            console.print(f"{pad}[red]Gate ausente: {name}[/red]")
+            return
+        label = f"{gate['type']}" if gate["type"] != "koon" else f"{gate['k']}-out-of-n"
+        console.print(f"{pad}[bold cyan]◆ {name}[/bold cyan] [{label}]")
+        if name in seen:
+            console.print(f"{pad}  [yellow]↳ já visitado[/yellow]")
+            return
+        seen.add(name)
+        for child in gate.get("children", []):
+            if child.get("kind") == "gate":
+                render_gate(child["name"], indent + 1, seen)
+            elif child.get("kind") == "block":
+                console.print(f"{pad}  ■ {child['name']} [{child.get('model_type', '—')}]")
+            elif child.get("kind") == "system":
+                console.print(f"{pad}  ◇ {child['name']} [system]")
+
+    render_gate(root_name)
+
+
+@system_app.command("connect")
+def system_connect(
+    child:  str = typer.Argument(..., help="Sistema filho/subsistema"),
+    system: str = typer.Option(..., "--system", "-s", help="Sistema maior/pai"),
+    gate:   str = typer.Option(..., "--gate",   "-g", help="Gate destino no sistema maior"),
+):
+    """Conecta um sistema salvo como entrada de um gate de outro sistema."""
+    _req("POST", f"/systems/{system}/systems/{child}/connect", json={"gate": gate})
+    console.print(f"[green]✓ Sistema '{child}' → Gate '{gate}' em '{system}'.[/green]")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # BLOCK
 # ─────────────────────────────────────────────────────────────────────────────
@@ -118,7 +343,7 @@ def block_add(
     ttf:          Optional[str]  = typer.Option(None,  "--ttf",          "-t", help="TTFs separados por vírgula (opcional se usar modos de falha)"),
     tbf:          Optional[str]  = typer.Option(None,  "--tbf",                help="Alias semântico de --ttf para TBFs sequenciais"),
     suspended:    Optional[str]  = typer.Option(None,  "--suspended",         help="Tempos de suspensão right-censored separados por vírgula"),
-    repairable:   bool           = typer.Option(False, "--repairable",         help="Componente reparável"),
+    repairable:   bool           = typer.Option(False, "--repairable/--non-repairable", help="Componente reparável"),
     repair_times: Optional[str]  = typer.Option(None,  "--repair-times",       help="Tempos de reparo separados por vírgula"),
     ttr:          Optional[str]  = typer.Option(None,  "--ttr",                help="Alias semântico de --repair-times"),
     repair_policy: str           = typer.Option("perfect_repair", "--repair-policy", help="perfect_repair | minimal_repair | imperfect_kijima_i | imperfect_kijima_ii"),
@@ -129,39 +354,15 @@ def block_add(
     codigo_bom:   Optional[str]  = typer.Option(None,  "--codigo-bom",         help="Código no BOM do equipamento"),
 ):
     """Adiciona um bloco ao sistema."""
-    if ttf and tbf:
-        console.print("[red][ERROR] Use --ttf ou --tbf, não ambos.[/red]")
-        raise typer.Exit(1)
-    if repair_times and ttr:
-        console.print("[red][ERROR] Use --repair-times ou --ttr, não ambos.[/red]")
-        raise typer.Exit(1)
+    _exclusive_aliases(ttf, tbf, "--ttf", "--tbf")
+    _exclusive_aliases(repair_times, ttr, "--repair-times", "--ttr")
 
     ttf = ttf or tbf
     repair_times = repair_times or ttr
 
-    ttf_list = []
-    if ttf:
-        try:
-            ttf_list = [float(x.strip()) for x in ttf.split(",")]
-        except ValueError:
-            console.print("[red][ERROR] TTFs devem ser números separados por vírgula.[/red]")
-            raise typer.Exit(1)
-
-    suspended_list = []
-    if suspended:
-        try:
-            suspended_list = [float(x.strip()) for x in suspended.split(",")]
-        except ValueError:
-            console.print("[red][ERROR] Suspensões devem ser números separados por vírgula.[/red]")
-            raise typer.Exit(1)
-
-    rt_list = []
-    if repair_times:
-        try:
-            rt_list = [float(x.strip()) for x in repair_times.split(",")]
-        except ValueError:
-            console.print("[red][ERROR] repair-times devem ser números separados por vírgula.[/red]")
-            raise typer.Exit(1)
+    ttf_list = _parse_float_csv(ttf, "TTFs")
+    suspended_list = _parse_float_csv(suspended, "Suspensões")
+    rt_list = _parse_float_csv(repair_times, "repair-times")
 
     if model_type == "repairable_crow":
         repairable = True
@@ -204,7 +405,7 @@ def block_add(
         console.print("   • Qualquer item reparado sem restauração ao estado novo")
         console.print()
         console.print("   Para componentes SUBSTITUÍDOS na falha (rolamento, selo, válvula),")
-        console.print("   use --repairable False com TTFs como amostras de vida independentes.")
+        console.print("   use --non-repairable ou omita --repairable.")
         console.print()
         if not typer.confirm("   Os TTFs estão na semântica correta (TBFs sequenciais)?", default=True):
             console.print("[red]Operação cancelada. Revise os dados antes de prosseguir.[/red]")
@@ -231,6 +432,102 @@ def block_add(
     console.print(f"[green]✓ Bloco '{name}' ({tag}{model_label}, feasibility={feasibility}){custo_str} adicionado.[/green]")
 
 
+@block_app.command("list")
+def block_list(system: str = typer.Option(..., "--system", "-s")):
+    """Lista blocos de um sistema."""
+    data = _req("GET", f"/systems/{system}/blocks")
+    if not data:
+        console.print("[yellow]Nenhum bloco encontrado.[/yellow]")
+        return
+    table = Table("Bloco", "Modelo", "Falha", "Reparo", "TTF/TBF", "TTR", "Feas", "Custo", show_lines=True)
+    for block in data:
+        table.add_row(
+            block["name"],
+            block.get("model_type", "—"),
+            str(block.get("failure_process") or "—").replace("_", " "),
+            str(block.get("repair_process") or "—").replace("_", " "),
+            str(len(block.get("ttf") or [])),
+            str(len(block.get("repair_times") or [])),
+            f"{float(block.get('feasibility') or 0.0):.2f}",
+            f"R$ {block['custo_pmm']:,.2f}" if block.get("custo_pmm") is not None else "—",
+        )
+    console.print(table)
+
+
+@block_app.command("update")
+def block_update(
+    block: str = typer.Argument(..., help="Nome atual do bloco"),
+    system: str = typer.Option(..., "--system", "-s"),
+    name: Optional[str] = typer.Option(None, "--name", "-n", help="Novo nome"),
+    model_type: Optional[str] = typer.Option(None, "--model", help="Novo tipo de modelo"),
+    ttf: Optional[str] = typer.Option(None, "--ttf", "-t", help="Substitui TTFs por esta lista"),
+    tbf: Optional[str] = typer.Option(None, "--tbf", help="Alias de --ttf"),
+    suspended: Optional[str] = typer.Option(None, "--suspended", help="Substitui suspensões por esta lista"),
+    repairable: Optional[bool] = typer.Option(None, "--repairable/--non-repairable", help="Atualiza semântica reparável"),
+    repair_times: Optional[str] = typer.Option(None, "--repair-times", help="Substitui tempos de reparo por esta lista"),
+    ttr: Optional[str] = typer.Option(None, "--ttr", help="Alias de --repair-times"),
+    repair_policy: Optional[str] = typer.Option(None, "--repair-policy", help="Política de reparo"),
+    repair_effectiveness_q: Optional[float] = typer.Option(None, "--repair-effectiveness-q", help="Efetividade q"),
+    feasibility: Optional[float] = typer.Option(None, "--feasibility", "-f", help="Feasibility [0, 1)"),
+    r_max: Optional[float] = typer.Option(None, "--r-max", help="R máximo atingível"),
+    custo_pmm: Optional[float] = typer.Option(None, "--custo-pmm", help="Custo PMM"),
+    codigo_bom: Optional[str] = typer.Option(None, "--codigo-bom", help="Código BOM"),
+):
+    """Atualiza um bloco preservando campos omitidos."""
+    _exclusive_aliases(ttf, tbf, "--ttf", "--tbf")
+    _exclusive_aliases(repair_times, ttr, "--repair-times", "--ttr")
+
+    current = _find_block(system, block)
+    payload = {
+        "name": current["name"],
+        "model_type": current.get("model_type"),
+        "failure_process": current.get("failure_process"),
+        "repair_process": current.get("repair_process"),
+        "ttf": current.get("ttf") or [],
+        "suspended": current.get("suspended") or [],
+        "repairable": bool(current.get("repairable")),
+        "repair_times": current.get("repair_times") or [],
+        "repair_policy": current.get("repair_policy") or "perfect_repair",
+        "repair_effectiveness_q": current.get("repair_effectiveness_q"),
+        "feasibility": current.get("feasibility", 0.5),
+        "r_max": current.get("r_max", 1.0),
+        "custo_pmm": current.get("custo_pmm"),
+        "codigo_bom": current.get("codigo_bom"),
+    }
+    updates = {
+        "name": name,
+        "model_type": model_type,
+        "repairable": repairable,
+        "repair_policy": repair_policy,
+        "repair_effectiveness_q": repair_effectiveness_q,
+        "feasibility": feasibility,
+        "r_max": r_max,
+        "custo_pmm": custo_pmm,
+        "codigo_bom": codigo_bom,
+    }
+    payload.update({key: value for key, value in updates.items() if value is not None})
+    if ttf or tbf:
+        payload["ttf"] = _parse_float_csv(ttf or tbf, "TTFs")
+    if suspended is not None:
+        payload["suspended"] = _parse_float_csv(suspended, "Suspensões")
+    if repair_times or ttr:
+        payload["repair_times"] = _parse_float_csv(repair_times or ttr, "repair-times")
+
+    updated = _req("PATCH", f"/systems/{system}/blocks/{block}", json=payload)
+    console.print(f"[green]✓ Bloco '{block}' atualizado como '{updated['name']}'.[/green]")
+
+
+@block_app.command("delete")
+def block_delete(
+    block: str = typer.Argument(..., help="Nome do bloco"),
+    system: str = typer.Option(..., "--system", "-s"),
+):
+    """Remove um bloco, seus modos e snapshots."""
+    typer.confirm(f"Remover bloco '{block}' do sistema '{system}'?", abort=True)
+    _req("DELETE", f"/systems/{system}/blocks/{block}")
+    console.print(f"[green]✓ Bloco '{block}' removido.[/green]")
+
+
 @block_app.command("append-ttf")
 def block_append_ttf(
     block:  str = typer.Argument(..., help="Nome do bloco"),
@@ -238,11 +535,7 @@ def block_append_ttf(
     ttf:    str = typer.Option(..., "--ttf", "-t", help="Novos TTFs separados por vírgula"),
 ):
     """Acrescenta novos TTFs ao histórico direto de um bloco."""
-    try:
-        ttf_list = [float(x.strip()) for x in ttf.split(",")]
-    except ValueError:
-        console.print("[red][ERROR] TTFs devem ser números separados por vírgula.[/red]")
-        raise typer.Exit(1)
+    ttf_list = _parse_float_csv(ttf, "TTFs")
 
     data = _req("PATCH", f"/systems/{system}/blocks/{block}/ttf", json={"ttf": ttf_list})
     total = len(data["ttf"])
@@ -462,19 +755,8 @@ def mode_add(
     suspended: Optional[str] = typer.Option(None, "--suspended",       help="Tempos right-censored separados por vírgula"),
 ):
     """Adiciona um modo de falha a um bloco."""
-    try:
-        ttf_list = [float(x.strip()) for x in ttf.split(",")]
-    except ValueError:
-        console.print("[red][ERROR] TTFs devem ser números separados por vírgula.[/red]")
-        raise typer.Exit(1)
-
-    suspended_list = []
-    if suspended:
-        try:
-            suspended_list = [float(x.strip()) for x in suspended.split(",")]
-        except ValueError:
-            console.print("[red][ERROR] Suspensões devem ser números separados por vírgula.[/red]")
-            raise typer.Exit(1)
+    ttf_list = _parse_float_csv(ttf, "TTFs")
+    suspended_list = _parse_float_csv(suspended, "Suspensões")
 
     _req("POST", f"/systems/{system}/blocks/{block}/modes",
          json={"name": name, "ttf": ttf_list, "suspended": suspended_list})
@@ -521,11 +803,7 @@ def mode_append(
     ttf:    str = typer.Option(..., "--ttf",    "-t", help="Novos TTFs separados por vírgula"),
 ):
     """Acrescenta novos TTFs ao histórico de um modo de falha existente."""
-    try:
-        ttf_list = [float(x.strip()) for x in ttf.split(",")]
-    except ValueError:
-        console.print("[red][ERROR] TTFs devem ser números separados por vírgula.[/red]")
-        raise typer.Exit(1)
+    ttf_list = _parse_float_csv(ttf, "TTFs")
 
     data = _req("PATCH", f"/systems/{system}/blocks/{block}/modes/{name}/ttf",
                 json={"ttf": ttf_list})
@@ -567,6 +845,54 @@ def gate_list(system: str = typer.Option(..., "--system", "-s")):
     console.print(t)
 
 
+@gate_app.command("update")
+def gate_update(
+    gate: str = typer.Argument(..., help="Nome atual do gate"),
+    system: str = typer.Option(..., "--system", "-s"),
+    name: Optional[str] = typer.Option(None, "--name", "-n", help="Novo nome"),
+    type_: Optional[str] = typer.Option(None, "--type", "-t", help="series | parallel | koon"),
+    k: Optional[int] = typer.Option(None, "--k", help="k para koon"),
+):
+    """Atualiza nome/tipo/k de um gate."""
+    gates = _req("GET", f"/systems/{system}/gates")
+    current = next((item for item in gates or [] if item["name"] == gate), None)
+    if not current:
+        console.print(f"[red][ERROR] Gate '{gate}' não existe no sistema '{system}'.[/red]")
+        raise typer.Exit(1)
+    next_type = type_ or current["type"]
+    if next_type not in ("series", "parallel", "koon"):
+        console.print("[red][ERROR] --type deve ser: series, parallel ou koon[/red]")
+        raise typer.Exit(1)
+    payload = {
+        "name": name or current["name"],
+        "type": next_type,
+        "k": k if k is not None else current.get("k", 1),
+    }
+    updated = _req("PATCH", f"/systems/{system}/gates/{gate}", json=payload)
+    console.print(f"[green]✓ Gate '{gate}' atualizado como '{updated['name']}' ({updated['type']}).[/green]")
+
+
+@gate_app.command("delete")
+def gate_delete(
+    gate: str = typer.Argument(..., help="Nome do gate"),
+    system: str = typer.Option(..., "--system", "-s"),
+):
+    """Remove um gate e seus descendentes internos."""
+    typer.confirm(f"Remover gate '{gate}' e seus descendentes no sistema '{system}'?", abort=True)
+    _req("DELETE", f"/systems/{system}/gates/{gate}")
+    console.print(f"[green]✓ Gate '{gate}' removido.[/green]")
+
+
+@gate_app.command("root")
+def gate_root(
+    gate: str = typer.Argument(..., help="Gate que representa a raiz do sistema"),
+    system: str = typer.Option(..., "--system", "-s"),
+):
+    """Define um gate como raiz do próprio sistema."""
+    _req("POST", f"/systems/{system}/gates/{gate}/connect", json={"target": system, "target_type": "system"})
+    console.print(f"[green]✓ Gate '{gate}' definido como raiz de '{system}'.[/green]")
+
+
 @gate_app.command("connect")
 def gate_connect(
     gate:        str = typer.Argument(..., help="Gate origem"),
@@ -574,13 +900,18 @@ def gate_connect(
     to:          str = typer.Option(...,    "--to",                help="Nome do destino (gate ou sistema)"),
     target_type: str = typer.Option("gate", "--target-type", "-T", help="gate | system"),
 ):
-    """Conecta gate a outro gate ou ao sistema."""
+    """Conecta gate a outro gate. Use 'gate root' para raiz e 'system connect' para subsistemas."""
     if target_type not in ("gate", "system"):
         console.print("[red][ERROR] --target-type deve ser: gate ou system[/red]")
         raise typer.Exit(1)
+    if target_type == "system":
+        if to == system:
+            console.print("[yellow]Dica: prefira 'rbd gate root' para definir a raiz do sistema.[/yellow]")
+        else:
+            console.print("[yellow]Dica: prefira 'rbd system connect' para plugar subsistemas.[/yellow]")
     _req("POST", f"/systems/{system}/gates/{gate}/connect",
          json={"target": to, "target_type": target_type})
-    arrow = "Sistema" if target_type == "system" else f"Gate '{to}'"
+    arrow = f"Sistema '{to}'" if target_type == "system" else f"Gate '{to}'"
     console.print(f"[green]✓ Gate '{gate}' → {arrow}.[/green]")
 
 
@@ -601,7 +932,8 @@ def _bar(r: float, width: int = 25) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-@app.command()
+@analyze_app.command("calc")
+@app.command(hidden=True)
 def calc(
     system: str           = typer.Argument(...,  help="Nome do sistema"),
     t:      float         = typer.Option(...,    "--t",     help="Instante t para R(t)"),
@@ -652,7 +984,7 @@ def calc(
         sm = data["metrics"]
         c  = _color(R)
         console.print()
-        console.print(f"  [bold]Sistema (confiabilidade):[/bold]")
+        console.print("  [bold]Sistema (confiabilidade):[/bold]")
         console.print(f"  R(t={t})  = [{c}]{R:.6f}  ({R*100:.4f}%)[/{c}]  {_bar(R)}")
         console.print(f"  F(t={t})  = {data['F']:.6f}  ({data['F']*100:.4f}%)")
         console.print(f"  MTTF     = {sm['mttf']:.2f} h")
@@ -665,7 +997,7 @@ def calc(
             warn_tag = " [yellow bold]⚠ AD[/yellow bold]" if b.get("ad_warn") else ""
             console.print(f"  [bold]{b['name']}[/bold]{warn_tag}")
             if b.get("failure_modes"):
-                console.print(f"  [dim]  Modos de falha (riscos competitivos):[/dim]")
+                console.print("  [dim]  Modos de falha (riscos competitivos):[/dim]")
                 for fm in b["failure_modes"]:
                     fm_warn = " [yellow]⚠ AD[/yellow]" if fm.get("ad_warn") else ""
                     console.print(f"    ◦ {fm['name']:<20} R(t)={fm['R_t']:.6f}  {fm['dist']}{fm_warn}")
@@ -680,7 +1012,7 @@ def calc(
         if warn_blocks:
             console.print()
             console.print(f"  [yellow bold]⚠  Ajuste AD questionável em: {', '.join(warn_blocks)}[/yellow bold]")
-            console.print(f"  [yellow]   Recomendado: coletar mais dados ou revisar a distribuição selecionada.[/yellow]")
+            console.print("  [yellow]   Recomendado: coletar mais dados ou revisar a distribuição selecionada.[/yellow]")
 
     # ── Sistema reparável ─────────────────────────────────────────────────
     if data.get("blocks_r"):
@@ -717,7 +1049,7 @@ def calc(
         A  = data["availability"]
         ca = _color(A)
         console.print()
-        console.print(f"  [bold]Sistema (disponibilidade):[/bold]")
+        console.print("  [bold]Sistema (disponibilidade):[/bold]")
         console.print(f"  A = [{ca}]{A:.6f}  ({A*100:.4f}%)[/{ca}]  {_bar(A)}")
 
     # ── Curva R(t) ────────────────────────────────────────────────────────
@@ -736,7 +1068,8 @@ def calc(
         console.print(t_curve)
 
 
-@app.command()
+@analyze_app.command("summary")
+@app.command(hidden=True)
 def summary(
     system: str   = typer.Argument(...,       help="Nome do estudo/sistema"),
     t:      float = typer.Option(..., "--t",  help="Instante t para R(t)"),
@@ -776,7 +1109,8 @@ def summary(
     render(data["root"])
 
 
-@app.command()
+@analyze_app.command("criteria")
+@app.command(hidden=True)
 def criteria(
     system: str   = typer.Argument(...,        help="Nome do sistema"),
     t:      float = typer.Option(...,  "--t",  help="Instante t para avaliação"),
@@ -824,10 +1158,11 @@ def criteria(
         )
     console.print(t_crit)
     console.print()
-    console.print("[dim]Dica: consuma GET /systems/{system}/criteria para integrar com PROMETHEE II.[/dim]")
+    console.print(f"[dim]Dica: consuma GET /systems/{system}/criteria para integrar com PROMETHEE II.[/dim]")
 
 
-@app.command()
+@allocate_app.command("optimize")
+@app.command(hidden=True)
 def optimize(
     system:   str   = typer.Argument(...,        help="Nome do sistema"),
     t:        float = typer.Option(...,  "--t",  help="Instante t para análise"),
@@ -843,12 +1178,12 @@ def optimize(
     console.print(f"  R_atual    = {data['R_current']:.6f}  ({data['R_current']*100:.4f}%)")
     console.print(f"  R_meta     = {data['R_target']:.6f}  ({data['R_target']*100:.4f}%)")
     console.print(f"  R_atingido = {data['R_achieved']:.6f}  ({data['R_achieved']*100:.4f}%)")
-    console.print(f"  Custo total= {data['total_cost']:.4f}")
+    console.print(f"  Índice de custo normalizado = {data['total_cost']:.4g}")
     console.print(f"  Viável     = {feasible_tag}")
     console.print()
 
     t_alloc = Table(
-        "Rank", "Bloco", "R_atual", "R_meta", "ΔR (ganho)", "Feasibility", "Custo", "IB",
+        "Rank", "Bloco", "R_atual", "R_meta", "ΔR (ganho)", "Feasibility", "Índice custo", "IB",
         show_lines=True,
     )
     for rank, b in enumerate(data["blocks"], 1):
@@ -871,18 +1206,7 @@ def optimize(
         console.print("[red]⚠  Meta não atingível. Considere reduzir R_meta ou revisar o projeto do sistema.[/red]")
 
 
-@app.command()
-def bocpd(
-    system:        str   = typer.Argument(...,                   help="Nome do sistema"),
-    block:         str   = typer.Option(...,  "--block",  "-b",  help="Nome do bloco"),
-    metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
-                                        help="criticality_importance | birnbaum_importance | R_componente | mttf | beta_crow | ttf"),
-    hazard_lambda: float = typer.Option(50.0, "--lambda",        help="Duração esperada do run (nº observações)"),
-):
-    """Detecta mudanças de regime de degradação (BOCPD) na série temporal de um bloco."""
-    data = _req("GET", f"/systems/{system}/blocks/{block}/bocpd",
-                params={"metric": metric, "hazard_lambda": hazard_lambda})
-
+def _render_bocpd(system: str, block: str, metric: str, data: dict) -> None:
     console.rule(f"[bold cyan]BOCPD — {block} ({system})  métrica={metric}[/bold cyan]")
     console.print(f"  Pontos analisados : {data['n_points']}")
     console.print(f"  λ hazard          : {data['hazard_lambda']}")
@@ -910,7 +1234,36 @@ def bocpd(
         console.print("[dim]Tendência decrescente em CI = componente melhorando no contexto do sistema.[/dim]")
 
 
-@app.command("importance-curve")
+@app.command(hidden=True)
+def bocpd(
+    system:        str   = typer.Argument(...,                   help="Nome do sistema"),
+    block:         str   = typer.Option(...,  "--block",  "-b",  help="Nome do bloco"),
+    metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
+                                        help="criticality_importance | birnbaum_importance | R_componente | mttf | beta_crow | ttf"),
+    hazard_lambda: float = typer.Option(50.0, "--lambda",        help="Duração esperada do run (nº observações)"),
+):
+    """Atalho legado para 'block bocpd'."""
+    data = _req("GET", f"/systems/{system}/blocks/{block}/bocpd",
+                params={"metric": metric, "hazard_lambda": hazard_lambda})
+    _render_bocpd(system, block, metric, data)
+
+
+@block_app.command("bocpd")
+def block_bocpd(
+    block:         str   = typer.Argument(...,                   help="Nome do bloco"),
+    system:        str   = typer.Option(...,  "--system", "-s",  help="Nome do sistema"),
+    metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
+                                        help="criticality_importance | birnbaum_importance | R_componente | mttf | beta_crow | ttf"),
+    hazard_lambda: float = typer.Option(50.0, "--lambda",        help="Duração esperada do run (nº observações)"),
+):
+    """Detecta mudanças de regime de degradação de um bloco."""
+    data = _req("GET", f"/systems/{system}/blocks/{block}/bocpd",
+                params={"metric": metric, "hazard_lambda": hazard_lambda})
+    _render_bocpd(system, block, metric, data)
+
+
+@analyze_app.command("importance-curve")
+@app.command("importance-curve", hidden=True)
 def importance_curve_cmd(
     system:   str = typer.Argument(...,            help="Nome do sistema"),
     n_points: int = typer.Option(50, "--n-points", help="Número de pontos na curva"),
@@ -945,7 +1298,8 @@ def importance_curve_cmd(
 
 
 
-@app.command()
+@allocate_app.command("arinc")
+@app.command(hidden=True)
 def arinc(
     system:      str   = typer.Argument(...,            help="Nome do sistema"),
     t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
@@ -990,7 +1344,8 @@ def arinc(
     console.print("[dim]Para alocação com Criticality Importance e Feasibility: rbd arinc-ic[/dim]")
 
 
-@app.command("arinc-ic")
+@allocate_app.command("arinc-ic")
+@app.command("arinc-ic", hidden=True)
 def arinc_ic(
     system:      str   = typer.Argument(...,            help="Nome do sistema"),
     t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
@@ -1077,7 +1432,8 @@ def arinc_ic(
 
 
 
-@app.command()
+@ram_app.command("simulate")
+@app.command(hidden=True)
 def simulate(
     system:     str   = typer.Argument(...,              help="Nome do sistema"),
     T:          float = typer.Option(...,  "--T",        help="Horizonte de simulação em horas (ex: 8760 = 1 ano)"),
@@ -1113,7 +1469,7 @@ def simulate(
     console.print()
 
     # ── Disponibilidade ───────────────────────────────────────────────────────
-    console.print(f"  [bold]Disponibilidade média (sistema):[/bold]")
+    console.print("  [bold]Disponibilidade média (sistema):[/bold]")
     console.print(f"  A_mean = [{c_a}]{data['A_mean']*100:.4f}%[/{c_a}]  "
                   f"IC{ic_pct}% = [{data['A_p_lo']*100:.4f}%, {data['A_p_hi']*100:.4f}%]  "
                   f"{_bar(data['A_mean'])}")
@@ -1168,7 +1524,7 @@ def simulate(
     idxs  = list(range(0, len(t_pts), step)) + [len(t_pts) - 1]
     idxs  = sorted(set(idxs))
 
-    t_curve = Table(f"t (h)", f"R_mean", f"IC{ic_pct}% R", "A_mean", show_lines=False)
+    t_curve = Table("t (h)", "R_mean", f"IC{ic_pct}% R", "A_mean", show_lines=False)
     for idx in idxs:
         c = _color(r_mean[idx])
         t_curve.add_row(
@@ -1197,7 +1553,8 @@ def simulate(
 
 
 
-@app.command()
+@ram_app.command("diagram")
+@app.command(hidden=True)
 def diagram(
     system: str            = typer.Argument(..., help="Nome do sistema"),
     t:      float          = typer.Option(...,   "--t",      help="Instante t para métricas R(t)"),
@@ -1205,22 +1562,14 @@ def diagram(
                              help="Arquivo de saída .svg (padrão: {system}_t{t}.svg)"),
 ):
     """Gera diagrama RBD em SVG — retângulos com métricas e colorização por R(t)."""
-    import os
     out_file = output or f"{system}_t{int(t)}.svg"
 
     console.print(f"[dim]Gerando diagrama RBD para {system} em t={t:.0f}h...[/dim]")
 
-    import httpx
-    from dotenv import load_dotenv
-    load_dotenv()
-    api_url = os.getenv("API_URL", "http://localhost:8000")
-    headers = {"Authorization": f"Bearer {AUTH_TOKEN}"} if AUTH_TOKEN else None
-
     try:
-        r = httpx.get(f"{api_url}/systems/{system}/diagram",
-                      params={"t": t}, timeout=30, headers=headers)
+        r = _get(f"/systems/{system}/diagram", params={"t": t}, timeout=30)
     except httpx.ConnectError:
-        console.print(f"[red][ERROR] Não foi possível conectar à API em {api_url}[/red]")
+        console.print(f"[red][ERROR] Não foi possível conectar à API em {API_URL}[/red]")
         raise typer.Exit(1)
 
     if not r.is_success:
@@ -1235,12 +1584,13 @@ def diagram(
         f.write(r.text)
 
     console.print(f"[green]✓ Diagrama salvo em: {out_file}[/green]")
-    console.print(f"[dim]  Abra em qualquer navegador ou visualizador SVG.[/dim]")
+    console.print("[dim]  Abra em qualquer navegador ou visualizador SVG.[/dim]")
     console.print(f"[dim]  Para PDF: inkscape --export-pdf={out_file.replace('.svg','.pdf')} {out_file}[/dim]")
 
 
 
-@app.command()
+@ram_app.command("report")
+@app.command(hidden=True)
 def report(
     system:      str            = typer.Argument(...,            help="Nome do sistema"),
     t:           float          = typer.Option(...,  "--t",      help="Instante t para avaliação"),
@@ -1278,21 +1628,10 @@ def report(
     if n_sim > 0:
         console.print(f"[dim]Simulação MCS em andamento ({n_sim:,} iterações)...[/dim]")
 
-    import httpx
-    from dotenv import load_dotenv
-    load_dotenv()
-    api_url = os.getenv("API_URL", "http://localhost:8000")
-    headers = {"Authorization": f"Bearer {AUTH_TOKEN}"} if AUTH_TOKEN else None
-
     try:
-        r = httpx.get(
-            f"{api_url}/systems/{system}/report",
-            params=params,
-            timeout=300,   # simulação pode demorar
-            headers=headers,
-        )
+        r = _get(f"/systems/{system}/report", params=params, timeout=300)
     except httpx.ConnectError:
-        console.print(f"[red][ERROR] Não foi possível conectar à API em {api_url}[/red]")
+        console.print(f"[red][ERROR] Não foi possível conectar à API em {API_URL}[/red]")
         raise typer.Exit(1)
 
     if not r.is_success:

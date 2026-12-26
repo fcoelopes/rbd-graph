@@ -3,13 +3,19 @@ import type { CanvasPayload } from "../types/api";
 import type { RbdNodeData } from "./graph-to-flow";
 
 export function flowToCanvas(nodes: Node<RbdNodeData>[], edges: Edge[], viewport: Viewport): CanvasPayload {
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+
   return {
-    version: 1,
-    nodes: nodes
-      .map((node) => ({
+    version: 3,
+    nodes: nodes.map((node) => ({
         id: node.id,
         type: node.type,
-        position: node.position,
+        parentId: node.parentId,
+        position: canvasPosition(node, nodeById),
+        style: {
+          width: node.measured?.width ?? node.style?.width,
+          height: node.measured?.height ?? node.style?.height,
+        },
         data: {
           label: node.data.label,
           entityType: node.data.entityType,
@@ -24,4 +30,15 @@ export function flowToCanvas(nodes: Node<RbdNodeData>[], edges: Edge[], viewport
     })),
     viewport,
   };
+}
+
+function canvasPosition(node: Node<RbdNodeData>, nodeById: Map<string, Node<RbdNodeData>>) {
+  const parent = node.parentId ? nodeById.get(node.parentId) : undefined;
+  if (parent?.data.entityType === "system") {
+    return {
+      x: parent.position.x + node.position.x,
+      y: parent.position.y + node.position.y,
+    };
+  }
+  return node.position;
 }

@@ -2,14 +2,16 @@ import { create } from "zustand";
 
 type ResultState = {
   lastType: string | null;
+  lastSystem: string | null;
   lastResult: unknown;
-  setResult: (type: string, result: unknown) => void;
+  setResult: (type: string, system: string, result: unknown) => void;
   clear: () => void;
 };
 
 export const useResultsStore = create<ResultState>((set) => ({
   lastType: null,
+  lastSystem: null,
   lastResult: null,
-  setResult: (type, result) => set({ lastType: type, lastResult: result }),
-  clear: () => set({ lastType: null, lastResult: null }),
+  setResult: (type, system, result) => set({ lastType: type, lastSystem: system, lastResult: result }),
+  clear: () => set({ lastType: null, lastSystem: null, lastResult: null }),
 }));
