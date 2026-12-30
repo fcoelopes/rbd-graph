@@ -1,3 +1,4 @@
+import { BcoDialog } from "../components/panels/BcoDialog";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Activity, CheckCircle2, ChevronRight, FileDown, Home, PanelBottom, PanelLeft, PanelRight, Plus, Save, Settings2, Workflow, X } from "lucide-react";
@@ -96,6 +97,7 @@ function EditorContent() {
   const [status, setStatus] = useState("");
   const [topologyWarning, setTopologyWarning] = useState("");
   const [isBusy, setIsBusy] = useState(false);
+  const [bcoHours,setBcoHours] = useState<number | null>(null);
   const [analysisTime, setAnalysisTime] = useState("8760");
   const [canvasInterpretation, setCanvasInterpretation] = useState<"canvas" | "graph">("canvas");
   const [isPaletteOpen, setIsPaletteOpen] = useState(true);
@@ -356,7 +358,7 @@ function EditorContent() {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (target?.closest("dialog, input, textarea, select, [contenteditable='true']")) return;
       if (direct && !isBusy && ["Delete","Backspace"].includes(event.key) && edges.some(e=>e.selected)) {
         event.preventDefault();
         setEdges(current=>current.filter(e=>!e.selected));
@@ -1243,6 +1245,12 @@ function EditorContent() {
               <summary>Mais análises</summary>
               <CanvasToolbar
                 onSave={handleSave}
+                onBco={()=>{
+                  const hours=getAnalysisTime();
+                  if (hours===null) return;
+                  if (!canvasBlocks.length) {setError("Inclua ativos antes de otimizar.");return;}
+                  setBcoHours(hours);
+                }}
                 onSummary={handleSummary}
                 onSimulate={() => setIsRamDialogOpen(true)}
                 onArincIC={() => setIsArincDialogOpen(true)}
@@ -1324,7 +1332,7 @@ function EditorContent() {
             )}<span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
           <div className="studio-summary-metrics">
             <div><span>Atual</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
-            <div><span>Missão</span><strong>{positiveNumber(analysisTime) ? `${formatHours(positiveNumber(analysisTime)!)} h` : "—"}</strong></div>
+            <div><span>Missão</span><strong>{positiveNumber(analysisTime) ? formatHours(positiveNumber(analysisTime)!) : "—"}</strong></div>
             <div><span>Blocos</span><strong>{canvasBlocks.length}</strong></div>
             <div><span>Resultado</span><strong>{missionMetric === null ? "Calcule para visualizar" : "Atualizado"}</strong></div>
           </div>
@@ -1398,6 +1406,8 @@ function EditorContent() {
         />
         <CommandConsole system={system} open={isConsoleOpen} busy={isBusy} onClose={() => setIsConsoleOpen(false)} onExecute={executeCommand} />
       </div>}
+      {bcoHours!==null && <BcoDialog key={system} system={system} hours={bcoHours}
+        names={canvasBlocks.map(b=>b.name)} save={saveCurrentCanvas} close={()=>setBcoHours(null)}/>}
       <MaintenanceCostDialog
         open={isMaintenanceDialogOpen}
         blocks={canvasBlocks}
