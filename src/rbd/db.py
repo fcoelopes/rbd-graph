@@ -17,7 +17,11 @@ _driver: Driver | None = None
 
 def init(uri: str, user: str, password: str):
     global _driver
-    _driver = GraphDatabase.driver(uri, auth=(user, password))
+    _driver = GraphDatabase.driver(
+        uri, auth=(user, password),
+        connection_timeout=10, connection_acquisition_timeout=30,
+        max_connection_lifetime=3600,
+    )
 
 
 def close():
@@ -88,7 +92,7 @@ def list_systems(owner: str | None = None) -> list[dict]:
         result = s.run("""
             MATCH (s:System)
             WHERE coalesce(s.active, true) = true
-              AND ($owner IS NULL OR s.owner = $owner OR s.owner IS NULL)
+              AND ($owner IS NULL OR s.owner = $owner)
             SET s.id = coalesce(s.id, randomUUID())
             RETURN s.id AS id, s.name AS name
             ORDER BY s.name
@@ -101,7 +105,7 @@ def system_owned_by(name: str, owner: str) -> bool:
         result = s.run("""
             MATCH (sys:System {name: $name})
             WHERE coalesce(sys.active, true) = true
-              AND (sys.owner = $owner OR sys.owner IS NULL)
+              AND sys.owner = $owner
             RETURN count(sys) AS n
         """, name=name, owner=owner)
         return result.single()["n"] > 0
@@ -201,6 +205,7 @@ def get_canvas(system: str) -> dict:
             return {"version": 1, "nodes": [], "edges": [], "viewport": None}
         return {
             "version": int(data.get("version") or 1),
+            "interpretation": data.get("interpretation") or "canvas",
             "nodes": list(data.get("nodes") or []),
             "edges": list(data.get("edges") or []),
             "viewport": data.get("viewport"),
@@ -230,7 +235,8 @@ def create_block(system: str, name: str, ttf: list[float],
                  repair_effectiveness_q: float = 0.0,
                  feasibility: float = 0.5, r_max: float = 1.0,
                  custo_pmm: float | None = None, codigo_bom: str | None = None,
-                 model_type: str | None = None):
+                 model_type: str | None = None,
+                 corrective_cost: float | None = None):
     repair_times = repair_times or []
     model_type = infer_block_model_type(
         model_type=model_type,
@@ -260,6 +266,7 @@ def create_block(system: str, name: str, ttf: list[float],
                 feasibility:  $feasibility,
                 r_max:        $r_max,
                 custo_pmm:    $custo_pmm,
+                corrective_cost: $corrective_cost,
                 codigo_bom:   $codigo_bom
             })
         """, name=name, system=system, model_type=model_type, ttf=ttf,
@@ -268,7 +275,16 @@ def create_block(system: str, name: str, ttf: list[float],
              repairable=repairable, repair_times=repair_times,
              repair_policy=repair_policy, repair_effectiveness_q=repair_effectiveness_q,
              feasibility=feasibility, r_max=r_max,
-             custo_pmm=custo_pmm, codigo_bom=codigo_bom)
+             custo_pmm=custo_pmm, codigo_bom=codigo_bom,
+             corrective_cost=corrective_cost)
+
+
+def update_block_corrective_cost(system: str, name: str, corrective_cost: float) -> None:
+    with session() as s:
+        s.run("""
+            MATCH (b:Block {name: $name, system: $system})
+            SET b.corrective_cost = $corrective_cost
+        """, name=name, system=system, corrective_cost=corrective_cost)
 
 
 def update_block_cost(system: str, name: str, custo_pmm: float, codigo_bom: str | None = None):
@@ -309,6 +325,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
                 b.feasibility = $feasibility,
                 b.r_max = $r_max,
                 b.custo_pmm = $custo_pmm,
+                b.corrective_cost = $corrective_cost,
                 b.codigo_bom = $codigo_bom
             WITH b
             OPTIONAL MATCH (fm:FailureMode {block: $name, system: $system})
@@ -329,6 +346,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
                    b.feasibility AS feasibility,
                    b.r_max AS r_max,
                    b.custo_pmm AS custo_pmm,
+                   b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
                    b.system AS system
         """, name=name, new_name=new_name, system=system, **fields)
@@ -354,9 +372,40 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
                    b.feasibility AS feasibility,
                    b.r_max AS r_max,
                    b.custo_pmm AS custo_pmm,
+                   b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
                    b.system AS system
         """, name=name, system=system, new_ttf=new_ttf)
+        record = result.single()
+        if not record:
+            return {}
+        data = dict(record)
+        _infer_block_fields(data)
+        return data
+
+
+def append_block_suspended(system: str, name: str, new_suspended: list[float]) -> dict:
+    """Acrescenta suspensões ao histórico do bloco sem sobrescrever as anteriores."""
+    with session() as s:
+        result = s.run("""
+            MATCH (b:Block {name: $name, system: $system})
+            SET b.suspended = coalesce(b.suspended, []) + $new_suspended
+            RETURN b.name AS name, coalesce(b.ttf, []) AS ttf,
+                   b.model_type AS model_type,
+                   b.failure_process AS failure_process,
+                   b.repair_process AS repair_process,
+                   b.suspended AS suspended,
+                   b.repairable AS repairable,
+                   coalesce(b.repair_times, []) AS repair_times,
+                   coalesce(b.repair_policy, 'perfect_repair') AS repair_policy,
+                   coalesce(b.repair_effectiveness_q, 0.0) AS repair_effectiveness_q,
+                   b.feasibility AS feasibility,
+                   b.r_max AS r_max,
+                   b.custo_pmm AS custo_pmm,
+                   b.corrective_cost AS corrective_cost,
+                   b.codigo_bom AS codigo_bom,
+                   b.system AS system
+        """, name=name, system=system, new_suspended=new_suspended)
         record = result.single()
         if not record:
             return {}
@@ -381,6 +430,7 @@ def list_blocks(system: str) -> list[dict]:
                    coalesce(b.repair_effectiveness_q, 0.0) AS repair_effectiveness_q,
                    b.r_max AS r_max,
                    b.custo_pmm AS custo_pmm,
+                   b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
                    b.system AS system,
                    count(fm) AS failure_mode_count
@@ -417,13 +467,22 @@ def delete_block(system: str, name: str) -> None:
         """, name=name, system=system)
 
 
-def connect_block_to_gate(system: str, block: str, gate: str):
+def connect_block_to_gate(system: str, block: str, gate: str, position: int | None = None):
+    """Conecta ou move um bloco; um componente tem um único gate pai."""
     with session() as s:
-        s.run("""
-            MATCH (b:Block {name: $block, system: $system})
-            MATCH (g:Gate  {name: $gate,  system: $system})
-            MERGE (b)-[:INPUT]->(g)
-        """, system=system, block=block, gate=gate)
+        def work(tx):
+            tx.run("""
+                MATCH (b:Block {name: $block, system: $system})-[old:INPUT]->(previous:Gate {system: $system})
+                WHERE previous.name <> $gate
+                DELETE old
+            """, system=system, block=block, gate=gate).consume()
+            tx.run("""
+                MATCH (b:Block {name: $block, system: $system})
+                MATCH (g:Gate {name: $gate, system: $system})
+                MERGE (b)-[rel:INPUT]->(g)
+                ON CREATE SET rel.position = $position
+            """, system=system, block=block, gate=gate, position=position).consume()
+        s.execute_write(work)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -479,6 +538,25 @@ def failure_mode_exists(system: str, block: str, name: str) -> bool:
             RETURN count(fm) AS n
         """, name=name, block=block, system=system)
         return result.single()["n"] > 0
+
+
+def update_failure_mode(system: str, block: str, name: str, new_name: str,
+                        ttf: list[float], suspended: list[float]) -> dict:
+    with session() as s:
+        result = s.run("""
+            MATCH (fm:FailureMode {name: $name, block: $block, system: $system})
+            SET fm.name = $new_name,
+                fm.ttf = $ttf,
+                fm.suspended = $suspended,
+                fm.prior_params = null,
+                fm.prior_dist = null,
+                fm.prior_n = null
+            RETURN fm.name AS name, fm.ttf AS ttf,
+                   fm.suspended AS suspended, fm.block AS block, fm.system AS system
+        """, system=system, block=block, name=name, new_name=new_name,
+             ttf=ttf, suspended=suspended)
+        record = result.single()
+        return dict(record) if record else {}
 
 
 def delete_failure_mode(system: str, block: str, name: str):
@@ -610,33 +688,18 @@ def delete_gate(system: str, name: str) -> None:
     with session() as s:
         s.run("""
             MATCH (g:Gate {name: $name, system: $system})
-            OPTIONAL MATCH (desc)-[:INPUT*1..]->(g)
-            WHERE (desc:Block OR desc:Gate) AND desc.system = $system
-            WITH g, collect(DISTINCT desc) AS descendants
-            WITH g,
-                 [node IN descendants WHERE node:Block] AS child_blocks,
-                 [node IN descendants WHERE node:Gate] AS child_gates
-            OPTIONAL MATCH (b:Block)-[:HAS_SNAPSHOT]->(sn:Snapshot)
-            WHERE b IN child_blocks
-            WITH g, child_blocks, child_gates, collect(DISTINCT sn) AS snapshots
-            OPTIONAL MATCH (fm:FailureMode {system: $system})
-            WHERE fm.block IN [b IN child_blocks | b.name]
-            WITH g, child_blocks, child_gates, snapshots, collect(DISTINCT fm) AS failure_modes
-            FOREACH (sn IN snapshots | DETACH DELETE sn)
-            FOREACH (fm IN failure_modes | DETACH DELETE fm)
-            FOREACH (b IN child_blocks | DETACH DELETE b)
-            FOREACH (cg IN child_gates | DETACH DELETE cg)
             DETACH DELETE g
         """, name=name, system=system)
 
 
-def connect_gate_to_gate(system: str, src: str, dst: str):
+def connect_gate_to_gate(system: str, src: str, dst: str, position: int | None = None):
     with session() as s:
         s.run("""
             MATCH (a:Gate {name: $src, system: $system})
             MATCH (b:Gate {name: $dst, system: $system})
-            MERGE (a)-[:INPUT]->(b)
-        """, system=system, src=src, dst=dst)
+            MERGE (a)-[rel:INPUT]->(b)
+            ON CREATE SET rel.position = $position
+        """, system=system, src=src, dst=dst, position=position)
 
 
 def connect_gate_to_system(system: str, gate: str):
@@ -648,19 +711,187 @@ def connect_gate_to_system(system: str, gate: str):
         """, system=system, gate=gate)
 
 
-def insert_gate_after(system: str, source: str, new_gate: str):
+def insert_gate_after(system: str, source: str, new_gate: str) -> None:
+    """Insere um gate como próxima etapa em série, sem aninhar o gate anterior nele."""
     with session() as s:
-        s.run("""
-            MATCH (src:Gate {name: $source, system: $system})
-            MATCH (new:Gate {name: $new_gate, system: $system})
-            OPTIONAL MATCH (src)-[old:INPUT]->(parent)
-            WHERE (parent:Gate AND parent.system = $system)
-               OR (parent:System AND parent.name = $system)
-            WITH src, new, collect(old) AS old_rels, collect(parent) AS parents
-            FOREACH (rel IN old_rels | DELETE rel)
-            MERGE (src)-[:INPUT]->(new)
-            FOREACH (parent IN parents | MERGE (new)-[:INPUT]->(parent))
-        """, system=system, source=source, new_gate=new_gate)
+        def work(tx):
+            parent_links = list(tx.run("""
+                MATCH (src:Gate {name: $source, system: $system})-[rel:INPUT]->(parent)
+                WHERE (parent:Gate AND parent.system = $system)
+                   OR (parent:System AND parent.name = $system)
+                RETURN parent:Gate AS parent_is_gate, parent.type AS parent_type,
+                       parent.name AS parent_name, rel.position AS position
+            """, system=system, source=source))
+            if len(parent_links) != 1:
+                raise ValueError("O gate anterior deve ter exatamente uma saída conectada.")
+            parent = parent_links[0]
+
+            new_outputs = tx.run("""
+                MATCH (new:Gate {name: $new_gate, system: $system})
+                OPTIONAL MATCH (new)-[rel:INPUT]->()
+                RETURN count(rel) AS n
+            """, system=system, new_gate=new_gate).single()
+            if not new_outputs or new_outputs["n"]:
+                raise ValueError("O novo gate já está conectado a outra saída.")
+
+            if parent["parent_is_gate"] and parent["parent_type"] == "series":
+                siblings = list(tx.run("""
+                    MATCH (parent:Gate {name: $parent_name, system: $system})
+                    MATCH (child)-[rel:INPUT]->(parent)
+                    RETURN child.name AS name, elementId(rel) AS rel_id,
+                           coalesce(rel.position, 1000000) AS position
+                    ORDER BY position, name
+                """, system=system, parent_name=parent["parent_name"]))
+                source_positions = [index for index, child in enumerate(siblings) if child["name"] == source]
+                if len(source_positions) != 1:
+                    raise ValueError("O gate anterior não está ligado uma única vez ao gate série.")
+                after = source_positions[0] + 1
+                updates = [
+                    {"rel_id": child["rel_id"], "position": index if index < after else index + 1}
+                    for index, child in enumerate(siblings)
+                ]
+                tx.run("""
+                    UNWIND $updates AS item
+                    MATCH ()-[rel:INPUT]->()
+                    WHERE elementId(rel) = item.rel_id
+                    SET rel.position = item.position
+                """, updates=updates).consume()
+                tx.run("""
+                    MATCH (new:Gate {name: $new_gate, system: $system})
+                    MATCH (parent:Gate {name: $parent_name, system: $system})
+                    CREATE (new)-[:INPUT {position: $position}]->(parent)
+                """, system=system, new_gate=new_gate,
+                       parent_name=parent["parent_name"], position=after).consume()
+                return
+
+            # Uma raiz ou um ramo de um gate paralelo precisa de um gate série
+            # agregador para que as duas etapas apareçam como irmãs no canvas.
+            existing_names = {
+                row["name"] for row in tx.run("""
+                    MATCH (g:Gate {system: $system})
+                    WHERE g.name STARTS WITH 'SERIE_ETAPAS'
+                    RETURN g.name AS name
+                """, system=system)
+            }
+            wrapper_name = "SERIE_ETAPAS"
+            suffix = 2
+            while wrapper_name in existing_names:
+                wrapper_name = f"SERIE_ETAPAS_{suffix:02d}"
+                suffix += 1
+            tx.run("""
+                MATCH (src:Gate {name: $source, system: $system})-[old:INPUT]->(parent)
+                WHERE (parent:Gate AND parent.system = $system)
+                   OR (parent:System AND parent.name = $system)
+                MATCH (new:Gate {name: $new_gate, system: $system})
+                CREATE (wrapper:Gate {name: $wrapper_name, system: $system, type: 'series', k: 1, auto_series: true})
+                CREATE (src)-[:INPUT {position: 0}]->(wrapper)
+                CREATE (new)-[:INPUT {position: 1}]->(wrapper)
+                CREATE (wrapper)-[:INPUT {position: coalesce(old.position, 0)}]->(parent)
+                DELETE old
+            """, system=system, source=source, new_gate=new_gate,
+                   wrapper_name=wrapper_name).consume()
+
+        s.execute_write(work)
+
+
+def wrap_gate_in_parallel(system: str, source: str, parallel_gate: str, series_gate: str) -> None:
+    """Troca a saída do gate por um pai paralelo com dois ramos, em uma transação."""
+    with session() as s:
+        def work(tx):
+            source_count = tx.run("""
+                MATCH (src:Gate {name: $source, system: $system})
+                RETURN count(src) AS n
+            """, system=system, source=source).single()["n"]
+            if source_count != 1:
+                raise ValueError("Gate de origem não encontrado.")
+
+            existing = tx.run("""
+                MATCH (g:Gate {system: $system})
+                WHERE g.name IN [$parallel_gate, $series_gate]
+                RETURN count(g) AS n
+            """, system=system, parallel_gate=parallel_gate, series_gate=series_gate).single()["n"]
+            if existing:
+                raise ValueError("Já existe um gate com um dos nomes escolhidos.")
+
+            outgoing = tx.run("""
+                MATCH (src:Gate {name: $source, system: $system})-[rel:INPUT]->(parent)
+                WHERE (parent:Gate AND parent.system = $system)
+                   OR (parent:System AND parent.name = $system)
+                RETURN count(rel) AS n
+            """, system=system, source=source).single()["n"]
+            if outgoing != 1:
+                raise ValueError("O gate deve ter exatamente uma saída conectada para ser colocado em paralelo.")
+
+            tx.run("""
+                MATCH (src:Gate {name: $source, system: $system})-[old:INPUT]->(parent)
+                WHERE (parent:Gate AND parent.system = $system)
+                   OR (parent:System AND parent.name = $system)
+                CREATE (parallel:Gate {name: $parallel_gate, system: $system, type: 'parallel', k: 1})
+                CREATE (branch:Gate {name: $series_gate, system: $system, type: 'series', k: 1})
+                DELETE old
+                CREATE (src)-[:INPUT]->(parallel)
+                CREATE (branch)-[:INPUT]->(parallel)
+                CREATE (parallel)-[:INPUT]->(parent)
+            """, system=system, source=source, parallel_gate=parallel_gate, series_gate=series_gate).consume()
+
+        s.execute_write(work)
+
+
+def place_existing_gates_in_parallel(system: str, source: str, other: str, parallel_gate: str) -> None:
+    """Coloca dois gates série existentes sob um novo pai paralelo, sem mover seus inputs."""
+    with session() as s:
+        def work(tx):
+            gate_rows = list(tx.run("""
+                MATCH (g:Gate {system: $system})
+                WHERE g.name IN [$source, $other, $parallel_gate]
+                RETURN g.name AS name, g.type AS type
+            """, system=system, source=source, other=other, parallel_gate=parallel_gate))
+            gate_types = {row["name"]: row["type"] for row in gate_rows}
+            if parallel_gate in gate_types:
+                raise ValueError("Já existe um gate com o nome escolhido para o paralelo.")
+            if source not in gate_types or other not in gate_types:
+                raise ValueError("Um dos gates selecionados não existe no sistema.")
+            if gate_types[other] != "series":
+                raise ValueError("O segundo ramo deve ser um gate série.")
+
+            links = list(tx.run("""
+                MATCH (g:Gate {system: $system})-[rel:INPUT]->(parent)
+                WHERE g.name IN [$source, $other]
+                  AND ((parent:Gate AND parent.system = $system)
+                    OR (parent:System AND parent.name = $system))
+                RETURN g.name AS name, elementId(parent) AS parent_id, rel AS rel
+            """, system=system, source=source, other=other))
+            source_links = [row for row in links if row["name"] == source]
+            other_links = [row for row in links if row["name"] == other]
+            if len(source_links) != 1 or len(other_links) > 1:
+                raise ValueError("Os gates devem ter uma única saída; o segundo gate também pode estar solto.")
+            if other_links and other_links[0]["parent_id"] != source_links[0]["parent_id"]:
+                raise ValueError("Os gates devem ser irmãos ou o segundo gate deve estar solto.")
+
+            would_cycle = tx.run("""
+                MATCH (src:Gate {name: $source, system: $system})
+                MATCH (other:Gate {name: $other, system: $system})
+                OPTIONAL MATCH path = (src)-[:INPUT*1..]->(other)
+                RETURN path IS NOT NULL AS would_cycle
+            """, system=system, source=source, other=other).single()["would_cycle"]
+            if would_cycle:
+                raise ValueError("Esses gates têm uma relação de ancestralidade e não podem ser irmãos.")
+
+            tx.run("""
+                MATCH (src:Gate {name: $source, system: $system})-[src_out:INPUT]->(parent)
+                WHERE (parent:Gate AND parent.system = $system)
+                   OR (parent:System AND parent.name = $system)
+                MATCH (other:Gate {name: $other, system: $system})
+                OPTIONAL MATCH (other)-[other_out:INPUT]->(parent)
+                CREATE (parallel:Gate {name: $parallel_gate, system: $system, type: 'parallel', k: 1})
+                DELETE src_out
+                FOREACH (rel IN CASE WHEN other_out IS NULL THEN [] ELSE [other_out] END | DELETE rel)
+                CREATE (src)-[:INPUT]->(parallel)
+                CREATE (other)-[:INPUT]->(parallel)
+                CREATE (parallel)-[:INPUT]->(parent)
+            """, system=system, source=source, other=other, parallel_gate=parallel_gate).consume()
+
+        s.execute_write(work)
 
 
 def system_reference_would_cycle(parent_system: str, child_system: str) -> bool:
@@ -731,11 +962,12 @@ def _load_single(s, system_name: str) -> dict:
     # Todos os gates do sistema e seus filhos diretos
     children_result = s.run("""
         MATCH (g:Gate {system: $system})
-        OPTIONAL MATCH (child)-[:INPUT]->(g)
+        OPTIONAL MATCH (child)-[input:INPUT]->(g)
         RETURN
             g.name  AS gate_name,
             g.type  AS gate_type,
             g.k     AS gate_k,
+            coalesce(g.auto_series, false) AS gate_auto_series,
             CASE
                 WHEN child:Block THEN 'block'
                 WHEN child:Gate  THEN 'gate'
@@ -755,8 +987,9 @@ def _load_single(s, system_name: str) -> dict:
             CASE WHEN child:Block THEN coalesce(child.feasibility, 0.5) ELSE null END AS child_feasibility,
             CASE WHEN child:Block THEN coalesce(child.r_max, 1.0)       ELSE null END AS child_r_max,
             CASE WHEN child:Block THEN child.custo_pmm                  ELSE null END AS child_custo_pmm,
+            CASE WHEN child:Block THEN child.corrective_cost            ELSE null END AS child_corrective_cost,
             CASE WHEN child:Block THEN child.codigo_bom                 ELSE null END AS child_codigo_bom
-        ORDER BY gate_name, child_name
+        ORDER BY gate_name, coalesce(input.position, 1000000), child_name
     """, system=system_name)
 
     gates: dict[str, dict] = {}
@@ -767,6 +1000,7 @@ def _load_single(s, system_name: str) -> dict:
                 "name": gname,
                 "type": row["gate_type"],
                 "k":    row["gate_k"] or 1,
+                "auto_series": bool(row["gate_auto_series"]),
                 "children": [],
             }
         if row["child_kind"] == "block":
@@ -812,6 +1046,7 @@ def _load_single(s, system_name: str) -> dict:
                 "feasibility":   float(row.get("child_feasibility") or 0.5),
                 "r_max":         float(row.get("child_r_max") or 1.0),
                 "custo_pmm":     row.get("child_custo_pmm"),
+                "corrective_cost": row.get("child_corrective_cost"),
                 "codigo_bom":    row.get("child_codigo_bom"),
                 "failure_modes": failure_modes,
             })
@@ -858,6 +1093,14 @@ def _expand_systems(s, raw: dict, stack: list[str], prefix: str = "") -> dict:
                 if child_system in stack:
                     chain = " -> ".join(stack + [child_system])
                     raise ValueError(f"Referência circular entre sistemas: {chain}.")
+                ownership = s.run("""
+                    MATCH (parent:System {name: $parent}), (child:System {name: $child})
+                    WHERE coalesce(child.active, true) = true
+                      AND (parent.owner IS NULL OR child.owner = parent.owner)
+                    RETURN count(child) AS n
+                """, parent=stack[-1], child=child_system)
+                if ownership.single()["n"] == 0:
+                    raise ValueError(f"Sistema filho '{child_system}' não pertence ao proprietário do sistema.")
                 child_raw = _load_single(s, child_system)
                 child_prefix = _prefixed_name(prefix, child_system)
                 child_expanded = _expand_systems(

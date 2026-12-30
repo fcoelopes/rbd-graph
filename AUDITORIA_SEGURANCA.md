@@ -1,6 +1,7 @@
 # Auditoria de Segurança — rbd-graph
 
 **Data:** 21/06/2026  
+**Atualizado:** 27/12/2026
 **Escopo:** Código-fonte completo (backend Python/FastAPI, CLI Typer, infraestrutura Docker, frontend React)  
 **Classificação:** Crítico / Alto / Médio / Baixo / Informativo
 
@@ -8,16 +9,13 @@
 
 ## Resumo Executivo
 
-**Estado geral: as 19 vulnerabilidades da auditoria anterior (20/06/2026) foram integralmente remediadas e 4 novos achados Baixos foram adicionados.**  
-Nenhum achado novo de gravidade Crítica ou Alta foi identificado. Restam 7 itens de gravidade Baixa e 1 Informativo.
+Os achados de código foram remediados. O HTTPS de produção está configurado, mas aguarda um domínio e uma implantação real para validação do certificado (B-01). As credenciais locais foram rotacionadas e o `.env` está restrito ao proprietário do arquivo.
 
-| Gravidade | Qtde | Achados |
-|-----------|------|---------|
-| **Crítico** | 0 | Nenhum — C-01 remediado |
-| **Alto** | 0 | Nenhum — A-01, A-02, A-03 remediados |
-| **Médio** | 0 | Nenhum — M-01 a M-12 remediados |
-| **Baixo** | 3 | B-01 (TLS delegado), B-03 (credenciais em dev), B-05 (sem idempotência) |
-| **Informativo** | 1 | I-01 (rate-limit in-memory por processo) |
+| Gravidade | Pendentes | Observação |
+|-----------|-----------|------------|
+| Crítico / Alto / Médio | 0 | Achados remediados |
+| Baixo | 1 | B-01 depende da implantação com domínio real |
+| Informativo | 0 | I-01 usa contagem compartilhada no PostgreSQL |
 
 ## Status da Remediação Anterior
 
@@ -25,7 +23,7 @@ Nenhum achado novo de gravidade Crítica ou Alta foi identificado. Restam 7 iten
 |----|--------|--------|-------------|
 | C-01 | Chave JWT padrão hardcoded | ✅ **Corrigido** | `auth.py:56-68` — levanta erro se ausente com AUTH_REQUIRED=true |
 | A-01 | Injeção SQL via f-string | ✅ **Corrigido** | `db_tsdb.py:223` — usa dicionário whitelist `metric_columns.get(metric)` |
-| A-02 | Ausência de autorização | ✅ **Corrigido** | `db.py:60-106` — campo `owner` no sistema; `main.py:164-169` — middleware verifica posse |
+| A-02 | Ausência de autorização | ✅ **Corrigido** | `db.py` — consultas exigem proprietário correspondente e expansão de sistemas filhos respeita a posse; `main.py` — middleware verifica posse |
 | A-03 | Documentação exposta | ✅ **Corrigido** | `main.py:60-68` — controlado por `ENABLE_DOCS=false` |
 | M-01 | Política de senha fraca | ✅ **Corrigido** | `db_auth.py:92-99` — mínimo 8 chars + minúscula + maiúscula + dígito + especial |
 | M-02 | PBKDF2 abaixo do recomendado | ✅ **Corrigido** | `auth.py:16` — 600.000 iterações |
@@ -39,56 +37,55 @@ Nenhum achado novo de gravidade Crítica ou Alta foi identificado. Restam 7 iten
 | M-10 | JWT sem jti (irrevogável) | ✅ **Corrigido** | `auth.py:79` — `jti: uuid4` no payload; `db_auth.py:157-171` — tabela `revoked_tokens` |
 | M-11 | Expiração JWT muito longa | ✅ **Corrigido** | `auth.py:76` — default `60` minutos |
 | M-12 | Docker como root | ✅ **Corrigido** | `Dockerfile:19,21` — `USER app` |
-| B-01 | Sem HTTPS/TLS | ⚠️ **Delegado** | App seta HSTS condicionalmente (`main.py:125-126`); TLS é responsabilidade do proxy |
+| B-01 | Sem HTTPS/TLS | ⚠️ **Preparado; validação pendente** | `docker-compose.prod.yml` e `Caddyfile` configuram TLS automático; falta domínio real para validar certificado |
 | B-02 | Parâmetro curve sem limite | ✅ **Corrigido** | `main.py:1092` — limitado a 100 pontos |
-| B-03 | Senhas default no repositório | ⚠️ **Parcial** | `.env.example` agora tem senhas vazias; `.env` local ainda contém credenciais fixas |
+| B-03 | Credenciais locais fixas | ✅ **Remediado localmente** | Senhas do Neo4j/PostgreSQL e JWT rotacionadas, dados preservados; `.env` com permissão `600`, ignorado pelo Git |
 | B-04 | Container sem healthcheck | ✅ **Corrigido** | `Dockerfile:24-25` — HEALTHCHECK com curl |
-| B-05 | Sem idempotência | ❌ **Não corrigido** | POSTs ainda não são idempotentes |
+| B-05 | Sem idempotência | ✅ **Corrigido no modo autenticado** | Mutações de `/systems` exigem `Idempotency-Key`; reserva e resposta persistidas no PostgreSQL |
 | B-06 | `__import__("json")` dinâmico | ✅ **Corrigido** | Não há mais ocorrências |
-| B-07 | Sem limite de tamanho de body | ❌ **Não corrigido** | POST/PUT/PATCH sem `max_body_size` |
-| B-08 | Timeout de conexão Neo4j | ❌ **Não corrigido** | `db.py:20` — `GraphDatabase.driver()` sem timeout |
-| B-09 | Timeout de query PostgreSQL | ❌ **Não corrigido** | `db_auth.py:24`, `db_tsdb.py:38` — pools sem `options` |
-| B-10 | Detalhe de exceção em HTTP 500 | ❌ **Não corrigido** | `main.py:505` — `f"...{e}"` vaza mensagem |
+| B-07 | Sem limite de tamanho de body | ✅ **Corrigido** | `body_limit.py` limita o corpo HTTP a 10 MiB por padrão, inclusive sem `Content-Length`; `MAX_REQUEST_BODY_BYTES` ajusta o limite |
+| B-08 | Timeout de conexão Neo4j | ✅ **Corrigido** | `db.py` define timeouts de conexão e obtenção do pool |
+| B-09 | Timeout de query PostgreSQL | ✅ **Corrigido** | Pools definem `connect_timeout`, `statement_timeout` e `lock_timeout` |
+| B-10 | Detalhe de exceção em HTTP 500 | ✅ **Corrigido** | API retorna mensagem genérica e registra o erro internamente |
+
+### Migração de sistemas legados sem proprietário (A-02)
+
+Com `AUTH_REQUIRED=true`, sistemas cujo `owner` é nulo ficam inacessíveis até que um operador atribua explicitamente o usuário correto. Não atribua esses sistemas automaticamente ao primeiro usuário que os acessar.
+
+No Neo4j, identifique os sistemas afetados:
+
+```cypher
+MATCH (s:System)
+WHERE coalesce(s.active, true) = true AND s.owner IS NULL
+RETURN s.name, s.id
+ORDER BY s.name;
+```
+
+Depois de confirmar o proprietário de **cada** sistema por uma fonte confiável, execute a consulta abaixo com os parâmetros `system_name` e `owner` fornecidos pelo cliente Neo4j. Ela altera apenas o sistema indicado enquanto ele ainda não tiver proprietário:
+
+```cypher
+MATCH (s:System {name: $system_name})
+WHERE coalesce(s.active, true) = true AND s.owner IS NULL
+SET s.owner = $owner
+RETURN s.name, s.owner;
+```
+
+Revise também referências entre sistemas: um sistema com proprietário não pode expandir dados de um sistema filho sem proprietário ou de outro usuário. Atribua o proprietário correto ao filho somente após verificar a titularidade de ambos.
 
 ---
 
-## 🔵 Baixo — Achados Remanescentes
+## Dependência operacional — B-01
 
-### B-01 — TLS delegado ao proxy
-**Arquivo:** `src/rbd/main.py:125-126`  
-O HSTS é setado apenas quando `request.url.scheme == "https"`, mas a aplicação em si não termina TLS. Em produção, é essencial que o proxy/ingress (nginx, Cloudflare, ELB) faça TLS termination. Sem ele, tokens e credenciais trafegam em texto claro.
+Não existe implantação de produção nem domínio. A stack local está restrita ao loopback. O arquivo `docker-compose.prod.yml` adiciona um proxy Caddy com HTTPS automático, redirecionamento de HTTP e HSTS; a ativação e a validação do certificado exigem o domínio real. Veja `SEGURANCA_DEPLOY.md`.
 
-### B-03 — Credenciais fixas no `.env` de desenvolvimento
-**Arquivo:** `.env`  
-O `.env` contém senhas literais (`NEO4J_PASSWORD=rdb-graph`, `TSDB_PASSWORD=rbd`, `JWT_SECRET=J9uW4...`). Embora o arquivo seja gitignorado, ele persiste no disco do desenvolvedor. Risco baixo: qualquer acesso ao sistema de arquivos expõe todas as credenciais do ambiente dev.
+## Verificações das remediações
 
-### B-05 — Mutações sem idempotência
-**Arquivo:** `src/rbd/main.py` (múltiplos endpoints POST/PATCH)  
-Criações de sistemas, blocos e gates não são idempotentes. Em caso de retry de rede ou duplicação acidental, recursos duplicados podem ser criados. O sistema atual tem validação de nomes únicos dentro de um sistema, mas sem chave de idempotência explícita.
-
-### B-07 — Sem limite de tamanho de body
-**Arquivo:** `src/rbd/main.py` (todos os endpoints POST/PUT/PATCH)  
-FastAPI não impõe limite de tamanho de body por padrão. Um atacante pode enviar payloads arbitrariamente grandes (ex.: `ttf` com milhões de floats) para exaurir memória do servidor (DoS). Mitigação: adicionar middleware `max_body_size` ou configurar limite no proxy reverso (nginx `client_max_body_size`).
-
-### B-08 — Timeout de conexão Neo4j
-**Arquivo:** `src/rbd/db.py:20` — `GraphDatabase.driver()`  
-O driver Neo4j é inicializado sem parâmetros de timeout (`connection_timeout`, `max_connection_lifetime`). Se o Neo4j ficar lento ou indisponível, as requisições podem travar indefinidamente, acumulando conexões e exaurindo o pool. Mitigação: configurar `connection_timeout` e `max_connection_lifetime` no construtor do driver.
-
-### B-09 — Timeout de query PostgreSQL
-**Arquivo:** `src/rbd/db_auth.py:24`, `src/rbd/db_tsdb.py:38`  
-Os pools `ThreadedConnectionPool` são criados sem `options` para `statement_timeout` ou `connect_timeout`. Queries lentas ou bloqueadas (lock row, deadlock) podem reter conexões para sempre. Mitigação: adicionar `options="-c statement_timeout=30s"` na DSN ou configurar `connect_timeout` nos parâmetros do pool.
-
-### B-10 — Detalhe de exceção em HTTP 500
-**Arquivo:** `src/rbd/main.py:505` — `raise HTTPException(500, f"Falha interna na simulação RAM: {e}")`  
-A mensagem da exceção (`{e}`) é propagada na resposta HTTP. Embora o engine não vaze segredos atualmente, a prática geral de segurança recomenda retornar uma mensagem genérica ("Erro interno do servidor") e logar o detalhe separadamente.
-
----
-
-## ℹ️ Informativo
-
-### I-01 — Rate-limit em memória por processo
-**Arquivo:** `src/rbd/main.py:44-45,130-144`  
-O `_auth_attempts` é um `defaultdict[deque]` em memória com `threading.Lock`. Em deployments com múltiplos workers (uvicorn workers > 1), cada worker tem seu próprio contador, efetivamente multiplicando o limite. Para ambientes multi-workers, recomenda-se Redis ou similar.
+- A-02: sistemas sem proprietário não são listados nem acessados por usuários autenticados; referências a filhos de outro proprietário não são expandidas.
+- B-03: senhas locais rotacionadas sem descarte dos volumes; Neo4j manteve 50 sistemas e PostgreSQL manteve as tabelas existentes.
+- B-05: repetição da mesma chave devolveu a resposta gravada (`422`), e a mesma chave com outro conteúdo retornou `409` no serviço em execução. Não foram criados sistemas no teste.
+- B-07: corpo acima do limite retorna `413` mesmo em envio em partes.
+- B-08/B-09/B-10: timeouts explícitos e resposta HTTP 500 sem detalhe interno, cobertos por testes.
+- I-01: 10 tentativas de login de um IP de teste retornaram `401`, a 11ª retornou `429`; os registros de teste foram removidos.
 
 ---
 
@@ -103,6 +100,6 @@ O `_auth_attempts` é um `defaultdict[deque]` em memória com `threading.Lock`. 
 | A05 — Security Misconfiguration | ✅ **OK** | CORS restrito, security headers, docs desabilitados |
 | A06 — Vulnerable Components | ✅ **OK** | python:3.11-slim (atualizado), dependências gerenciadas |
 | A07 — Identification/Auth Failures | ✅ **OK** | JWT com jti, refresh token rotation, revogação |
-| A08 — Data Integrity Failures | ⚠️ **Atenção** | Sem idempotência em POSTs (B-05) |
+| A08 — Data Integrity Failures | ✅ **OK** | Mutações autenticadas de sistemas usam chave de idempotência persistente |
 | A09 — Logging/Monitoring | ✅ **OK** | Auditoria estruturada com subject, ação, timestamp |
 | A10 — SSRF | ✅ **OK** | Sem funcionalidade de fetch de URLs externas |

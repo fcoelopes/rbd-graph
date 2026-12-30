@@ -30,7 +30,10 @@ def _get_pool():
         url = os.getenv("AUTH_DB_URL") or os.getenv("TSDB_URL")
         if not url:
             raise RuntimeError("AUTH_DB_URL ou TSDB_URL não configurado.")
-        pool = psycopg2.pool.ThreadedConnectionPool(minconn=1, maxconn=5, dsn=url)
+        pool = psycopg2.pool.ThreadedConnectionPool(
+            minconn=1, maxconn=5, dsn=url,
+            connect_timeout=10, options="-c statement_timeout=30000 -c lock_timeout=5000",
+        )
         try:
             ensure_schema(pool)
         except Exception:
@@ -91,6 +94,27 @@ def ensure_schema(pool=None) -> None:
                     replaced_by_hash TEXT
                 );
                 CREATE INDEX IF NOT EXISTS refresh_tokens_user_id_idx ON refresh_tokens(user_id);
+                CREATE TABLE IF NOT EXISTS auth_rate_attempts (
+                    client_key   TEXT NOT NULL,
+                    path         TEXT NOT NULL,
+                    attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS auth_rate_attempts_key_idx
+                    ON auth_rate_attempts(client_key, path, attempted_at);
+                CREATE INDEX IF NOT EXISTS auth_rate_attempts_time_idx
+                    ON auth_rate_attempts(attempted_at);
+                CREATE TABLE IF NOT EXISTS idempotency_requests (
+                    subject          TEXT NOT NULL,
+                    request_key      TEXT NOT NULL,
+                    request_hash     TEXT NOT NULL,
+                    response_status  INTEGER,
+                    response_body    BYTEA,
+                    content_type     TEXT,
+                    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (subject, request_key)
+                );
+                CREATE INDEX IF NOT EXISTS idempotency_requests_created_idx
+                    ON idempotency_requests(created_at);
             """)
             conn.commit()
         except Exception:
@@ -98,6 +122,77 @@ def ensure_schema(pool=None) -> None:
             raise
         finally:
             pool.putconn(conn)
+
+
+def check_auth_rate_limit(client_key: str, path: str, limit: int) -> bool:
+    """Register an auth attempt atomically across API workers; return True if limited."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (client_key + ":" + path,))
+            cur.execute("""
+                DELETE FROM auth_rate_attempts
+                WHERE attempted_at <= NOW() - INTERVAL '60 seconds'
+            """)
+            cur.execute("""
+                SELECT count(*) FROM auth_rate_attempts
+                WHERE client_key = %s AND path = %s
+            """, (client_key, path))
+            if cur.fetchone()[0] >= limit:
+                return True
+            cur.execute("""
+                INSERT INTO auth_rate_attempts (client_key, path) VALUES (%s, %s)
+            """, (client_key, path))
+            return False
+
+
+def reserve_idempotency(subject: str, request_key: str, request_hash: str) -> tuple[str, dict | None]:
+    """Reserve a key across workers, or return its completed response."""
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                DELETE FROM idempotency_requests
+                WHERE response_status IS NOT NULL
+                  AND created_at < NOW() - INTERVAL '24 hours'
+            """)
+            cur.execute("""
+                INSERT INTO idempotency_requests (subject, request_key, request_hash)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (subject, request_key) DO NOTHING
+                RETURNING request_hash
+            """, (subject, request_key, request_hash))
+            if cur.fetchone() is not None:
+                return "new", None
+            cur.execute("""
+                SELECT request_hash, response_status, response_body, content_type
+                FROM idempotency_requests
+                WHERE subject = %s AND request_key = %s
+            """, (subject, request_key))
+            row = cur.fetchone()
+            if row is None:
+                raise RuntimeError("Reserva de idempotência desapareceu.")
+            if row[0] != request_hash:
+                return "conflict", None
+            if row[1] is None:
+                return "pending", None
+            return "replay", {
+                "status": row[1], "body": bytes(row[2] or b""), "content_type": row[3],
+            }
+
+
+def complete_idempotency(
+    subject: str, request_key: str, request_hash: str,
+    status: int, body: bytes, content_type: str | None,
+) -> None:
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                UPDATE idempotency_requests
+                SET response_status = %s, response_body = %s, content_type = %s
+                WHERE subject = %s AND request_key = %s AND request_hash = %s
+                  AND response_status IS NULL
+            """, (status, body, content_type, subject, request_key, request_hash))
+            if cur.rowcount != 1:
+                raise RuntimeError("Reserva de idempotência não pôde ser finalizada.")
 
 
 def create_user(username: str, password: str) -> dict:

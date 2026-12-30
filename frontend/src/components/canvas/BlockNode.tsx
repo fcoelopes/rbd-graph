@@ -1,4 +1,5 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Box } from "lucide-react";
 import { useResultsStore } from "../../store/results";
 import type { Block } from "../../types/api";
 import type { RbdFlowNode } from "../../utils/graph-to-flow";
@@ -12,19 +13,12 @@ export function BlockNode({ data, selected }: NodeProps<RbdFlowNode>) {
   return (
     <div className={`rbd-node block-node node-score-${tone} ${selected ? "selected" : ""}`}>
       <Handle type="target" position={Position.Left} />
-      <div className="node-title">{data.label}</div>
+      <div className="node-title" title={data.label}><Box size={16} aria-hidden="true" /><span>{data.label}</span></div>
       <div className="node-body">
-        <span>{data.subtitle}</span>
-        {metric ? (
-          <>
-            <strong>{metric.label} {formatPercent(metric.value)}</strong>
-          </>
-        ) : (
-          <>
-            <span>TTF {block ? block.ttf.length : 0}</span>
-            <span>Repair {block ? block.repair_times.length : 0}</span>
-          </>
-        )}
+        <strong className="node-value">{metric ? formatPercent(metric.value) : "—"}</strong>
+        <small className="node-detail">{metric
+          ? (metric.label === "A" ? "Disponibilidade" : "Confiabilidade")
+          : block?.ttf.length ? `${block.ttf.length} registros TTF` : "TTF pendente"}</small>
       </div>
       <Handle type="source" position={Position.Right} />
     </div>
@@ -35,7 +29,8 @@ function blockMetric(result: unknown, blockName: string) {
   const data = asRecord(result);
   const nr = asArray(data.blocks_nr).map(asRecord).find((item) => item.name === blockName);
   if (nr) {
-    const value = numberValue(nr.R_t) ?? 0;
+    const value = numberValue(nr.R_t);
+    if (value === null) return null;
     return {
       label: "R",
       value,
@@ -45,7 +40,8 @@ function blockMetric(result: unknown, blockName: string) {
   const repairable = asArray(data.blocks_r).map(asRecord).find((item) => item.name === blockName);
   if (repairable) {
     const metrics = asRecord(repairable.metrics);
-    const value = numberValue(metrics.availability) ?? 0;
+    const value = numberValue(metrics.availability);
+    if (value === null) return null;
     return {
       label: "A",
       value,

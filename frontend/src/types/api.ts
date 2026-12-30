@@ -38,6 +38,7 @@ export type Block = {
   feasibility: number;
   r_max: number;
   custo_pmm: number | null;
+  corrective_cost: number | null;
   codigo_bom: string | null;
   system: string;
 };
@@ -56,6 +57,7 @@ export type BlockCreatePayload = {
   feasibility?: number;
   r_max?: number;
   custo_pmm?: number | null;
+  corrective_cost?: number | null;
   codigo_bom?: string | null;
 };
 
@@ -74,6 +76,7 @@ export type GateCreatePayload = {
 
 export type CanvasPayload = {
   version: number;
+  interpretation?: "canvas" | "graph";
   nodes: Array<Record<string, unknown>>;
   edges: Array<Record<string, unknown>>;
   viewport: Record<string, unknown> | null;
@@ -88,6 +91,7 @@ export type TopologyGate = {
   name: string;
   type: "series" | "parallel" | "koon";
   k: number;
+  auto_series?: boolean;
   children: TopologyChild[];
 };
 

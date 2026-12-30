@@ -1,0 +1,14 @@
+interface:
+  display_name: RBD React Flow
+  short_description: Crie diagramas de confiabilidade no estilo do RBD Studio
+  default_prompt: Use $rbd-react-flow para construir um diagrama de confiabilidade
+    interativo no estilo do RBD Studio.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

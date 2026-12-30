@@ -8,7 +8,8 @@ import { getErrorMessage } from "../api/client";
 import { useAuthStore } from "../store/auth";
 import { useResultsStore } from "../store/results";
 import { logout as revokeSession } from "../api/auth";
-import type { BlockCreatePayload, Gate, System } from "../types/api";
+import type { System } from "../types/api";
+import { equipmentTemplates, type EquipmentTemplate } from "../data/equipment-templates";
 
 export function Dashboard() {
   const navigate = useNavigate();
@@ -18,6 +19,9 @@ export function Dashboard() {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isCreating, setIsCreating] = useState(false);
+  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [newSystemName, setNewSystemName] = useState("");
+  const [createError, setCreateError] = useState("");
   const [templateCreating, setTemplateCreating] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -36,19 +40,29 @@ export function Dashboard() {
 
   async function handleCreateEmptySystem() {
     if (isCreating) return;
-    const name = nextSystemName("RBD", systems);
-    setError("");
+    const name = newSystemName.trim();
+    if (!name) {
+      setCreateError("Informe o nome do sistema.");
+      return;
+    }
+    if (name.includes("/")) {
+      setCreateError("O nome do sistema não pode conter '/'.");
+      return;
+    }
+    if (systems.some((system) => system.name === name)) {
+      setCreateError(`O sistema '${name}' já existe.`);
+      return;
+    }
+    setCreateError("");
     setIsCreating(true);
     try {
       const created = await createSystem(name);
-      setSystems((items) => {
-        const withoutDuplicate = items.filter((item) => item.name !== created.name);
-        return [...withoutDuplicate, created].sort((a, b) => a.name.localeCompare(b.name));
-      });
+      setSystems((items) => [...items, created].sort((a, b) => a.name.localeCompare(b.name)));
+      setIsCreateDialogOpen(false);
       clearResults();
       navigate(`/systems/${encodeURIComponent(created.name)}`);
     } catch (err) {
-      setError(getErrorMessage(err));
+      setCreateError(getErrorMessage(err));
     } finally {
       setIsCreating(false);
     }
@@ -100,6 +114,7 @@ export function Dashboard() {
     }
   }
 
+
   useEffect(() => {
     void loadSystems();
   }, []);
@@ -125,21 +140,32 @@ export function Dashboard() {
           <p className="eyebrow">novo estudo</p>
           <h2>Sistema RBD vazio</h2>
         </div>
-        <button type="button" className="primary-action" onClick={() => void handleCreateEmptySystem()} disabled={isCreating}>
-          {isCreating ? "Criando..." : "Criar sistema RBD"}
-        </button>
+        <div className="dashboard-command-actions">
+          <button
+            type="button"
+            className="primary-action"
+            onClick={() => {
+              setNewSystemName("");
+              setCreateError("");
+              setIsCreateDialogOpen(true);
+            }}
+          >
+            Criar sistema RBD
+          </button>
+        </div>
       </section>
 
-      <section className="template-strip" aria-label="Templates de equipamentos">
+      <section className="template-strip" aria-label="Templates de equipamentos e topologias">
         <div>
           <p className="eyebrow">templates</p>
-          <h2>Exemplos de equipamentos</h2>
+          <h2>Exemplos de equipamentos e topologias</h2>
         </div>
         <div className="template-actions">
           {equipmentTemplates.map((template) => (
             <button
               type="button"
               key={template.id}
+              title={template.description}
               onClick={() => void handleCreateTemplate(template)}
               disabled={templateCreating !== null}
             >
@@ -148,6 +174,53 @@ export function Dashboard() {
           ))}
         </div>
       </section>
+
+      {isCreateDialogOpen && (
+        <div className="dialog-backdrop">
+          <form
+            className="parameter-dialog create-system-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-system-title"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreateEmptySystem();
+            }}
+          >
+            <div className="parameter-dialog-header">
+              <div>
+                <p className="eyebrow">novo estudo</p>
+                <h2 id="create-system-title">Criar sistema RBD</h2>
+              </div>
+              <button type="button" aria-label="Fechar" onClick={() => setIsCreateDialogOpen(false)} disabled={isCreating}>×</button>
+            </div>
+            <label className="create-system-field" htmlFor="new-system-name">
+              Nome do sistema
+              <input
+                id="new-system-name"
+                value={newSystemName}
+                onChange={(event) => {
+                  setNewSystemName(event.target.value);
+                  setCreateError("");
+                }}
+                placeholder="Ex.: Sistema de bombeamento"
+                autoComplete="off"
+                autoFocus
+                disabled={isCreating}
+                aria-invalid={Boolean(createError)}
+                aria-describedby={createError ? "create-system-error" : undefined}
+              />
+            </label>
+            {createError && <p id="create-system-error" className="form-error" role="alert">{createError}</p>}
+            <div className="parameter-dialog-actions">
+              <button type="button" onClick={() => setIsCreateDialogOpen(false)} disabled={isCreating}>Cancelar</button>
+              <button type="submit" className="primary-action" disabled={isCreating}>
+                {isCreating ? "Criando..." : "Criar e abrir canvas"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {error && <p className="form-error">{error}</p>}
       {isLoading ? <p className="muted">Carregando sistemas...</p> : null}
@@ -206,103 +279,6 @@ export function Dashboard() {
   );
 }
 
-type EquipmentTemplate = {
-  id: string;
-  label: string;
-  systemPrefix: string;
-  rootGate: GateSpec;
-  gates: GateSpec[];
-  blocks: Array<BlockCreatePayload & { gate: string }>;
-  gateLinks: Array<{ gate: string; target: string }>;
-};
-
-type GateSpec = {
-  name: string;
-  type: Gate["type"];
-  k?: number;
-};
-
-const equipmentTemplates: EquipmentTemplate[] = [
-  {
-    id: "motor-pump",
-    label: "Moto-bomba",
-    systemPrefix: "TPL_MOTOBOMBA",
-    rootGate: { name: "SISTEMA_MOTOBOMBA", type: "series" },
-    gates: [
-      { name: "ACIONAMENTO", type: "series" },
-      { name: "TRANSMISSAO", type: "series" },
-      { name: "BOMBA_CENTRIFUGA", type: "series" },
-      { name: "VEDACAO_LUBRIFICACAO", type: "series" },
-    ],
-    gateLinks: [
-      { gate: "ACIONAMENTO", target: "SISTEMA_MOTOBOMBA" },
-      { gate: "TRANSMISSAO", target: "SISTEMA_MOTOBOMBA" },
-      { gate: "BOMBA_CENTRIFUGA", target: "SISTEMA_MOTOBOMBA" },
-      { gate: "VEDACAO_LUBRIFICACAO", target: "SISTEMA_MOTOBOMBA" },
-    ],
-    blocks: [
-      block("MOTOR_ELETRICO", "ACIONAMENTO", [6200, 7100, 8300, 9400, 10100, 11800]),
-      block("PAINEL_PARTIDA_INVERSOR", "ACIONAMENTO", [5400, 6900, 7600, 8800, 9700, 10900]),
-      block("ACOPLAMENTO_ELASTICO", "TRANSMISSAO", [8200, 9100, 10400, 11900, 13100, 15000]),
-      block("ALINHAMENTO_BASE", "TRANSMISSAO", [9300, 11200, 12800, 14000, 15800, 17100]),
-      block("CARCACA_VOLUTA", "BOMBA_CENTRIFUGA", [18000, 21000, 24000, 27000, 31000, 35000]),
-      block("ROTOR_IMPULSOR", "BOMBA_CENTRIFUGA", [7600, 8400, 9800, 11200, 12600, 14500]),
-      block("MANCAIS_BOMBA", "BOMBA_CENTRIFUGA", [5200, 6100, 7200, 8400, 9600, 10800]),
-      block("SELO_MECANICO", "VEDACAO_LUBRIFICACAO", [2600, 3100, 3700, 4500, 5200, 6100]),
-      block("SISTEMA_LUBRIFICACAO", "VEDACAO_LUBRIFICACAO", [4800, 5700, 6800, 7900, 9300, 10600]),
-    ],
-  },
-  {
-    id: "compressor",
-    label: "Compressor",
-    systemPrefix: "TPL_COMPRESSOR",
-    rootGate: { name: "SISTEMA_COMPRESSOR", type: "series" },
-    gates: [
-      { name: "ACIONAMENTO_COMPRESSOR", type: "series" },
-      { name: "TREM_COMPRESSAO", type: "series" },
-      { name: "VALVULAS_PROCESSO", type: "series" },
-      { name: "AUXILIARES", type: "series" },
-      { name: "PROTECOES_CONTROLE", type: "series" },
-    ],
-    gateLinks: [
-      { gate: "ACIONAMENTO_COMPRESSOR", target: "SISTEMA_COMPRESSOR" },
-      { gate: "TREM_COMPRESSAO", target: "SISTEMA_COMPRESSOR" },
-      { gate: "VALVULAS_PROCESSO", target: "SISTEMA_COMPRESSOR" },
-      { gate: "AUXILIARES", target: "SISTEMA_COMPRESSOR" },
-      { gate: "PROTECOES_CONTROLE", target: "SISTEMA_COMPRESSOR" },
-    ],
-    blocks: [
-      block("MOTOR_PRINCIPAL", "ACIONAMENTO_COMPRESSOR", [6800, 7900, 9100, 10300, 11600, 13200]),
-      block("ACOPLAMENTO_REDUTOR", "ACIONAMENTO_COMPRESSOR", [7400, 8800, 9900, 11200, 13000, 14900]),
-      block("CILINDRO_COMPRESSAO", "TREM_COMPRESSAO", [9000, 10500, 12400, 14100, 16000, 18300]),
-      block("PISTAO_ANEIS", "TREM_COMPRESSAO", [4300, 5200, 6100, 7300, 8600, 9800]),
-      block("MANCAIS_VIRABREQUIM", "TREM_COMPRESSAO", [6100, 7200, 8400, 9900, 11400, 13100]),
-      block("VALVULA_SUCCAO", "VALVULAS_PROCESSO", [3500, 4200, 5100, 6200, 7400, 8600]),
-      block("VALVULA_DESCARGA", "VALVULAS_PROCESSO", [3300, 4100, 4900, 5900, 7000, 8300]),
-      block("SISTEMA_LUBRIFICACAO", "AUXILIARES", [4800, 5600, 6900, 8100, 9400, 11100]),
-      block("SISTEMA_RESFRIAMENTO", "AUXILIARES", [5200, 6300, 7600, 8800, 10200, 11900]),
-      block("PRESSOSTATOS_TRANSMISSORES", "PROTECOES_CONTROLE", [5800, 6800, 7900, 9300, 10800, 12400]),
-      block("PAINEL_CONTROLE_INTERTRAVAS", "PROTECOES_CONTROLE", [6400, 7600, 9000, 10500, 12100, 14000]),
-    ],
-  },
-];
-
-function block(name: string, gate: string, ttf: number[]): BlockCreatePayload & { gate: string } {
-  return {
-    name,
-    gate,
-    model_type: "non_repairable",
-    ttf,
-    suspended: [],
-    repairable: false,
-    repair_times: [],
-    repair_policy: "perfect_repair",
-    repair_effectiveness_q: 0,
-    feasibility: 0.5,
-    r_max: 1,
-  };
-}
-
 async function buildTemplateSystem(system: string, template: EquipmentTemplate) {
   await createGate(system, template.rootGate);
   await connectGateToSystem(system, template.rootGate.name);
@@ -311,11 +287,11 @@ async function buildTemplateSystem(system: string, template: EquipmentTemplate) 
     await createGate(system, gate);
   }
   for (const link of template.gateLinks) {
-    await connectGateToGate(system, link.gate, link.target);
+    await connectGateToGate(system, link.gate, link.target, link.position);
   }
-  for (const { gate, ...payload } of template.blocks) {
+  for (const { gate, position, ...payload } of template.blocks) {
     const created = await createBlock(system, payload);
-    await connectBlockToGate(system, created.name, gate);
+    await connectBlockToGate(system, created.name, gate, position);
   }
 }
 

@@ -261,6 +261,7 @@ def test_system_canvas_returns_default_layout(monkeypatch):
     assert response.status_code == 200
     assert response.json() == {
         "version": 1,
+        "interpretation": "canvas",
         "nodes": [],
         "edges": [],
         "viewport": None,
@@ -306,7 +307,7 @@ def test_delete_gate_endpoint_removes_existing_gate(monkeypatch):
     assert deleted == {"system": "S1", "gate": "G1"}
 
 
-def test_delete_gate_query_removes_descendant_blocks_and_gates(monkeypatch):
+def test_delete_gate_query_preserves_descendant_blocks_and_gates(monkeypatch):
     captured = {}
 
     class FakeSession:
@@ -324,14 +325,134 @@ def test_delete_gate_query_removes_descendant_blocks_and_gates(monkeypatch):
 
     db.delete_gate("S1", "G1")
 
-    assert "[:INPUT*1..]->(g)" in captured["query"]
-    assert "child_blocks" in captured["query"]
-    assert "child_gates" in captured["query"]
-    assert "FailureMode" in captured["query"]
-    assert "HAS_SNAPSHOT" in captured["query"]
-    assert "DETACH DELETE b" in captured["query"]
-    assert "DETACH DELETE cg" in captured["query"]
+    assert "MATCH (g:Gate {name: $name, system: $system})" in captured["query"]
+    assert "DETACH DELETE g" in captured["query"]
+    assert "desc" not in captured["query"]
+    assert "Block" not in captured["query"]
+    assert "FailureMode" not in captured["query"]
     assert captured["params"] == {"name": "G1", "system": "S1"}
+
+
+def test_parallel_branch_endpoint_wraps_existing_gate(monkeypatch):
+    captured = {}
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: system == "S1")
+    monkeypatch.setattr(
+        "rbd.main.db.wrap_gate_in_parallel",
+        lambda system, gate, parallel, branch: captured.update(
+            system=system, gate=gate, parallel=parallel, branch=branch
+        ),
+    )
+
+    response = TestClient(app).post("/systems/S1/gates/G1/parallel-branch", json={
+        "parallel_gate": "PAR_01", "series_gate": "SERIE_02",
+    })
+
+    assert response.status_code == 201
+    assert response.json() == {"parallel_gate": "PAR_01", "series_gate": "SERIE_02"}
+    assert captured == {"system": "S1", "gate": "G1", "parallel": "PAR_01", "branch": "SERIE_02"}
+
+
+def test_parallel_with_existing_gate_endpoint(monkeypatch):
+    captured = {}
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: system == "S1")
+    monkeypatch.setattr(
+        "rbd.main.db.place_existing_gates_in_parallel",
+        lambda system, gate, other, parallel: captured.update(
+            system=system, gate=gate, other=other, parallel=parallel
+        ),
+    )
+
+    response = TestClient(app).post("/systems/S1/gates/G1/parallel-with", json={
+        "parallel_gate": "PAR_01", "other_gate": "G2",
+    })
+
+    assert response.status_code == 201
+    assert response.json() == {"parallel_gate": "PAR_01", "other_gate": "G2"}
+    assert captured == {"system": "S1", "gate": "G1", "other": "G2", "parallel": "PAR_01"}
+
+
+def test_parallel_with_existing_gate_rejects_same_gate(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    response = TestClient(app).post("/systems/S1/gates/G1/parallel-with", json={
+        "parallel_gate": "PAR_01", "other_gate": "G1",
+    })
+    assert response.status_code == 422
+
+
+def test_parallel_branch_db_keeps_existing_gate_and_its_inputs(monkeypatch):
+    statements = []
+
+    class FakeResult:
+        def __init__(self, count=0):
+            self.count = count
+
+        def single(self):
+            return {"n": self.count}
+
+        def consume(self):
+            return None
+
+    class FakeTransaction:
+        def run(self, query, **params):
+            statements.append((query, params))
+            if "RETURN count(src) AS n" in query or "RETURN count(rel) AS n" in query:
+                return FakeResult(1)
+            return FakeResult()
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def execute_write(self, work):
+            return work(FakeTransaction())
+
+    monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
+    db.wrap_gate_in_parallel("S1", "G1", "PAR_01", "SERIE_02")
+
+    query, params = statements[-1]
+    assert "CREATE (src)-[:INPUT]->(parallel)" in query
+    assert "CREATE (branch)-[:INPUT]->(parallel)" in query
+    assert "CREATE (parallel)-[:INPUT]->(parent)" in query
+    assert "DELETE old" in query
+    assert "DETACH DELETE" not in query
+    assert "Block" not in query
+    assert params == {"system": "S1", "source": "G1", "parallel_gate": "PAR_01", "series_gate": "SERIE_02"}
+
+
+def test_parallel_branch_requires_single_connected_output(monkeypatch):
+    writes = []
+
+    class FakeResult:
+        def __init__(self, count):
+            self.count = count
+
+        def single(self):
+            return {"n": self.count}
+
+    class FakeTransaction:
+        def run(self, query, **params):
+            writes.append(query)
+            if "RETURN count(src) AS n" in query:
+                return FakeResult(1)
+            return FakeResult(0)
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def execute_write(self, work):
+            return work(FakeTransaction())
+
+    monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
+    with pytest.raises(ValueError, match="exatamente uma saída"):
+        db.wrap_gate_in_parallel("S1", "G1", "PAR_01", "SERIE_02")
+    assert not any("CREATE (parallel:Gate" in query for query in writes)
 
 
 def test_update_gate_endpoint_updates_type_and_k(monkeypatch):
@@ -353,6 +474,102 @@ def test_update_gate_endpoint_updates_type_and_k(monkeypatch):
     assert response.json()["name"] == "G2"
     assert response.json()["k"] == 2
     assert captured == {"system": "S1", "gate": "G1", "type": "koon", "k": 2, "new_name": "G2"}
+
+
+def test_changing_gate_type_recomputes_canvas_equations_without_changing_blocks(monkeypatch):
+    from math import prod
+
+    def block(name, times):
+        return {
+            "kind": "block", "name": name, "model_type": "non_repairable",
+            "repairable": False, "ttf": times, "suspended": [],
+            "feasibility": 0.5, "r_max": 1.0,
+        }
+
+    raw = {
+        "root_gate": {"name": "G2", "type": "series", "k": 1},
+        "gates": {
+            "G": {
+                "name": "G", "type": "series", "k": 1,
+                "children": [
+                    block("B1", [400, 500, 600, 700, 800, 900]),
+                    block("B2", [700, 800, 900, 1000, 1100, 1200]),
+                    block("B3", [1000, 1100, 1200, 1300, 1400, 1500]),
+                ],
+            },
+            "G2": {
+                "name": "G2", "type": "series", "k": 1,
+                "children": [
+                    {"kind": "gate", "name": "G"},
+                    block("B4", [1600, 1700, 1800, 1900, 2000, 2100]),
+                ],
+            },
+        },
+    }
+    canvas = {"nodes": [
+        {"id": "gate:G", "position": {"x": 0, "y": 0},
+         "data": {"entityType": "gate", "label": "G"}},
+        {"id": "gate:G2", "position": {"x": 500, "y": 0},
+         "data": {"entityType": "gate", "label": "G2"}},
+        *[
+            {"id": f"block:B{i}", "parentId": "gate:G",
+             "position": {"x": i * 100, "y": 0},
+             "data": {"entityType": "block", "label": f"B{i}"}}
+            for i in range(1, 4)
+        ],
+        {"id": "block:B4", "parentId": "gate:G2",
+         "position": {"x": 0, "y": 0},
+         "data": {"entityType": "block", "label": "B4"}},
+    ], "edges": [{"source": "gate:G", "target": "gate:G2"}]}
+
+    monkeypatch.setattr("rbd.main._auth_required", lambda: False)
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: system == "S1")
+    monkeypatch.setattr("rbd.main.db.gate_exists", lambda system, gate: system == "S1" and gate == "G")
+    monkeypatch.setattr("rbd.main.db.load_graph", lambda system: raw)
+    monkeypatch.setattr("rbd.main.db.get_canvas", lambda system: canvas)
+
+    def update_gate(system, gate, gate_type, k, new_name=None):
+        raw["gates"][gate]["type"] = gate_type
+        raw["gates"][gate]["k"] = k
+        return {"name": gate, "type": gate_type, "k": k, "system": system}
+
+    monkeypatch.setattr("rbd.main.db.update_gate", update_gate)
+    client = TestClient(app)
+
+    def summarize():
+        response = client.get("/systems/S1/summary", params={"t": 400})
+        assert response.status_code == 200
+        result = response.json()
+        gates = {gate["name"]: gate for gate in result["root"]["children"]}
+        block_r = {block["name"]: block["R_t"] for gate in gates.values() for block in gate["blocks"]}
+        return result, gates["G"], block_r
+
+    series, series_gate, block_r = summarize()
+    r1, r2, r3 = (block_r[f"B{i}"] for i in range(1, 4))
+    assert series_gate["gate_type"] == "series"
+    assert series_gate["R_t"] == pytest.approx(r1 * r2 * r3)
+    assert series["R_sistema"] == pytest.approx(series_gate["R_t"] * block_r["B4"])
+
+    response = client.patch("/systems/S1/gates/G", json={"type": "parallel", "k": 1})
+    assert response.status_code == 200
+    parallel, parallel_gate, parallel_block_r = summarize()
+    assert parallel_block_r == pytest.approx(block_r)
+    assert parallel_gate["gate_type"] == "parallel"
+    assert parallel_gate["R_t"] == pytest.approx(1 - prod(1 - r for r in (r1, r2, r3)))
+    assert parallel["R_sistema"] == pytest.approx(parallel_gate["R_t"] * block_r["B4"])
+
+    response = client.patch("/systems/S1/gates/G", json={"type": "koon", "k": 2})
+    assert response.status_code == 200
+    koon, koon_gate, koon_block_r = summarize()
+    assert koon_block_r == pytest.approx(block_r)
+    assert koon_gate["gate_type"] == "koon"
+    expected_koon = (
+        r1 * r2 * (1 - r3) + r1 * (1 - r2) * r3
+        + (1 - r1) * r2 * r3 + r1 * r2 * r3
+    )
+    assert koon_gate["R_t"] == pytest.approx(expected_koon)
+    assert koon["R_sistema"] == pytest.approx(koon_gate["R_t"] * block_r["B4"])
+    assert series_gate["R_t"] < koon_gate["R_t"] < parallel_gate["R_t"]
 
 
 def test_system_canvas_save_roundtrip(monkeypatch):
@@ -385,8 +602,9 @@ def test_system_canvas_save_roundtrip(monkeypatch):
     response = client.put("/systems/S1/canvas", json=payload)
 
     assert response.status_code == 200
-    assert response.json() == payload
-    assert saved == {"system": "S1", "canvas": payload}
+    expected = {**payload, "interpretation": "canvas"}
+    assert response.json() == expected
+    assert saved == {"system": "S1", "canvas": expected}
 
 
 def test_system_canvas_requires_existing_system(monkeypatch):
@@ -795,15 +1013,18 @@ def test_system_queries_only_consider_active_systems(monkeypatch):
     assert exists_params["name"] == "S1"
 
 
-def test_authenticated_system_queries_include_legacy_unowned_systems(monkeypatch):
+def test_authenticated_system_queries_require_matching_owner(monkeypatch):
     captured = []
 
     class FakeResult:
+        def __init__(self, rows):
+            self.rows = rows
+
         def __iter__(self):
-            return iter([])
+            return iter(self.rows)
 
         def single(self):
-            return {"n": 1}
+            return self.rows[0]
 
     class FakeSession:
         def __enter__(self):
@@ -814,20 +1035,85 @@ def test_authenticated_system_queries_include_legacy_unowned_systems(monkeypatch
 
         def run(self, query, **params):
             captured.append((query, params))
-            return FakeResult()
+            if "RETURN count(sys) AS n" in query:
+                owner = {"OWNED": "alice", "LEGACY": None, "FOREIGN": "bob"}[params["name"]]
+                return FakeResult([{"n": int(owner == params["owner"])}])
+            systems = [
+                {"id": "1", "name": "OWNED", "owner": "alice"},
+                {"id": "2", "name": "LEGACY", "owner": None},
+                {"id": "3", "name": "FOREIGN", "owner": "bob"},
+            ]
+            rows = [{"id": item["id"], "name": item["name"]} for item in systems
+                    if params["owner"] is None or item["owner"] == params["owner"]]
+            return FakeResult(rows)
 
     monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
 
-    db.list_systems("alice")
-    assert db.system_owned_by("TESTE", "alice") is True
+    assert db.list_systems("alice") == [{"id": "1", "name": "OWNED"}]
+    assert db.system_owned_by("OWNED", "alice") is True
+    assert db.system_owned_by("LEGACY", "alice") is False
+    assert db.system_owned_by("FOREIGN", "alice") is False
+    assert len(db.list_systems()) == 3
 
     list_query, list_params = captured[0]
     owned_query, owned_params = captured[1]
-
-    assert "s.owner = $owner OR s.owner IS NULL" in list_query
+    assert "($owner IS NULL OR s.owner = $owner)" in list_query
+    assert "s.owner IS NULL" not in list_query
     assert list_params["owner"] == "alice"
-    assert "sys.owner = $owner OR sys.owner IS NULL" in owned_query
-    assert owned_params == {"name": "TESTE", "owner": "alice"}
+    assert "AND sys.owner = $owner" in owned_query
+    assert "sys.owner IS NULL" not in owned_query
+    assert owned_params == {"name": "OWNED", "owner": "alice"}
+
+
+def test_graph_expansion_rejects_legacy_or_foreign_child(monkeypatch):
+    root = {"root_gate": {"name": "G", "type": "OR", "k": 1},
+            "gates": {"G": {"name": "G", "type": "OR", "k": 1,
+                            "children": [{"kind": "system", "name": "CHILD"}]}}}
+    child = {"root_gate": {"name": "C", "type": "OR", "k": 1},
+             "gates": {"C": {"name": "C", "type": "OR", "k": 1, "children": []}}}
+    owners = {"ROOT": "alice", "CHILD": None}
+    loaded = []
+    queries = []
+
+    class FakeResult:
+        def __init__(self, count):
+            self.count = count
+
+        def single(self):
+            return {"n": self.count}
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def run(self, query, **params):
+            queries.append(query)
+            parent_owner = owners[params["parent"]]
+            child_owner = owners[params["child"]]
+            return FakeResult(int(parent_owner is None or child_owner == parent_owner))
+
+    def fake_load_single(session, name):
+        loaded.append(name)
+        return root if name == "ROOT" else child
+
+    monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
+    monkeypatch.setattr("rbd.db._load_single", fake_load_single)
+
+    for child_owner in (None, "bob"):
+        owners["CHILD"] = child_owner
+        loaded.clear()
+        with pytest.raises(ValueError, match="não pertence ao proprietário"):
+            db.load_graph("ROOT")
+        assert loaded == ["ROOT"]
+
+    owners["CHILD"] = "alice"
+    loaded.clear()
+    assert "CHILD/C" in db.load_graph("ROOT")["gates"]
+    assert loaded == ["ROOT", "CHILD"]
+    assert "child.owner = parent.owner" in queries[-1]
 
 
 def test_block_append_ttf_cli_calls_patch_endpoint(monkeypatch):
@@ -2089,3 +2375,134 @@ def test_cli_report_saves_default_pdf_under_reports(monkeypatch, tmp_path):
     )
 
     assert (tmp_path / "reports" / "S1_t1000.pdf").read_bytes().startswith(b"%PDF")
+
+
+def test_failure_mode_create_returns_suspensions(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db.failure_mode_exists", lambda system, block, name: False)
+    captured = {}
+    monkeypatch.setattr(
+        "rbd.main.db.create_failure_mode",
+        lambda system, block, name, ttf, suspended: captured.update(
+            system=system, block=block, name=name, ttf=ttf, suspended=suspended
+        ),
+    )
+
+    response = TestClient(app).post("/systems/S1/blocks/B1/modes", json={
+        "name": "Rolamento", "ttf": [400, 400], "suspended": [1000, 1000, 1000],
+    })
+
+    assert response.status_code == 201
+    assert response.json()["suspended"] == [1000, 1000, 1000]
+    assert captured["ttf"] == [400, 400]
+    assert captured["suspended"] == [1000, 1000, 1000]
+
+
+def test_failure_mode_update_replaces_named_observations(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db.failure_mode_exists", lambda system, block, name: name == "Antigo")
+    captured = {}
+
+    def update(system, block, mode, new_name, ttf, suspended):
+        captured.update(system=system, block=block, mode=mode, new_name=new_name,
+                        ttf=ttf, suspended=suspended)
+        return {"name": new_name, "ttf": ttf, "suspended": suspended,
+                "block": block, "system": system}
+
+    monkeypatch.setattr("rbd.main.db.update_failure_mode", update)
+    response = TestClient(app).patch("/systems/S1/blocks/B1/modes/Antigo", json={
+        "name": "Vazamento", "ttf": [400, 600], "suspended": [1000],
+    })
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "Vazamento"
+    assert response.json()["suspended"] == [1000]
+    assert captured == {"system": "S1", "block": "B1", "mode": "Antigo",
+                        "new_name": "Vazamento", "ttf": [400, 600], "suspended": [1000]}
+
+
+def test_failure_mode_update_rejects_duplicate_name(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db.failure_mode_exists", lambda system, block, name: True)
+    response = TestClient(app).patch("/systems/S1/blocks/B1/modes/Antigo", json={
+        "name": "Existente", "ttf": [400], "suspended": [],
+    })
+    assert response.status_code == 409
+
+
+def test_failure_mode_update_rejects_invalid_observations(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    client = TestClient(app)
+    for payload in [
+        {"name": "Vazamento", "ttf": [], "suspended": []},
+        {"name": "Vazamento", "ttf": [400], "suspended": [0]},
+        {"name": " ", "ttf": [400], "suspended": []},
+    ]:
+        response = client.patch("/systems/S1/blocks/B1/modes/Antigo", json=payload)
+        assert response.status_code == 422
+
+
+def test_update_failure_mode_clears_prior_after_replacing_data(monkeypatch):
+    captured = {}
+
+    class FakeResult:
+        def single(self):
+            return {"name": "Novo", "ttf": [400.0], "suspended": [1000.0],
+                    "block": "B1", "system": "S1"}
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def run(self, query, **params):
+            captured.update(query=query, params=params)
+            return FakeResult()
+
+    monkeypatch.setattr("rbd.db.session", lambda: FakeSession())
+    updated = db.update_failure_mode("S1", "B1", "Antigo", "Novo", [400.0], [1000.0])
+    assert updated["name"] == "Novo"
+    assert captured["params"]["suspended"] == [1000.0]
+    assert "fm.prior_params = null" in captured["query"]
+
+
+def test_append_block_suspended_route_preserves_existing_observations(monkeypatch):
+    appended = {}
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{
+        "name": "B1", "model_type": "non_repairable", "suspended": [500.0],
+    }])
+
+    def fake_append(system, block, suspended):
+        appended.update({"system": system, "block": block, "suspended": suspended})
+        return {
+            "name": block, "model_type": "non_repairable", "ttf": [100.0, 200.0],
+            "suspended": [500.0, *suspended], "repairable": False,
+            "repair_times": [], "feasibility": 0.5, "r_max": 1.0,
+            "custo_pmm": None, "codigo_bom": None, "system": system,
+        }
+
+    monkeypatch.setattr("rbd.main.db.append_block_suspended", fake_append)
+    client = TestClient(app)
+    response = client.patch("/systems/S1/blocks/B1/suspended", json={"suspended": [1000.0, 1000.0]})
+    assert response.status_code == 200
+    assert appended == {"system": "S1", "block": "B1", "suspended": [1000.0, 1000.0]}
+    assert response.json()["suspended"] == [500.0, 1000.0, 1000.0]
+    assert response.json()["ttf"] == [100.0, 200.0]
+
+
+def test_append_block_suspended_rejects_invalid_and_repairable_data(monkeypatch):
+    monkeypatch.setattr("rbd.main.db.system_exists", lambda system: True)
+    monkeypatch.setattr("rbd.main.db.block_exists", lambda system, block: True)
+    monkeypatch.setattr("rbd.main.db.list_blocks", lambda system: [{
+        "name": "B1", "model_type": "repairable_crow",
+    }])
+    client = TestClient(app)
+    assert client.patch("/systems/S1/blocks/B1/suspended", json={"suspended": [0]}).status_code == 422
+    assert client.patch("/systems/S1/blocks/B1/suspended", json={"suspended": [1000]}).status_code == 400

@@ -9,15 +9,19 @@ type GatePropertiesProps = {
   inputCount: number;
   onSaved: (gate: Gate) => void;
   onDelete: (gate: Gate) => void;
+  onWrapParallel: (gate: Gate, otherGateName: string | null) => void;
+  availableSeriesGates: string[];
+  disabled?: boolean;
 };
 
-export function GateProperties({ system, gate, inputCount, onSaved, onDelete }: GatePropertiesProps) {
+export function GateProperties({ system, gate, inputCount, onSaved, onDelete, onWrapParallel, availableSeriesGates, disabled = false }: GatePropertiesProps) {
   const [name, setName] = useState(gate.name);
   const [type, setType] = useState<Gate["type"]>(gate.type);
   const [k, setK] = useState(String(gate.k));
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [parallelPartner, setParallelPartner] = useState("");
 
   useEffect(() => {
     setName(gate.name);
@@ -25,6 +29,7 @@ export function GateProperties({ system, gate, inputCount, onSaved, onDelete }: 
     setK(String(gate.k));
     setError("");
     setStatus("");
+    setParallelPartner("");
   }, [gate]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -54,7 +59,7 @@ export function GateProperties({ system, gate, inputCount, onSaved, onDelete }: 
     try {
       const updated = await updateGate(system, gate.name, { name: nextName, type, k: type === "koon" ? parsedK : 1 });
       onSaved(updated);
-      setStatus("Gate atualizado.");
+      setStatus("Gate atualizado. Execute uma análise para ver os novos resultados.");
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -69,7 +74,7 @@ export function GateProperties({ system, gate, inputCount, onSaved, onDelete }: 
           <span className="panel-kicker">gate selecionado</span>
           <h3>{gate.name}</h3>
         </div>
-        <button type="button" className="danger-action" onClick={() => onDelete(gate)}>
+        <button type="button" className="danger-action" disabled={disabled || isSaving} onClick={() => onDelete(gate)}>
           Excluir
         </button>
       </div>
@@ -108,10 +113,23 @@ export function GateProperties({ system, gate, inputCount, onSaved, onDelete }: 
         {type === "koon" ? <p className="muted small">n e calculado pelos blocos e subsistemas deste gate.</p> : null}
         {error ? <p className="form-error">{error}</p> : null}
         {status && !error ? <p className="status-message">{status}</p> : null}
-        <button type="submit" className="primary-action" disabled={isSaving}>
+        <button type="submit" className="primary-action" disabled={disabled || isSaving}>
           Salvar gate
         </button>
       </form>
+      <div className="gate-parallel-action">
+        <label>
+          <span>Outro ramo em paralelo</span>
+          <select value={parallelPartner} onChange={(event) => setParallelPartner(event.target.value)} disabled={disabled || isSaving}>
+            <option value="">Criar novo gate série</option>
+            {availableSeriesGates.map((name) => <option key={name} value={name}>{name} (existente)</option>)}
+          </select>
+        </label>
+        <button type="button" className="secondary-action" disabled={disabled || isSaving} onClick={() => onWrapParallel(gate, parallelPartner || null)}>
+          Colocar gates em paralelo
+        </button>
+        <p className="muted small">Preserva os componentes dos gates. Gates existentes devem ser irmãos ou estar soltos.</p>
+      </div>
     </section>
   );
 }

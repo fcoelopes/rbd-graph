@@ -69,6 +69,19 @@ def _dist_short(dist_str: str) -> str:
     return s
 
 
+def _distribution_lines(dist_str: str) -> list[str]:
+    """Organiza nome e parâmetros do ajuste em duas linhas legíveis."""
+    label = _dist_short(dist_str)
+    if "(" in label and label.endswith(")"):
+        name, raw_params = label.split("(", 1)
+        params = [part.strip() for part in raw_params[:-1].split(",") if part.strip()]
+        if len(params) == 1:
+            return [name.strip(), params[0]]
+        if len(params) == 2:
+            return [f"{name.strip()} {params[0]}", params[1]]
+    return _wrap_two_lines(label, max_len=18)
+
+
 def _wrap_two_lines(text: str, max_len: int = 22) -> list[str]:
     """Quebra um texto em até duas linhas para uso dentro do bloco."""
     s = " ".join(text.split())
@@ -306,18 +319,19 @@ def _render_block(node: LayoutNode, lines: list[str], t: float) -> None:
     )
 
     # Distribuição dentro do retângulo, com quebra em até duas linhas
-    dist_label = _dist_short(node.dist_str) if node.dist_str else "—"
-    dist_lines = [escape(part) for part in _wrap_two_lines(dist_label, max_len=26)]
+    dist_lines = _distribution_lines(node.dist_str) if node.dist_str else ["—"]
     if len(dist_lines) == 1:
         dist_y_positions = [y + h/2 + 4]
     else:
-        dist_y_positions = [y + h/2 - 4, y + h/2 + 10]
+        dist_y_positions = [y + h/2 - 5, y + h/2 + 12]
 
     for part, yy in zip(dist_lines, dist_y_positions):
+        # SVG usa fonte proporcional no PDF; ajuste proporcional evita texto fora do box.
+        font_size = min(12.0, (w - 16) / max(len(part) * 0.65, 1))
         lines.append(
             f'<text x="{mx:.1f}" y="{yy:.1f}" '
-            f'text-anchor="middle" font-family="\'IBM Plex Mono\', monospace" '
-            f'font-size="12" font-weight="600" fill="#4a5568">{part}</text>'
+            f'text-anchor="middle" font-family="Arial, Helvetica, sans-serif" '
+            f'font-size="{font_size:.1f}" font-weight="600" fill="#4a5568">{escape(part)}</text>'
         )
 
     # Métricas abaixo do retângulo
@@ -704,13 +718,10 @@ def generate_rbd_svg_from_canvas(
 
 
 def raw_ordered_by_canvas(raw: dict, canvas: dict) -> dict | None:
-    """Monta uma visão lógica limpa seguindo a ordem visual dos gates no canvas.
+    """Interpreta uma cadeia de gates conectados no canvas como estágios em série.
 
-    O canvas usa gates como contêineres encadeados horizontalmente. No grafo de
-    cálculo, uma ligação gate->gate aparece como entrada de outro gate, o que é
-    correto para o motor, mas não representa bem a intenção visual do editor no
-    relatório. Esta rotina preserva os blocos locais de cada gate e ordena os
-    gates como uma cadeia em série para o SVG.
+    Mantém os blocos locais de cada gate. Se as ligações entre gates não formarem
+    uma única cadeia, preserva a topologia do grafo ao retornar None.
     """
     nodes = [node for node in (canvas.get("nodes") or []) if isinstance(node, dict)]
     if not nodes:
@@ -724,11 +735,64 @@ def raw_ordered_by_canvas(raw: dict, canvas: dict) -> dict | None:
     if not gate_nodes:
         return None
 
-    gate_nodes.sort(key=lambda node: (_node_pos(node)[0], _node_pos(node)[1], _node_label(node)))
-    gate_order = [str(node.get("id", "")).split(":", 1)[1] for node in gate_nodes]
-    gate_order = [name for name in gate_order if name in raw_gates]
-    if not gate_order:
+    if any(str(node.get("parentId") or "").startswith("gate:") for node in gate_nodes):
         return None
+
+    # Um bloco pode estar ligado a um gate por uma aresta visual e permanecer
+    # fora da sua moldura. Nesse caso a árvore do grafo é a fonte do cálculo:
+    # a reconstrução por parentId descartaria o bloco silenciosamente.
+    canvas_blocks = {
+        str(node.get("id")): node for node in nodes
+        if _node_entity_type(node) == "block"
+    }
+    for gate_name, gate in raw_gates.items():
+        for child in gate.get("children", []):
+            if child.get("kind") != "block":
+                continue
+            block_node = canvas_blocks.get(f"block:{child.get('name')}")
+            if block_node and block_node.get("parentId") != f"gate:{gate_name}":
+                return None
+
+    gate_names = {
+        str(node.get("id", "")).split(":", 1)[1]
+        for node in gate_nodes
+        if str(node.get("id", "")).split(":", 1)[1] in raw_gates
+    }
+    if not gate_names:
+        return None
+
+    if len(gate_names) == 1:
+        gate_order = list(gate_names)
+    else:
+        successors: dict[str, str] = {}
+        predecessors: dict[str, str] = {}
+        for edge in canvas.get("edges") or []:
+            if not isinstance(edge, dict):
+                continue
+            source_id, target_id = str(edge.get("source") or ""), str(edge.get("target") or "")
+            if not source_id.startswith("gate:") or not target_id.startswith("gate:"):
+                continue
+            source, target = source_id[5:], target_id[5:]
+            if source not in gate_names or target not in gate_names:
+                continue
+            if source == target or (source in successors and successors[source] != target) or (target in predecessors and predecessors[target] != source):
+                return None
+            successors[source] = target
+            predecessors[target] = source
+        if len(successors) != len(gate_names) - 1:
+            return None
+        starts = gate_names - predecessors.keys()
+        if len(starts) != 1:
+            return None
+        gate_order = []
+        current = next(iter(starts))
+        while current not in gate_order:
+            gate_order.append(current)
+            current = successors.get(current)
+            if current is None:
+                break
+        if len(gate_order) != len(gate_names):
+            return None
 
     raw_blocks_by_name: dict[str, dict] = {}
     raw_systems_by_name: dict[str, dict] = {}

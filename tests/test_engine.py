@@ -881,3 +881,43 @@ class TestFailureModes:
         b_direto.dist = Distribution("exponential", {"lambda_": λ}, aicc=0.0)
 
         assert abs(b_com_modo.R(t) - b_direto.R(t)) < 1e-10
+
+
+def test_component_life_curves_follow_fitted_reliability_and_hazard(monkeypatch):
+    from rbd import engine
+
+    weibull = make_weibull_block("W", beta=2.0, eta=1000.0)
+    exponential = make_exp_block("E", lambda_=0.002)
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: make_gate("series", [weibull, exponential]))
+
+    result = engine.calc("S", {}, t=500.0)
+    curves = {block.name: block.life_curve for block in result.blocks_nr}
+
+    for curve in curves.values():
+        assert len(curve) == 81
+        assert curve[0][0] == 0.0
+        assert curve[40][0] == pytest.approx(500.0)
+
+    assert curves["W"][40][1] == pytest.approx(math.exp(-0.25))
+    assert curves["W"][40][2] == pytest.approx(0.001)
+    assert curves["E"][40][1] == pytest.approx(math.exp(-1))
+    assert curves["E"][40][2] == pytest.approx(0.002)
+
+
+def test_repairable_life_curve_uses_conditional_mission_reliability(monkeypatch):
+    from rbd import engine
+
+    block = RepairableBlockNode(
+        name="R", ttf=[100.0, 150.0], repair_times=[5.0, 7.0],
+        model=CrowAMSAA(lambda_=0.001, beta=1.5),
+    )
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: make_gate("series", [block]))
+
+    result = engine.calc("S", {}, t=100.0)
+    curve = result.blocks_r[0].life_curve
+    age = sum(block.ttf)
+    assert curve[0] == pytest.approx((0.0, 1.0, block.model.intensity(age)))
+    end = curve[-1][0]
+    expected_failures = block.model.expected_failures(age + end) - block.model.expected_failures(age)
+    assert curve[-1][1] == pytest.approx(math.exp(-expected_failures))
+    assert curve[-1][2] == pytest.approx(block.model.intensity(age + end))

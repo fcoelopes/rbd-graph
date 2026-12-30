@@ -7,6 +7,7 @@ import os
 import stat
 import sys
 import json
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -110,6 +111,8 @@ def _exclusive_aliases(first: str | None, second: str | None, first_name: str, s
 
 def _request(method: str, path: str, *, timeout: float, headers: dict | None = None, **kwargs) -> httpx.Response:
     request_headers = dict(headers or {})
+    if method.upper() in {"POST", "PUT", "PATCH", "DELETE"} and path.startswith("/systems"):
+        request_headers.setdefault("Idempotency-Key", os.getenv("RBD_IDEMPOTENCY_KEY") or uuid.uuid4().hex)
     token = _auth_token()
     if token:
         request_headers.setdefault("Authorization", f"Bearer {token}")
@@ -280,7 +283,7 @@ def system_rename(
 
 @system_app.command("topology")
 def system_topology(
-    system: str = typer.Argument(..., help="Nome do sistema"),
+    system: str = typer.Argument(..., help="Nome do sistema", envvar="RBD_SYSTEM"),
     raw: bool = typer.Option(False, "--raw", help="Imprime o JSON bruto expandido"),
 ):
     """Mostra a topologia expandida que será enviada ao motor RBD/RAM."""
@@ -321,7 +324,7 @@ def system_topology(
 @system_app.command("connect")
 def system_connect(
     child:  str = typer.Argument(..., help="Sistema filho/subsistema"),
-    system: str = typer.Option(..., "--system", "-s", help="Sistema maior/pai"),
+    system: str = typer.Option(..., "--system", "-s", help="Sistema maior/pai", envvar="RBD_SYSTEM"),
     gate:   str = typer.Option(..., "--gate",   "-g", help="Gate destino no sistema maior"),
 ):
     """Conecta um sistema salvo como entrada de um gate de outro sistema."""
@@ -336,7 +339,7 @@ def system_connect(
 @block_app.command("add")
 def block_add(
     name:         str            = typer.Argument(..., help="Nome do bloco"),
-    system:       str            = typer.Option(...,   "--system",       "-s"),
+    system:       str            = typer.Option(...,   "--system",       "-s", envvar="RBD_SYSTEM"),
     model_type:   Optional[str]  = typer.Option(None,  "--model",              help="non_repairable | replaceable | failure_modes | repairable_crow | repairable_failure_modes"),
     failure_process: Optional[str] = typer.Option(None, "--failure-process", help="fitted_lifetime | competing_modes | crow_amsaa"),
     repair_process:  Optional[str] = typer.Option(None, "--repair-process",  help="none | replacement | fitted_ttr | fixed_mttr | fallback_1h"),
@@ -433,7 +436,7 @@ def block_add(
 
 
 @block_app.command("list")
-def block_list(system: str = typer.Option(..., "--system", "-s")):
+def block_list(system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM")):
     """Lista blocos de um sistema."""
     data = _req("GET", f"/systems/{system}/blocks")
     if not data:
@@ -457,7 +460,7 @@ def block_list(system: str = typer.Option(..., "--system", "-s")):
 @block_app.command("update")
 def block_update(
     block: str = typer.Argument(..., help="Nome atual do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
     name: Optional[str] = typer.Option(None, "--name", "-n", help="Novo nome"),
     model_type: Optional[str] = typer.Option(None, "--model", help="Novo tipo de modelo"),
     ttf: Optional[str] = typer.Option(None, "--ttf", "-t", help="Substitui TTFs por esta lista"),
@@ -492,6 +495,7 @@ def block_update(
         "feasibility": current.get("feasibility", 0.5),
         "r_max": current.get("r_max", 1.0),
         "custo_pmm": current.get("custo_pmm"),
+        "corrective_cost": current.get("corrective_cost"),
         "codigo_bom": current.get("codigo_bom"),
     }
     updates = {
@@ -520,7 +524,7 @@ def block_update(
 @block_app.command("delete")
 def block_delete(
     block: str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
 ):
     """Remove um bloco, seus modos e snapshots."""
     typer.confirm(f"Remover bloco '{block}' do sistema '{system}'?", abort=True)
@@ -531,7 +535,7 @@ def block_delete(
 @block_app.command("append-ttf")
 def block_append_ttf(
     block:  str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
     ttf:    str = typer.Option(..., "--ttf", "-t", help="Novos TTFs separados por vírgula"),
 ):
     """Acrescenta novos TTFs ao histórico direto de um bloco."""
@@ -551,7 +555,7 @@ def block_append_ttf(
 @block_app.command("update-cost")
 def block_update_cost(
     block:      str            = typer.Argument(..., help="Nome do bloco"),
-    system:     str            = typer.Option(...,   "--system",     "-s"),
+    system:     str            = typer.Option(...,   "--system",     "-s", envvar="RBD_SYSTEM"),
     custo_pmm:  float          = typer.Option(...,   "--custo-pmm",  help="Novo custo PMM (R$)"),
     codigo_bom: Optional[str]  = typer.Option(None,  "--codigo-bom", help="Código no BOM"),
 ):
@@ -645,7 +649,7 @@ def _run_feasibility_questionnaire(block_name: str) -> tuple[float, dict]:
 @block_app.command("update-feasibility")
 def block_update_feasibility(
     block:       str            = typer.Argument(..., help="Nome do bloco"),
-    system:      str            = typer.Option(...,   "--system", "-s"),
+    system:      str            = typer.Option(...,   "--system", "-s", envvar="RBD_SYSTEM"),
     value:       Optional[float]= typer.Option(None,  "--value",  "-v",
                                   help="Valor direto de feasibility [0, 1). "
                                        "Se omitido, inicia o questionário de ancoragem."),
@@ -697,7 +701,7 @@ def block_update_feasibility(
 @block_app.command("history")
 def block_history(
     block:  str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
 ):
     """Lista histórico de snapshots de confiabilidade de um bloco."""
     data = _req("GET", f"/systems/{system}/blocks/{block}/history")
@@ -738,7 +742,7 @@ def block_history(
 @block_app.command("connect")
 def block_connect(
     block:  str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
     gate:   str = typer.Option(..., "--gate",   "-g", help="Gate destino"),
 ):
     """Conecta bloco a um gate."""
@@ -746,10 +750,25 @@ def block_connect(
     console.print(f"[green]✓ Bloco '{block}' → Gate '{gate}'.[/green]")
 
 
+@block_app.command("append-suspended")
+def block_append_suspended(
+    block: str = typer.Argument(..., help="Nome do bloco"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
+    suspended: str = typer.Option(..., "--suspended", help="Novas suspensões separadas por vírgula"),
+):
+    """Acrescenta tempos censurados ao histórico direto de um bloco."""
+    values = _parse_float_csv(suspended, "Suspensões")
+    data = _req("PATCH", f"/systems/{system}/blocks/{block}/suspended", json={"suspended": values})
+    console.print(
+        f"[green]✓ {len(values)} suspensão(ões) adicionada(s) ao bloco '{block}'. "
+        f"Total: {len(data['suspended'])} registros.[/green]"
+    )
+
+
 @block_app.command("mode-add")
 def mode_add(
     block:     str           = typer.Argument(..., help="Nome do bloco"),
-    system:    str           = typer.Option(...,  "--system",    "-s"),
+    system:    str           = typer.Option(...,  "--system",    "-s", envvar="RBD_SYSTEM"),
     name:      str           = typer.Option(...,  "--name",      "-n", help="Nome do modo de falha"),
     ttf:       str           = typer.Option(...,  "--ttf",       "-t", help="TTFs separados por vírgula"),
     suspended: Optional[str] = typer.Option(None, "--suspended",       help="Tempos right-censored separados por vírgula"),
@@ -767,7 +786,7 @@ def mode_add(
 @block_app.command("mode-list")
 def mode_list(
     block:  str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
 ):
     """Lista modos de falha de um bloco."""
     data = _req("GET", f"/systems/{system}/blocks/{block}/modes")
@@ -786,7 +805,7 @@ def mode_list(
 @block_app.command("mode-delete")
 def mode_delete(
     block:  str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
     name:   str = typer.Option(..., "--name", "-n", help="Nome do modo de falha"),
 ):
     """Remove um modo de falha de um bloco."""
@@ -798,7 +817,7 @@ def mode_delete(
 @block_app.command("mode-append")
 def mode_append(
     block:  str = typer.Argument(..., help="Nome do bloco"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
     name:   str = typer.Option(..., "--name",   "-n", help="Nome do modo de falha"),
     ttf:    str = typer.Option(..., "--ttf",    "-t", help="Novos TTFs separados por vírgula"),
 ):
@@ -818,7 +837,7 @@ def mode_append(
 @gate_app.command("add")
 def gate_add(
     name:   str = typer.Argument(..., help="Nome do gate"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
     type_:  str = typer.Option(..., "--type",   "-t", help="series | parallel | koon"),
     k:      int = typer.Option(1,   "--k",            help="k (apenas para koon)"),
 ):
@@ -832,7 +851,7 @@ def gate_add(
 
 
 @gate_app.command("list")
-def gate_list(system: str = typer.Option(..., "--system", "-s")):
+def gate_list(system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM")):
     """Lista gates de um sistema."""
     data = _req("GET", f"/systems/{system}/gates")
     if not data:
@@ -848,7 +867,7 @@ def gate_list(system: str = typer.Option(..., "--system", "-s")):
 @gate_app.command("update")
 def gate_update(
     gate: str = typer.Argument(..., help="Nome atual do gate"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
     name: Optional[str] = typer.Option(None, "--name", "-n", help="Novo nome"),
     type_: Optional[str] = typer.Option(None, "--type", "-t", help="series | parallel | koon"),
     k: Optional[int] = typer.Option(None, "--k", help="k para koon"),
@@ -875,7 +894,7 @@ def gate_update(
 @gate_app.command("delete")
 def gate_delete(
     gate: str = typer.Argument(..., help="Nome do gate"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
 ):
     """Remove um gate e seus descendentes internos."""
     typer.confirm(f"Remover gate '{gate}' e seus descendentes no sistema '{system}'?", abort=True)
@@ -886,7 +905,7 @@ def gate_delete(
 @gate_app.command("root")
 def gate_root(
     gate: str = typer.Argument(..., help="Gate que representa a raiz do sistema"),
-    system: str = typer.Option(..., "--system", "-s"),
+    system: str = typer.Option(..., "--system", "-s", envvar="RBD_SYSTEM"),
 ):
     """Define um gate como raiz do próprio sistema."""
     _req("POST", f"/systems/{system}/gates/{gate}/connect", json={"target": system, "target_type": "system"})
@@ -896,7 +915,7 @@ def gate_root(
 @gate_app.command("connect")
 def gate_connect(
     gate:        str = typer.Argument(..., help="Gate origem"),
-    system:      str = typer.Option(...,    "--system",      "-s"),
+    system:      str = typer.Option(...,    "--system",      "-s", envvar="RBD_SYSTEM"),
     to:          str = typer.Option(...,    "--to",                help="Nome do destino (gate ou sistema)"),
     target_type: str = typer.Option("gate", "--target-type", "-T", help="gate | system"),
 ):
@@ -935,7 +954,7 @@ def _bar(r: float, width: int = 25) -> str:
 @analyze_app.command("calc")
 @app.command(hidden=True)
 def calc(
-    system: str           = typer.Argument(...,  help="Nome do sistema"),
+    system: str           = typer.Argument(...,  help="Nome do sistema", envvar="RBD_SYSTEM"),
     t:      float         = typer.Option(...,    "--t",     help="Instante t para R(t)"),
     bx:     float         = typer.Option(10.0,   "--bx",    help="Percentil Bx (ex: 10 para B10, 5 para B5)"),
     curve:  Optional[str] = typer.Option(None,   "--curve", help="Instantes adicionais ex: 500,1000,3000"),
@@ -1071,7 +1090,7 @@ def calc(
 @analyze_app.command("summary")
 @app.command(hidden=True)
 def summary(
-    system: str   = typer.Argument(...,       help="Nome do estudo/sistema"),
+    system: str   = typer.Argument(...,       help="Nome do estudo/sistema", envvar="RBD_SYSTEM"),
     t:      float = typer.Option(..., "--t",  help="Instante t para R(t)"),
 ):
     """Visão hierárquica do sistema por equipamento."""
@@ -1112,7 +1131,7 @@ def summary(
 @analyze_app.command("criteria")
 @app.command(hidden=True)
 def criteria(
-    system: str   = typer.Argument(...,        help="Nome do sistema"),
+    system: str   = typer.Argument(...,        help="Nome do sistema", envvar="RBD_SYSTEM"),
     t:      float = typer.Option(...,  "--t",  help="Instante t para avaliação"),
     bx:     float = typer.Option(10.0, "--bx", help="Percentil Bx"),
 ):
@@ -1164,7 +1183,7 @@ def criteria(
 @allocate_app.command("optimize")
 @app.command(hidden=True)
 def optimize(
-    system:   str   = typer.Argument(...,        help="Nome do sistema"),
+    system:   str   = typer.Argument(...,        help="Nome do sistema", envvar="RBD_SYSTEM"),
     t:        float = typer.Option(...,  "--t",  help="Instante t para análise"),
     r_target: float = typer.Option(...,  "--target", help="Meta de confiabilidade do sistema (ex: 0.95)"),
 ):
@@ -1236,7 +1255,7 @@ def _render_bocpd(system: str, block: str, metric: str, data: dict) -> None:
 
 @app.command(hidden=True)
 def bocpd(
-    system:        str   = typer.Argument(...,                   help="Nome do sistema"),
+    system:        str   = typer.Argument(...,                   help="Nome do sistema", envvar="RBD_SYSTEM"),
     block:         str   = typer.Option(...,  "--block",  "-b",  help="Nome do bloco"),
     metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
                                         help="criticality_importance | birnbaum_importance | R_componente | mttf | beta_crow | ttf"),
@@ -1251,7 +1270,7 @@ def bocpd(
 @block_app.command("bocpd")
 def block_bocpd(
     block:         str   = typer.Argument(...,                   help="Nome do bloco"),
-    system:        str   = typer.Option(...,  "--system", "-s",  help="Nome do sistema"),
+    system:        str   = typer.Option(...,  "--system", "-s",  help="Nome do sistema", envvar="RBD_SYSTEM"),
     metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
                                         help="criticality_importance | birnbaum_importance | R_componente | mttf | beta_crow | ttf"),
     hazard_lambda: float = typer.Option(50.0, "--lambda",        help="Duração esperada do run (nº observações)"),
@@ -1265,7 +1284,7 @@ def block_bocpd(
 @analyze_app.command("importance-curve")
 @app.command("importance-curve", hidden=True)
 def importance_curve_cmd(
-    system:   str = typer.Argument(...,            help="Nome do sistema"),
+    system:   str = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
     n_points: int = typer.Option(50, "--n-points", help="Número de pontos na curva"),
 ):
     """Curva de importância IB(t) e CI(t) ao longo do tempo."""
@@ -1301,7 +1320,7 @@ def importance_curve_cmd(
 @allocate_app.command("arinc")
 @app.command(hidden=True)
 def arinc(
-    system:      str   = typer.Argument(...,            help="Nome do sistema"),
+    system:      str   = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
     t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
     mtbf_target: float = typer.Option(...,  "--mtbf-target", help="MTBF alvo do sistema em horas (ex: 2000)"),
 ):
@@ -1315,6 +1334,7 @@ def arinc(
     console.print(f"  λ alvo sistema       = {data['lambda_system_req']:.4e} f/h")
     console.print(f"  MTBF histórico impl. = {data['mtbf_system_hist']:,.0f} h")
     console.print(f"  λ histórica sistema  = {data['lambda_system_hist']:.4e} f/h")
+    console.print(f"  R após alocação      = {data['R_system_allocated']:.4f}")
     console.print()
 
     t_arinc = Table(
@@ -1347,7 +1367,7 @@ def arinc(
 @allocate_app.command("arinc-ic")
 @app.command("arinc-ic", hidden=True)
 def arinc_ic(
-    system:      str   = typer.Argument(...,            help="Nome do sistema"),
+    system:      str   = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
     t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
     mtbf_target: float = typer.Option(...,  "--mtbf-target", help="MTBF alvo do sistema em horas (ex: 2000)"),
     f_max:       float = typer.Option(0.75, "--f-max",  help="Limiar de feasibility — blocos acima são excluídos (padrão 0.75)"),
@@ -1359,7 +1379,8 @@ def arinc_ic(
     console.rule(f"[bold cyan]Alocação ARINC-IC — {data['system']}  t={t}h[/bold cyan]")
 
     c_sys = _color(data["R_system"])
-    console.print(f"  R_sistema        = [{c_sys}]{data['R_system']:.4f}[/{c_sys}]")
+    console.print(f"  R_sistema atual  = [{c_sys}]{data['R_system']:.4f}[/{c_sys}]")
+    console.print(f"  R após alocação  = {data['R_system_allocated']:.4f}")
     console.print(f"  MTBF alvo sistema= {data['mtbf_system_req']:,.0f} h")
     console.print(f"  Limiar feasibility= {data['feasibility_threshold']}")
     console.print()
@@ -1435,7 +1456,7 @@ def arinc_ic(
 @ram_app.command("simulate")
 @app.command(hidden=True)
 def simulate(
-    system:     str   = typer.Argument(...,              help="Nome do sistema"),
+    system:     str   = typer.Argument(...,              help="Nome do sistema", envvar="RBD_SYSTEM"),
     T:          float = typer.Option(...,  "--T",        help="Horizonte de simulação em horas (ex: 8760 = 1 ano)"),
     n_sim:      int   = typer.Option(10_000, "--n-sim",  help="Número de iterações MCS (padrão 10.000)"),
     n_points:   int   = typer.Option(50,   "--n-points", help="Pontos nas curvas R(t) e A(t)"),
@@ -1556,7 +1577,7 @@ def simulate(
 @ram_app.command("diagram")
 @app.command(hidden=True)
 def diagram(
-    system: str            = typer.Argument(..., help="Nome do sistema"),
+    system: str            = typer.Argument(..., help="Nome do sistema", envvar="RBD_SYSTEM"),
     t:      float          = typer.Option(...,   "--t",      help="Instante t para métricas R(t)"),
     output: Optional[str]  = typer.Option(None,  "--output", "-o",
                              help="Arquivo de saída .svg (padrão: {system}_t{t}.svg)"),
@@ -1592,7 +1613,7 @@ def diagram(
 @ram_app.command("report")
 @app.command(hidden=True)
 def report(
-    system:      str            = typer.Argument(...,            help="Nome do sistema"),
+    system:      str            = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
     t:           float          = typer.Option(...,  "--t",      help="Instante t para avaliação"),
     mtbf_target: Optional[float]= typer.Option(None, "--mtbf-target", help="MTBF alvo para ARINC-IC (opcional)"),
     f_max:       float          = typer.Option(0.75, "--f-max",  help="Limiar feasibility ARINC-IC"),

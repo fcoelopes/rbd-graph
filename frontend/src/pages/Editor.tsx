@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { Activity, CheckCircle2, ChevronRight, FileDown, Home, PanelBottom, PanelLeft, PanelRight, Plus, Save, Settings2, Workflow, X } from "lucide-react";
 import {
   Background,
   Controls,
@@ -15,35 +16,51 @@ import {
   type Node,
   type NodeTypes,
 } from "@xyflow/react";
-import { connectBlockToGate, createBlock, deleteBlock, listBlocks } from "../api/blocks";
+import { appendBlockSuspended, appendBlockTTF, connectBlockToGate, createBlock, deleteBlock, listBlocks, updateBlock } from "../api/blocks";
 import { getCanvas, saveCanvas } from "../api/canvas";
 import { getErrorMessage } from "../api/client";
-import { connectGateToGate, connectGateToSystem, createGate, deleteGate, insertGateAfter, listGates } from "../api/gates";
-import { downloadReport, getSummary, runCalc, runSimulation, type SimulationParams } from "../api/analysis";
+import { connectGateToGate, connectGateToSystem, createGate, createParallelBranch, deleteGate, insertGateAfter, listGates, parallelWithExistingGate } from "../api/gates";
+import { appendFailureModeTTF, createFailureMode, listFailureModes } from "../api/failureModes";
+import { downloadReport, getSummary, runArincIC, runCalc, runSimulation, runMaintenanceCost, type ArincICParams, type SimulationParams, type MaintenanceCostParams } from "../api/analysis";
 import { getTopology } from "../api/topology";
 import { connectSystemToGate } from "../api/system-composition";
-import { listSystems, updateSystem } from "../api/systems";
+import { createSystem, listSystems, updateSystem } from "../api/systems";
 import { BlockNode } from "../components/canvas/BlockNode";
 import { CanvasToolbar } from "../components/canvas/CanvasToolbar";
-import { GateFrameNode } from "../components/canvas/GateFrameNode";
+import { CommandConsole } from "../components/canvas/CommandConsole";
+import { PaneResizeHandle } from "../components/layout/PaneResizeHandle";
 import { GateNode } from "../components/canvas/GateNode";
 import { Palette, type PaletteItemKind } from "../components/canvas/Palette";
-import { SystemFrameNode } from "../components/canvas/SystemFrameNode";
 import { SystemRefNode } from "../components/canvas/SystemRefNode";
+import { ArincICDialog } from "../components/panels/ArincICDialog";
 import { BlockProperties } from "../components/panels/BlockProperties";
 import { GateProperties } from "../components/panels/GateProperties";
 import { ResultsPanel } from "../components/panels/ResultsPanel";
 import { RamSimulationDialog } from "../components/panels/RamSimulationDialog";
+import { MaintenanceCostDialog } from "../components/panels/MaintenanceCostDialog";
 import { useResultsStore } from "../store/results";
 import type { Block, Gate, System } from "../types/api";
 import { flowToCanvas } from "../utils/flow-to-canvas";
-import { graphToFlow, type RbdFlowNode, type RbdNodeData } from "../utils/graph-to-flow";
+import { graphToFlow, nextSeriesInsertionSource, type RbdFlowNode, type RbdNodeData } from "../utils/graph-to-flow";
+import type { RbdCommand } from "../utils/rbd-command";
+
+const DEFAULT_PROPERTIES_WIDTH = 280;
+const DEFAULT_CONSOLE_HEIGHT = 300;
+const MIN_PROPERTIES_WIDTH = 220;
+const MIN_CONSOLE_HEIGHT = 170;
+
+function readPaneSize(key: string, fallback: number, min: number, max: number) {
+  try {
+    const saved = Number(window.localStorage.getItem(key));
+    return Number.isFinite(saved) && saved >= min && saved <= max ? saved : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 const nodeTypes: NodeTypes = {
   block: BlockNode,
   gate: GateNode,
-  gateFrame: GateFrameNode,
-  systemFrame: SystemFrameNode,
   systemRef: SystemRefNode,
 };
 
@@ -61,7 +78,7 @@ function EditorContent() {
   const system = decodeURIComponent(id);
   const reactFlow = useReactFlow<RbdFlowNode, Edge>();
   const flowShellRef = useRef<HTMLDivElement | null>(null);
-  const { setResult, clear: clearResults } = useResultsStore();
+  const { setResult, clear: clearResults, lastResult, lastSystem } = useResultsStore();
   const analysisGenerationRef = useRef(0);
   const loadGenerationRef = useRef(0);
   const [nodes, setNodes, onNodesChange] = useNodesState<RbdFlowNode>([]);
@@ -71,12 +88,25 @@ function EditorContent() {
   const [status, setStatus] = useState("");
   const [topologyWarning, setTopologyWarning] = useState("");
   const [isBusy, setIsBusy] = useState(false);
-  const [analysisTime, setAnalysisTime] = useState("");
+  const [analysisTime, setAnalysisTime] = useState("8760");
+  const [canvasInterpretation, setCanvasInterpretation] = useState<"canvas" | "graph">("canvas");
   const [isPaletteOpen, setIsPaletteOpen] = useState(true);
+  const [isPaletteVisible, setIsPaletteVisible] = useState(false);
+  const [isRightPanelVisible, setIsRightPanelVisible] = useState(true);
   const [isRamDialogOpen, setIsRamDialogOpen] = useState(false);
+  const [isArincDialogOpen, setIsArincDialogOpen] = useState(false);
+  const [isMaintenanceDialogOpen, setIsMaintenanceDialogOpen] = useState(false);
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
+  const [isConsoleOpen, setIsConsoleOpen] = useState(false);
+  const [propertiesWidth, setPropertiesWidth] = useState(() => readPaneSize("rbd-studio-properties-width", DEFAULT_PROPERTIES_WIDTH, MIN_PROPERTIES_WIDTH, 560));
+  const [consoleHeight, setConsoleHeight] = useState(() => readPaneSize("rbd-studio-console-height", DEFAULT_CONSOLE_HEIGHT, MIN_CONSOLE_HEIGHT, 600));
+  const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const maxPropertiesWidth = viewportSize.width <= 760 ? 560 : Math.max(MIN_PROPERTIES_WIDTH, Math.min(560, viewportSize.width - 400));
+  const maxConsoleHeight = viewportSize.width <= 760 ? 600 : Math.max(MIN_CONSOLE_HEIGHT, Math.min(600, viewportSize.height - 64 - 240));
   const [saveSystemName, setSaveSystemName] = useState(system);
   const [lastRamParams, setLastRamParams] = useState<SimulationParams | null>(null);
+  const [lastArincParams, setLastArincParams] = useState<ArincICParams | null>(null);
+  const [lastMaintenanceParams, setLastMaintenanceParams] = useState<MaintenanceCostParams | null>(null);
   const [systemInsert, setSystemInsert] = useState<{
     position: { x: number; y: number };
     targetGateName: string | null;
@@ -89,15 +119,24 @@ function EditorContent() {
     : selectedNode?.data.raw;
   const selectedBlock = selectedNode?.data.entityType === "block" ? (selectedEntity as Block) : null;
   const selectedGate = selectedNode?.data.entityType === "gate" ? (selectedEntity as Gate) : null;
-  const selectedGateInputCount = selectedGate ? gateInputCount(selectedGate.name, nodes, edges) : 0;
+  const selectedGateInputCount = selectedGate ? selectedNode?.data.inputCount ?? gateInputCount(selectedGate.name, nodes, edges) : 0;
+  const selectedBlockNode = selectedBlock ? nodes.find((node) => node.id === `block:${selectedBlock.name}`) : null;
+  const selectedBlockGateName = selectedBlockNode?.data.parentGate ??
+    edges.find((edge) => edge.source === selectedBlockNode?.id && edge.target.startsWith("gate:"))?.target.slice(5) ?? null;
+  const availableGateNames = nodes
+    .filter((node) => node.data.entityType === "gate")
+    .map((node) => (node.data.raw as Gate).name)
+    .sort((a, b) => a.localeCompare(b));
   const canvasBlocks = nodes
     .filter((node) => node.data.entityType === "block")
     .map((node) => node.data.raw as Block);
+  const missionMetric = readMissionMetric(lastSystem === system ? lastResult : null);
 
   const loadEditor = useCallback(async () => {
     const generation = ++loadGenerationRef.current;
     setError("");
     setTopologyWarning("");
+    setStatus("");
     setIsBusy(true);
     try {
       let topologyWarningMessage = "";
@@ -116,7 +155,10 @@ function EditorContent() {
         topologyWarningMessage = "";
       }
       const flow = graphToFlow(system, blocks, gates, canvas, topology);
+      setCanvasInterpretation(canvas.interpretation ?? "canvas");
       setLastRamParams(null);
+      setLastArincParams(null);
+      setLastMaintenanceParams(null);
       setNodes(flow.nodes);
       setEdges(flow.edges);
       const savedViewport = canvas.version >= 3 ? readViewport(canvas.viewport) : null;
@@ -130,7 +172,6 @@ function EditorContent() {
         });
       }
       setTopologyWarning(topologyWarningMessage);
-      setStatus(isEmptySystem ? "Sistema RBD vazio criado." : "Sistema carregado.");
       return flow;
     } catch (err) {
       if (generation === loadGenerationRef.current) setError(getErrorMessage(err));
@@ -148,7 +189,7 @@ function EditorContent() {
       const created = await createBlock(system, {
         name: nextEntityName("BLK", nodes),
         model_type: "non_repairable",
-        ttf: [1000, 1200],
+        ttf: [],
         suspended: [],
         repairable: false,
         repair_times: [],
@@ -158,14 +199,18 @@ function EditorContent() {
         r_max: 1,
       });
       await connectBlockToGate(system, created.name, gate.name);
-      await loadEditor();
-      setStatus(`Bloco ${created.name} incluido em ${gate.name}.`);
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Bloco criado, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      setSelectedNode(flow.nodes.find((node) => node.id === `block:${created.name}`) ?? null);
+      setIsRightPanelVisible(true);
+      setStatus(`Bloco ${created.name} incluído em ${gate.name}. Informe os TTFs no painel lateral.`);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
       setIsBusy(false);
     }
-  }, [loadEditor, nodes, system]);
+  }, [canvasInterpretation, loadEditor, nodes, reactFlow, system]);
 
   const handleAddGateToSystem = useCallback(async (type: Gate["type"]) => {
     setError("");
@@ -173,38 +218,28 @@ function EditorContent() {
     setIsBusy(true);
     try {
       const existingGateCount = countGates(nodes);
-      const rootGateName = existingGateCount > 0
-        ? (await getTopology(system)).root_gate.name
+      const insertionSource = existingGateCount > 0
+        ? await getTopology(system, { expanded: false }).then(nextSeriesInsertionSource).catch((err) => {
+            if (isMissingRootGateWarning(getErrorMessage(err))) return null;
+            throw err;
+          })
         : null;
       const created = await createGate(system, {
         name: nextEntityName(gatePrefix(type), nodes),
         type,
         k: type === "koon" ? 2 : 1,
       });
-      const createdNode = gateFrameToNode(
-        created,
-        existingGateCount === 0
-          ? firstSystemChildPosition(nodes)
-          : nextGatePositionAfter(nodes.find((node) => node.id === `gate:${rootGateName}`), nodes.length),
-      );
-      placeNodeInSystem(createdNode, nodes.find((node) => node.type === "systemFrame" && node.data.entityType === "system"));
-      let nextEdges = edges;
-      if (rootGateName) {
-        await insertGateAfter(system, rootGateName, created.name);
-        nextEdges = addUniqueEdge(nextEdges, `gate:${rootGateName}`, createdNode.id);
+      if (insertionSource) {
+        await insertGateAfter(system, insertionSource, created.name);
       } else {
         await connectGateToSystem(system, created.name);
       }
-      const nextNodes = resizeSystemFrameToFit([...nodes, createdNode]);
-      setNodes(nextNodes);
-      setEdges(nextEdges);
-      await saveCanvas(
-        system,
-        flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport()),
-      );
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
       setStatus(
-        rootGateName
-          ? `Gate ${created.name} criado e conectado a ${rootGateName}.`
+        insertionSource
+          ? `Gate ${created.name} adicionado como próxima etapa em série após ${insertionSource}.`
           : `Gate ${created.name} criado como raiz do sistema.`,
       );
     } catch (err) {
@@ -212,7 +247,59 @@ function EditorContent() {
     } finally {
       setIsBusy(false);
     }
-  }, [edges, nodes, reactFlow, setEdges, setNodes, system]);
+  }, [canvasInterpretation, edges, loadEditor, nodes, reactFlow, setEdges, setNodes, system]);
+
+  const handleWrapGateInParallel = useCallback(async (sourceGate: Gate, otherGateName: string | null) => {
+    setError("");
+    setTopologyWarning("");
+    setIsBusy(true);
+    try {
+      const parallelName = nextEntityName("PAR", nodes);
+      const seriesName = otherGateName ?? nextEntityName("SERIE", nodes);
+      if (otherGateName) {
+        await parallelWithExistingGate(system, sourceGate.name, parallelName, otherGateName);
+      } else {
+        await createParallelBranch(system, sourceGate.name, parallelName, seriesName);
+      }
+      setSelectedNode(null);
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Ramos criados, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      setStatus(otherGateName
+        ? `${sourceGate.name} e ${seriesName} agora são ramos de ${parallelName}.`
+        : `${sourceGate.name} permanece com seus componentes em ${parallelName}. Adicione blocos ao novo ramo ${seriesName}.`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsBusy(false);
+    }
+  }, [canvasInterpretation, loadEditor, nodes, reactFlow, system]);
+
+  const handleAddGateToGate = useCallback(async (parentGate: Gate, type: Gate["type"]) => {
+    setError("");
+    setTopologyWarning("");
+    setIsBusy(true);
+    try {
+      if (parentGate.type !== "parallel" && parentGate.type !== "koon") {
+        throw new Error("Adicione ramos apenas dentro de gates paralelos ou k/n.");
+      }
+      const created = await createGate(system, {
+        name: nextEntityName(gatePrefix(type), nodes),
+        type,
+        k: type === "koon" ? 2 : 1,
+      });
+      await connectGateToGate(system, created.name, parentGate.name);
+      setSelectedNode(null);
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      setStatus(`Ramo ${created.name} adicionado a ${parentGate.name}. Adicione blocos dentro dele.`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsBusy(false);
+    }
+  }, [canvasInterpretation, loadEditor, nodes, reactFlow, system]);
 
   const handleAddGateFromGate = useCallback(async (sourceGate: Gate, type: Gate["type"]) => {
     setError("");
@@ -225,33 +312,30 @@ function EditorContent() {
         k: type === "koon" ? 2 : 1,
       });
       await insertGateAfter(system, sourceGate.name, created.name);
-      const sourceNode = nodes.find((node) => node.id === `gate:${sourceGate.name}`);
-      const createdNode = gateFrameToNode(
-        created,
-        nextGatePositionAfter(sourceNode, nodes.length),
-      );
-      placeNodeInSystem(createdNode, sourceNode?.parentId ? nodes.find((node) => node.id === sourceNode.parentId) : null);
-      const nextEdges = addUniqueEdge(edges, `gate:${sourceGate.name}`, createdNode.id);
-      const nextNodes = resizeSystemFrameToFit([...nodes, createdNode]);
-      setNodes(nextNodes);
-      setEdges(nextEdges);
-      await saveCanvas(
-        system,
-        flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport()),
-      );
-      setStatus(`Gate ${created.name} adicionado à saída de ${sourceGate.name}.`);
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      setStatus(`Gate ${created.name} adicionado como próxima etapa em série após ${sourceGate.name}.`);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
       setIsBusy(false);
     }
-  }, [edges, nodes, reactFlow, setEdges, setNodes, system]);
+  }, [canvasInterpretation, edges, loadEditor, nodes, reactFlow, setEdges, setNodes, system]);
+
+  useEffect(() => {
+    if (!status) return;
+    const timeout = window.setTimeout(() => setStatus(""), 4500);
+    return () => window.clearTimeout(timeout);
+  }, [status]);
 
   useEffect(() => {
     analysisGenerationRef.current += 1;
     clearResults();
     setSelectedNode(null);
-    setAnalysisTime("");
+    setAnalysisTime("8760");
+    setLastArincParams(null);
+    setLastMaintenanceParams(null);
     setSaveSystemName(system);
     setError("");
     setStatus("");
@@ -296,7 +380,7 @@ function EditorContent() {
     try {
       const savingNodes = nextName === system ? nodes : renameSystemFrameNodes(nodes, system, nextName);
       const viewport = reactFlow.getViewport();
-      const payload = flowToCanvas(savingNodes, edges, viewport);
+      const payload = flowToCanvas(savingNodes, edges, viewport, canvasInterpretation);
       if (nextName !== system) {
         await updateSystem(system, nextName);
       }
@@ -342,7 +426,7 @@ function EditorContent() {
         const created = await createBlock(system, {
           name: nextEntityName("BLK", nodes),
           model_type: "non_repairable",
-          ttf: [1000, 1200],
+          ttf: [],
           suspended: [],
           repairable: false,
           repair_times: [],
@@ -363,11 +447,18 @@ function EditorContent() {
         setNodes(nextNodes);
         setEdges(nextEdges);
         setSelectedNode(node);
-        await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport()));
+        setIsRightPanelVisible(true);
+        await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport(), canvasInterpretation));
+        if (targetGateName) {
+          const flow = await loadEditor();
+          if (!flow) throw new Error("Bloco criado, mas não foi possível atualizar o canvas.");
+          await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+          setSelectedNode(flow.nodes.find((item) => item.id === node.id) ?? node);
+        }
         setStatus(
           targetGateName
-            ? `Bloco ${created.name} criado e conectado a ${targetGateName}.`
-            : `Bloco ${created.name} criado. Conecte-o a um gate para calcular.`,
+            ? `Bloco ${created.name} conectado a ${targetGateName}. Informe os TTFs no painel lateral.`
+            : `Bloco ${created.name} criado. Informe os TTFs no painel lateral e conecte-o a um gate.`,
         );
         return;
       }
@@ -390,8 +481,10 @@ function EditorContent() {
       }
 
       setSelectedNode(node);
-      await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport()));
-      await loadEditor();
+      await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport(), canvasInterpretation));
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
       setStatus(
         existingGateCount === 0
           ? `Gate ${created.name} criado como raiz do sistema.`
@@ -433,7 +526,7 @@ function EditorContent() {
       setNodes(nextNodes);
       setEdges(nextEdges);
       setSystemInsert(null);
-      await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport()));
+      await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport(), canvasInterpretation));
       if (systemInsert.targetGateName) {
         await loadEditor();
       }
@@ -471,9 +564,32 @@ function EditorContent() {
       }
       const nextEdges = addUniqueEdge(edges, connection.source, connection.target);
       setEdges(nextEdges);
-      await saveCanvas(system, flowToCanvas(nodes, nextEdges, reactFlow.getViewport()));
-      await loadEditor();
+      await saveCanvas(system, flowToCanvas(nodes, nextEdges, reactFlow.getViewport(), canvasInterpretation));
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Conexão salva, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
       setStatus(`${source.name} conectado a ${target.name}.`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function handleConnectBlockToGate(gateName: string) {
+    if (!selectedBlock || !gateName || gateName === selectedBlockGateName) return;
+    setError("");
+    setTopologyWarning("");
+    setIsBusy(true);
+    try {
+      await saveCurrentCanvas();
+      await connectBlockToGate(system, selectedBlock.name, gateName);
+      const flow = await loadEditor();
+      if (!flow) throw new Error("Conexão salva, mas não foi possível atualizar o canvas.");
+      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      setSelectedNode(flow.nodes.find((node) => node.id === `block:${selectedBlock.name}`) ?? null);
+      clearResults();
+      setStatus(`${selectedBlock.name} conectado a ${gateName}.`);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -497,8 +613,8 @@ function EditorContent() {
   }
 
   async function handleDeleteGate(gate: Gate) {
-    if (!window.confirm(`Excluir o gate ${gate.name}? As conexoes desse gate tambem serao removidas.`)) return;
-    await deleteEntity(() => deleteGate(system, gate.name), `Gate ${gate.name} e seus componentes excluidos.`);
+    if (!window.confirm(`Excluir o gate ${gate.name}? Seus componentes serão mantidos no sistema, mas ficarão desconectados.`)) return;
+    await deleteEntity(() => deleteGate(system, gate.name), `Gate ${gate.name} excluído. Reconecte os componentes que ficaram soltos.`);
   }
 
   async function deleteEntity(action: () => Promise<void>, successMessage: string) {
@@ -510,7 +626,7 @@ function EditorContent() {
       setSelectedNode(null);
       const refreshed = await loadEditor();
       if (refreshed) {
-        await saveCanvas(system, flowToCanvas(refreshed.nodes, refreshed.edges, reactFlow.getViewport()));
+        await saveCanvas(system, flowToCanvas(refreshed.nodes, refreshed.edges, reactFlow.getViewport(), canvasInterpretation));
       }
       setStatus(successMessage);
     } catch (err) {
@@ -557,6 +673,28 @@ function EditorContent() {
     }
   }
 
+  async function handleArincIC(params: ArincICParams) {
+    setIsArincDialogOpen(false);
+    const completed = await runAnalysis("arinc-ic", params.t, () => runArincIC(system, params));
+    if (completed) {
+      setLastArincParams(params);
+      setAnalysisTime(String(params.t));
+      setSelectedNode(null);
+      setSystemInsert(null);
+    }
+  }
+
+  async function handleMaintenanceCost(params: MaintenanceCostParams) {
+    setIsMaintenanceDialogOpen(false);
+    const completed = await runAnalysis("maintenance-cost", params.max_interval, () => runMaintenanceCost(system, params));
+    if (completed) {
+      setLastMaintenanceParams(params);
+      setSelectedNode(null);
+      setSystemInsert(null);
+      setIsRightPanelVisible(true);
+    }
+  }
+
   async function handleReport() {
     const t = positiveNumber(analysisTime) || lastRamParams?.T_missao || getAnalysisTime();
     if (t === null) return;
@@ -564,13 +702,10 @@ function EditorContent() {
     setIsBusy(true);
     try {
       await saveCurrentCanvas();
-      const { blob, filename } = await downloadReport(system, t, lastRamParams ?? undefined);
+      const { blob, filename } = await downloadReport(system, t, lastRamParams ?? undefined, lastArincParams ?? undefined, lastMaintenanceParams ?? undefined);
       saveBlob(blob, filename);
-      setStatus(
-        lastRamParams
-          ? `Relatorio PDF com analise RAM gerado para t=${formatHours(t)}.`
-          : `Relatorio PDF gerado para t=${formatHours(t)}.`,
-      );
+      const analyses = [lastRamParams ? "RAM" : null, lastArincParams ? "ARINC-IC" : null, lastMaintenanceParams ? "custo de manutenção" : null].filter(Boolean).join(" + ");
+      setStatus(`Relatório PDF${analyses ? ` com ${analyses}` : ""} gerado para t=${formatHours(t)}.`);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -579,7 +714,224 @@ function EditorContent() {
   }
 
   async function saveCurrentCanvas() {
-    await saveCanvas(system, flowToCanvas(nodes, edges, reactFlow.getViewport()));
+    await saveCanvas(system, flowToCanvas(nodes, edges, reactFlow.getViewport(), canvasInterpretation));
+  }
+
+  async function executeCommand(command: RbdCommand): Promise<string> {
+    if (command.kind === "help" || command.kind === "clear") return "";
+    if (command.kind === "system-create") {
+      const created = await createSystem(command.name);
+      clearResults();
+      navigate("/systems/" + encodeURIComponent(created.name));
+      return "Sistema " + created.name + " criado e aberto.";
+    }
+    if (command.kind === "system-list") {
+      const systems = await listSystems();
+      return systems.length ? systems.map((item) => item.name).join("\n") : "Nenhum sistema cadastrado.";
+    }
+    if (command.kind === "system-topology") {
+      const topology = await getTopology(command.system, { expanded: false });
+      if (command.raw) return JSON.stringify(topology, null, 2);
+      const lines = ["Raiz: " + topology.root_gate.name];
+      const visited = new Set<string>();
+      function renderGate(name: string, depth: number) {
+        const gate = topology.gates[name];
+        if (!gate) return;
+        lines.push("  ".repeat(depth) + name + " [" + gate.type + (gate.type === "koon" ? " k=" + gate.k : "") + "]");
+        if (visited.has(name)) return;
+        visited.add(name);
+        for (const child of gate.children) {
+          if (child.kind === "gate") renderGate(child.name, depth + 1);
+          else lines.push("  ".repeat(depth + 1) + child.name + " [" + child.kind + "]");
+        }
+      }
+      renderGate(topology.root_gate.name, 0);
+      return lines.join("\n");
+    }
+    if (command.kind === "block-list") {
+      const blocks = await listBlocks(command.system);
+      return blocks.length ? blocks.map((block) => block.name + " [" + block.model_type + "] TTF/TBF=" + block.ttf.length).join("\n") : "Nenhum bloco cadastrado.";
+    }
+    if (command.kind === "gate-list") {
+      const gates = await listGates(command.system);
+      return gates.length ? gates.map((gate) => gate.name + " [" + gate.type + (gate.type === "koon" ? " k=" + gate.k : "") + "]").join("\n") : "Nenhum gate cadastrado.";
+    }
+    if (command.kind === "mode-list") {
+      const modes = await listFailureModes(command.system, command.block);
+      return modes.length ? modes.map((mode) => mode.name + " TTF=" + mode.ttf.length + " suspensões=" + mode.suspended.length).join("\n") : "Nenhum modo cadastrado.";
+    }
+    if (command.kind === "list") {
+      const [blocks, gates, topology] = await Promise.all([
+        listBlocks(system), listGates(system), getTopology(system, { expanded: false }).catch(() => null),
+      ]);
+      const gateLines = gates.map((gate) => {
+        const children = topology?.gates[gate.name]?.children.map((child) => child.name).join(", ") || "sem entradas";
+        return "  " + gate.name + " (" + gate.type + (gate.type === "koon" ? " k=" + gate.k : "") + "): " + children;
+      });
+      const blockLines = blocks.map((block) => "  " + block.name + " (" + block.model_type + ", " + block.ttf.length + " TTF/TBF)");
+      return ["Gates (" + gates.length + "):", ...gateLines, "Blocos (" + blocks.length + "):", ...blockLines].join("\n");
+    }
+
+    const targetSystem = "system" in command && command.system ? command.system : system;
+    if (targetSystem !== system) throw new Error("Abra o sistema " + targetSystem + " no editor para executar este comando.");
+    if (command.kind === "calc" || command.kind === "summary") {
+      setAnalysisTime(String(command.time));
+      const completed = command.kind === "calc"
+        ? await runAnalysis("calc", command.time, () => runCalc(system, command.time, command.bx ?? 10))
+        : await runAnalysis("summary", command.time, () => getSummary(system, command.time));
+      if (!completed) throw new Error("Análise não concluída. Consulte a mensagem do editor.");
+      return (command.kind === "calc" ? "Cálculo" : "Resumo") + " concluído para t=" + formatHours(command.time) + ".";
+    }
+
+    setError("");
+    setTopologyWarning("");
+    setIsBusy(true);
+    const dataOnlyBlockCommand = command.kind === "block-append-ttf" || command.kind === "block-append-suspended" || command.kind === "block-update-observations";
+    const commandInterpretation: "canvas" | "graph" =
+      dataOnlyBlockCommand || command.kind === "mode-append"
+        ? canvasInterpretation
+        : ("cliSyntax" in command && command.cliSyntax) || ("system" in command && Boolean(command.system))
+          ? "graph" : canvasInterpretation;
+    try {
+      let message = "";
+      if (command.kind === "gate") {
+        const gates = await listGates(system);
+        const previous = command.cliSyntax
+          ? null
+          : command.after || (gates.length ? (await getTopology(system, { expanded: false })).root_gate.name : null);
+        if (previous && !gates.some((gate) => gate.name === previous)) throw new Error("Gate " + previous + " não existe.");
+        if (!command.cliSyntax && !previous && gates.length) throw new Error("Há gates sem raiz. Informe after=<gate> para posicionar o novo gate.");
+        const created = await createGate(system, { name: command.name, type: command.gateType, k: command.k });
+        if (previous) await insertGateAfter(system, previous, created.name);
+        else if (!command.cliSyntax) await connectGateToSystem(system, created.name);
+        const sourceNode = previous ? nodes.find((node) => node.id === "gate:" + previous) : undefined;
+        const createdNode = gateToNode(
+          created,
+          previous ? nextGatePositionAfter(sourceNode, nodes.length) : firstSystemChildPosition(nodes),
+        );
+        const nextNodes = [...nodes, createdNode];
+        const nextEdges = previous ? addUniqueEdge(edges, "gate:" + previous, createdNode.id) : edges;
+        await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport(), commandInterpretation));
+        message = command.cliSyntax
+          ? "Gate " + created.name + " criado. Use rbd gate connect ou rbd gate root para ligá-lo."
+          : previous ? "Gate " + created.name + " inserido após " + previous + "." : "Gate " + created.name + " criado como raiz.";
+      } else if (command.kind === "block") {
+        if (command.gate && !(await listGates(system)).some((gate) => gate.name === command.gate)) throw new Error("Gate " + command.gate + " não existe.");
+        const created = await createBlock(system, {
+          name: command.name,
+          model_type: command.model,
+          ttf: command.ttf,
+          suspended: command.suspended,
+          repair_times: command.repairTimes,
+          repairable: command.repairable ?? command.model === "repairable_crow",
+          repair_policy: command.repairPolicy ?? "perfect_repair",
+          repair_effectiveness_q: command.cliSyntax ? command.q ?? null : 0,
+          failure_process: command.failureProcess,
+          repair_process: command.repairProcess,
+          feasibility: command.feasibility ?? 0.5,
+          r_max: command.rMax ?? 1,
+          custo_pmm: command.custoPmm,
+          codigo_bom: command.codigoBom,
+        });
+        if (command.gate) await connectBlockToGate(system, created.name, command.gate);
+        message = command.gate ? "Bloco " + created.name + " criado em " + command.gate + "." : "Bloco " + created.name + " criado. Use rbd block connect para ligá-lo a um gate.";
+      } else if (command.kind === "block-append-ttf" || command.kind === "block-append-suspended" || command.kind === "block-update-observations") {
+        const block = (await listBlocks(system)).find((item) => item.name === command.block);
+        if (!block) throw new Error("Bloco " + command.block + " não existe.");
+        if (block.model_type === "failure_modes" || block.model_type === "repairable_failure_modes") {
+          throw new Error("Este bloco usa modos de falha. Atualize os tempos de cada modo.");
+        }
+        if ((command.kind === "block-append-suspended" || (command.kind === "block-update-observations" && command.suspended))
+            && block.model_type === "repairable_crow") {
+          throw new Error("Bloco Crow-AMSAA não aceita suspensões.");
+        }
+        if (command.kind === "block-append-ttf") {
+          const updated = await appendBlockTTF(system, command.block, command.ttf);
+          message = command.ttf.length + " TTF(s) acrescentados a " + command.block + ". Total: " + updated.ttf.length + ".";
+        } else if (command.kind === "block-append-suspended") {
+          const updated = await appendBlockSuspended(system, command.block, command.suspended);
+          message = command.suspended.length + " suspensão(ões) acrescentada(s) a " + command.block + ". Total: " + updated.suspended.length + ".";
+        } else {
+          const updated = await updateBlock(system, command.block, {
+            ...block,
+            ttf: command.ttf ?? block.ttf,
+            suspended: command.suspended ?? block.suspended,
+          });
+          message = "Observações de " + command.block + " substituídas. TTF/TBF: " + updated.ttf.length + "; suspensões: " + updated.suspended.length + ".";
+        }
+      } else if (command.kind === "mode") {
+        const block = (await listBlocks(system)).find((item) => item.name === command.block);
+        if (!block) throw new Error("Bloco " + command.block + " não existe.");
+        await createFailureMode(system, command.block, { name: command.name, ttf: command.ttf, suspended: command.suspended });
+        message = "Modo " + command.name + " cadastrado em " + command.block + ".";
+      } else if (command.kind === "mode-append") {
+        const updated = await appendFailureModeTTF(system, command.block, command.name, command.ttf);
+        message = command.ttf.length + " TTF(s) incluídos em " + command.name + ". Total: " + updated.ttf.length + ".";
+      } else if (command.kind === "system-connect") {
+        if (!(await listGates(system)).some((gate) => gate.name === command.gate)) throw new Error("Gate " + command.gate + " não existe.");
+        await connectSystemToGate(system, command.child, command.gate);
+        message = "Sistema " + command.child + " conectado a " + command.gate + ".";
+      } else if (command.kind === "gate-root") {
+        if (!(await listGates(system)).some((gate) => gate.name === command.gate)) throw new Error("Gate " + command.gate + " não existe.");
+        await connectGateToSystem(system, command.gate);
+        message = "Gate " + command.gate + " definido como raiz de " + system + ".";
+      } else if (command.kind === "gate-connect") {
+        const gates = await listGates(system);
+        if (!gates.some((gate) => gate.name === command.source)) throw new Error("Gate " + command.source + " não existe.");
+        if (command.targetType === "system") {
+          if (command.target === system) await connectGateToSystem(system, command.source);
+          else await connectSystemToGate(system, command.target, command.source);
+        } else {
+          if (!gates.some((gate) => gate.name === command.target)) throw new Error("Gate destino " + command.target + " não existe.");
+          if (command.source === command.target) throw new Error("Um gate não pode ser conectado a ele mesmo.");
+          await connectGateToGate(system, command.source, command.target);
+          await saveCanvas(system, flowToCanvas(nodes, addUniqueEdge(edges, "gate:" + command.source, "gate:" + command.target), reactFlow.getViewport(), commandInterpretation));
+        }
+        message = "Gate " + command.source + " conectado a " + command.target + ".";
+      } else if (command.kind === "connect") {
+        const [blocks, gates] = await Promise.all([listBlocks(system), listGates(system)]);
+        if (!gates.some((gate) => gate.name === command.target)) throw new Error("Gate destino " + command.target + " não existe.");
+        if (blocks.some((block) => block.name === command.source)) await connectBlockToGate(system, command.source, command.target);
+        else if (gates.some((gate) => gate.name === command.source)) {
+          if (command.source === command.target) throw new Error("Um gate não pode ser conectado a ele mesmo.");
+          const topology = await getTopology(system, { expanded: false }).catch(() => null);
+          const pending = [command.source];
+          const visited = new Set<string>();
+          while (pending.length) {
+            const current = pending.pop() as string;
+            if (visited.has(current)) continue;
+            visited.add(current);
+            for (const child of topology?.gates[current]?.children ?? []) {
+              if (child.kind !== "gate") continue;
+              if (child.name === command.target) throw new Error("Conexão criaria um ciclo entre gates.");
+              pending.push(child.name);
+            }
+          }
+          await connectGateToGate(system, command.source, command.target);
+          await saveCanvas(system, flowToCanvas(nodes, addUniqueEdge(edges, "gate:" + command.source, "gate:" + command.target), reactFlow.getViewport(), commandInterpretation));
+        } else throw new Error("Origem " + command.source + " não existe.");
+        message = command.source + " conectado a " + command.target + ".";
+      }
+      clearResults();
+      setSelectedNode(null);
+      const refreshed = await loadEditor();
+      if (!refreshed) throw new Error("Dados alterados, mas não foi possível atualizar o canvas.");
+      if (!dataOnlyBlockCommand) {
+        await saveCanvas(system, flowToCanvas(refreshed.nodes, refreshed.edges, reactFlow.getViewport(), commandInterpretation));
+      } else {
+        setSelectedNode(refreshed.nodes.find((node) => node.id === "block:" + command.block) ?? null);
+      }
+      setCanvasInterpretation(commandInterpretation);
+      setStatus(message);
+      return message;
+    } catch (error) {
+      await loadEditor();
+      const message = getErrorMessage(error);
+      setError(message);
+      throw new Error(message);
+    } finally {
+      setIsBusy(false);
+    }
   }
 
   function getAnalysisTime() {
@@ -612,6 +964,8 @@ function EditorContent() {
   }
 
   function handleBlockSaved(updatedBlock: Block) {
+    clearResults();
+    setLastMaintenanceParams(null);
     if (selectedBlock && updatedBlock.name !== selectedBlock.name) {
       setSelectedNode(null);
       void loadEditor();
@@ -644,6 +998,7 @@ function EditorContent() {
   }
 
   function handleGateSaved(updatedGate: Gate) {
+    clearResults();
     if (selectedGate && updatedGate.name !== selectedGate.name) {
       setSelectedNode(null);
       void loadEditor();
@@ -690,17 +1045,7 @@ function EditorContent() {
   const canvasNodes = useMemo(
     () =>
       nodes.map((node) => {
-        if (node.type === "systemFrame" && node.data.entityType === "system") {
-          return {
-            ...node,
-            data: {
-              ...node.data,
-              addGateDisabled: isBusy,
-              onAddGate: handleAddGateToSystem,
-            },
-          };
-        }
-        if (node.type !== "gateFrame" || node.data.entityType !== "gate") return node;
+        if (node.type !== "gate" || node.data.entityType !== "gate") return node;
         return {
           ...node,
           data: {
@@ -709,57 +1054,100 @@ function EditorContent() {
             onAddBlock: handleAddBlockToGate,
             addGateDisabled: isBusy,
             onAddGateFromGate: handleAddGateFromGate,
+            onAddGateToGate: handleAddGateToGate,
             addGateSide: hasOutputGate(node.id, edges) ? null : "right" as const,
           },
         };
       }),
-    [edges, handleAddBlockToGate, handleAddGateFromGate, handleAddGateToSystem, isBusy, nodes],
+    [edges, handleAddBlockToGate, handleAddGateFromGate, handleAddGateToGate, handleAddGateToSystem, isBusy, nodes],
   );
 
+  useEffect(() => {
+    const updateViewport = () => setViewportSize({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener("resize", updateViewport);
+    return () => window.removeEventListener("resize", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    try { window.localStorage.setItem("rbd-studio-properties-width", String(propertiesWidth)); } catch { /* Storage may be disabled. */ }
+  }, [propertiesWidth]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem("rbd-studio-console-height", String(consoleHeight)); } catch { /* Storage may be disabled. */ }
+  }, [consoleHeight]);
+
+  const paneStyle = {
+    "--studio-right-width": `${isRightPanelVisible ? Math.min(propertiesWidth, maxPropertiesWidth) : 0}px`,
+    "--studio-console-height": `${Math.min(consoleHeight, maxConsoleHeight)}px`,
+  } as CSSProperties;
+
   return (
-    <main className={isPaletteOpen ? "editor-page" : "editor-page palette-collapsed"}>
-      {isPaletteOpen ? <Palette onCreate={handlePaletteCreate} disabled={isBusy || !system} /> : null}
+    <main style={paneStyle} className={["editor-page", !isPaletteOpen && isPaletteVisible ? "palette-collapsed" : "", !isPaletteVisible ? "left-hidden" : "", !isRightPanelVisible ? "right-hidden" : "", isConsoleOpen ? "bottom-open" : ""].filter(Boolean).join(" ")}>
+      {isPaletteVisible && <Palette onCreate={handlePaletteCreate} onToggle={() => setIsPaletteOpen((current) => !current)} collapsed={!isPaletteOpen} disabled={isBusy || !system} />}
+
+      <header className="editor-header studio-header">
+        <div className="studio-identity">
+          <Link to="/" className="studio-brand" aria-label="Voltar para sistemas"><Workflow size={24} /><strong>RBD Studio</strong></Link>
+          <ChevronRight size={17} aria-hidden="true" />
+          <h1 title={system}>{system}</h1>
+        </div>
+        <div className="studio-header-actions">
+          <button type="button" onClick={handleSave} disabled={isBusy}><Save size={17} /> Salvar</button>
+          <Link to="/" className="studio-header-link"><Home size={17} /> Sistemas</Link>
+          <button type="button" onClick={handleReport} disabled={isBusy}><FileDown size={17} /> Exportar</button>
+          <div className="editor-layout-controls" role="group" aria-label="Mostrar ou ocultar painéis do editor">
+            <button type="button" aria-label={isPaletteVisible ? "Ocultar componentes" : "Mostrar componentes"} title="Componentes" aria-pressed={isPaletteVisible} onClick={() => setIsPaletteVisible((visible) => !visible)}><PanelLeft size={19} /></button>
+            <button type="button" aria-label={isConsoleOpen ? "Ocultar terminal" : "Mostrar terminal"} title="Terminal" aria-pressed={isConsoleOpen} onClick={() => setIsConsoleOpen((open) => !open)}><PanelBottom size={19} /></button>
+            <button type="button" aria-label={isRightPanelVisible ? "Ocultar propriedades" : "Mostrar propriedades"} title="Propriedades" aria-pressed={isRightPanelVisible} onClick={() => setIsRightPanelVisible((visible) => !visible)}><PanelRight size={19} /></button>
+          </div>
+        </div>
+      </header>
 
       <section className="editor-main">
-        <header className="editor-header">
-          <div className="editor-title-row">
-            <button
-              type="button"
-              className="icon-action"
-              aria-label={isPaletteOpen ? "Ocultar paleta" : "Mostrar paleta"}
-              title={isPaletteOpen ? "Ocultar paleta" : "Mostrar paleta"}
-              onClick={() => setIsPaletteOpen((current) => !current)}
-            >
-              =
-            </button>
-            <Link to="/" className="icon-action" aria-label="Voltar para sistemas" title="Voltar para sistemas">
-              H
-            </Link>
-            <div>
-              <Link to="/" className="breadcrumb">Sistemas</Link>
-              <h1>{system}</h1>
+        <div className="studio-toolbar">
+          <div className="studio-toolbar-main">
+            <div className="studio-add-actions">
+              <button type="button" onClick={() => void handlePaletteCreate("block")} disabled={isBusy}><Plus size={19} /> Ativo</button>
+              <button type="button" onClick={() => void handlePaletteCreate("koon")} disabled={isBusy}><Settings2 size={18} /> Votação</button>
             </div>
+            <label className="studio-mission-control">Missão (h)
+              <input type="number" min="0.001" step="any" value={analysisTime} onChange={(event) => setAnalysisTime(event.target.value)} disabled={isBusy} placeholder="8760" />
+            </label>
+            <button className="studio-calculate" type="button" onClick={handleCalc} disabled={isBusy}><Activity size={18} /> Calcular</button>
+            <details className="studio-more">
+              <summary>Mais análises</summary>
+              <CanvasToolbar
+                onSave={handleSave}
+                onCalc={handleCalc}
+                onSummary={handleSummary}
+                onSimulate={() => setIsRamDialogOpen(true)}
+                onArincIC={() => setIsArincDialogOpen(true)}
+                onMaintenanceCost={() => setIsMaintenanceDialogOpen(true)}
+                onReport={handleReport}
+                analysisTime={analysisTime}
+                onAnalysisTimeChange={setAnalysisTime}
+                isBusy={isBusy}
+                reportIncludesRam={lastRamParams !== null}
+                reportIncludesArinc={lastArincParams !== null}
+              />
+            </details>
           </div>
-          <CanvasToolbar
-            onSave={handleSave}
-            onCalc={handleCalc}
-            onSummary={handleSummary}
-            onSimulate={() => setIsRamDialogOpen(true)}
-            onReport={handleReport}
-            analysisTime={analysisTime}
-            onAnalysisTimeChange={setAnalysisTime}
-            isBusy={isBusy}
-            reportIncludesRam={lastRamParams !== null}
-          />
-        </header>
+        </div>
 
         <div className="editor-messages">
           {error && <p className="form-error editor-message">{error}</p>}
           {topologyWarning && !error && <p className="warning-message editor-message">{topologyWarning}</p>}
-          {status && !error && <p className="status-message editor-message">{status}</p>}
         </div>
 
         <div className="flow-shell" ref={flowShellRef}>
+          <div className="canvas-overline" aria-hidden="true"><span /> TOPOLOGIA DO SISTEMA</div>
+          {status && !error && (
+            <div className="canvas-toast" role="status">
+              <CheckCircle2 size={17} aria-hidden="true" />
+              <span>{status}</span>
+              <button type="button" onClick={() => setStatus("")} aria-label="Fechar confirmação"><X size={15} /></button>
+            </div>
+          )}
           {isBusy && <div className="canvas-state-pill">Carregando canvas...</div>}
           {!isBusy && nodes.length === 0 && (
             <div className="canvas-empty-state">
@@ -788,16 +1176,46 @@ function EditorContent() {
             defaultViewport={defaultViewport}
             fitView
           >
-            <Background />
+            <Background color="#c8d9ef" gap={16} size={1} />
             <Controls />
-            <MiniMap pannable zoomable />
+            <MiniMap pannable zoomable bgColor="#f8fbff" maskColor="rgba(36, 66, 107, 0.12)" nodeColor="#89a8d1" />
           </ReactFlow>
         </div>
+        <section className="studio-summary" aria-label="Confiabilidade da missão">
+          <div className="studio-summary-heading"><h2><Activity size={21} /> Confiabilidade da missão</h2><span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
+          <div className="studio-summary-metrics">
+            <div><span>Atual</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
+            <div><span>Missão</span><strong>{positiveNumber(analysisTime) ? `${formatHours(positiveNumber(analysisTime)!)} h` : "—"}</strong></div>
+            <div><span>Blocos</span><strong>{canvasBlocks.length}</strong></div>
+            <div><span>Resultado</span><strong>{missionMetric === null ? "Calcule para visualizar" : "Atualizado"}</strong></div>
+          </div>
+        </section>
       </section>
 
-      <aside className="right-panel">
+      {isRightPanelVisible && <PaneResizeHandle
+        axis="vertical"
+        label="Redimensionar painel de propriedades"
+        controls="studio-properties-panel"
+        value={Math.min(propertiesWidth, maxPropertiesWidth)}
+        min={MIN_PROPERTIES_WIDTH}
+        max={maxPropertiesWidth}
+        defaultValue={DEFAULT_PROPERTIES_WIDTH}
+        onResize={setPropertiesWidth}
+      />}
+      {isRightPanelVisible && <aside className="right-panel" id="studio-properties-panel">
+        <div className="studio-properties-heading"><Settings2 size={20} /><h2>Propriedades</h2></div>
         {selectedBlock ? (
-          <BlockProperties system={system} block={selectedBlock} onSaved={handleBlockSaved} onDelete={handleDeleteBlock} />
+          <BlockProperties
+            system={system}
+            block={selectedBlock}
+            onSaved={handleBlockSaved}
+            onDelete={handleDeleteBlock}
+            onModesChanged={clearResults}
+            gateNames={availableGateNames}
+            currentGateName={selectedBlockGateName}
+            onConnectToGate={(gateName) => void handleConnectBlockToGate(gateName)}
+            connectionBusy={isBusy}
+          />
         ) : null}
         {selectedGate ? (
           <GateProperties
@@ -806,6 +1224,11 @@ function EditorContent() {
             inputCount={selectedGateInputCount}
             onSaved={handleGateSaved}
             onDelete={handleDeleteGate}
+            onWrapParallel={handleWrapGateInParallel}
+            availableSeriesGates={nodes
+              .filter((node) => node.data.entityType === "gate" && node.data.raw.name !== selectedGate.name && (node.data.raw as Gate).type === "series")
+              .map((node) => (node.data.raw as Gate).name)}
+            disabled={isBusy}
           />
         ) : null}
         {!selectedEntity && systemInsert ? (
@@ -819,8 +1242,45 @@ function EditorContent() {
             onCancel={() => setSystemInsert(null)}
           />
         ) : null}
-        {!selectedEntity && !systemInsert ? <ResultsPanel blocks={canvasBlocks} system={system} /> : null}
-      </aside>
+        {!selectedEntity && !systemInsert ? (
+          <div className="studio-results-container"><p>Selecione um ativo ou gate no diagrama para editar suas propriedades.</p><ResultsPanel blocks={canvasBlocks} system={system} /></div>
+        ) : null}
+      </aside>}
+      {isConsoleOpen && <div className="studio-console-pane" id="studio-console-panel">
+        <PaneResizeHandle
+          axis="horizontal"
+          label="Redimensionar terminal"
+          controls="studio-console-panel"
+          value={Math.min(consoleHeight, maxConsoleHeight)}
+          min={MIN_CONSOLE_HEIGHT}
+          max={maxConsoleHeight}
+          defaultValue={DEFAULT_CONSOLE_HEIGHT}
+          onResize={setConsoleHeight}
+        />
+        <CommandConsole system={system} open={isConsoleOpen} busy={isBusy} onClose={() => setIsConsoleOpen(false)} onExecute={executeCommand} />
+      </div>}
+      <MaintenanceCostDialog
+        open={isMaintenanceDialogOpen}
+        blocks={canvasBlocks}
+        defaults={{
+          block: (selectedBlock && !selectedBlock.model_type.startsWith("repairable") ? selectedBlock.name : "") || lastMaintenanceParams?.block || canvasBlocks.find((item) => !item.model_type.startsWith("repairable"))?.name || "",
+          max_interval: lastMaintenanceParams?.max_interval || positiveNumber(analysisTime) || 8760,
+        }}
+        disabled={isBusy}
+        onClose={() => setIsMaintenanceDialogOpen(false)}
+        onRun={(params) => void handleMaintenanceCost(params)}
+      />
+      <ArincICDialog
+        open={isArincDialogOpen}
+        defaults={{
+          t: positiveNumber(analysisTime) || lastArincParams?.t || 8760,
+          mtbf_target: lastArincParams?.mtbf_target || 10000,
+          f_max: lastArincParams?.f_max || 0.75,
+        }}
+        disabled={isBusy}
+        onClose={() => setIsArincDialogOpen(false)}
+        onRun={(params) => void handleArincIC(params)}
+      />
       <RamSimulationDialog
         open={isRamDialogOpen}
         defaultMission={positiveNumber(analysisTime) || 8760}
@@ -1181,7 +1641,7 @@ function gateInputCount(gateName: string, nodes: RbdFlowNode[], edges: Edge[]) {
 }
 
 function isCountableGateInput(node: RbdFlowNode) {
-  return node.data.entityType === "block" || node.data.entityType === "systemRef";
+  return node.data.entityType === "block" || node.data.entityType === "gate" || node.data.entityType === "systemRef";
 }
 
 function hasOutputGate(gateId: string, edges: Edge[]) {
@@ -1214,4 +1674,19 @@ function positiveNumber(value: string) {
 
 function isMissingRootGateWarning(message: string) {
   return message.startsWith("Nenhum gate conectado ao sistema");
+}
+
+function readMissionMetric(value: unknown): number | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const result = value as Record<string, unknown>;
+  const metrics = result.metrics && typeof result.metrics === "object" && !Array.isArray(result.metrics)
+    ? result.metrics as Record<string, unknown> : {};
+  for (const candidate of [result.R_sistema, result.A_mean, result.availability, result.R, metrics.value]) {
+    if (typeof candidate === "number" && Number.isFinite(candidate)) return candidate;
+  }
+  return null;
+}
+
+function formatMissionPercent(value: number): string {
+  return `${(value * 100).toFixed(3).replace(".", ",")}%`;
 }

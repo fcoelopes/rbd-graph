@@ -227,11 +227,11 @@ Campos base:
 - modos de falha quando aplicavel.
 
 O formulario deve ser guiado por `model_type`, escondendo campos invalidos:
-- `non_repairable`: TTF/suspended, sem reparo.
-- `replaceable`: TTF/suspended + repair_times, mas sem Crow-AMSAA.
-- `repairable_crow`: TTF + repair_times obrigatorios, policy de reparo.
-- `failure_modes`: modos de falha concorrentes, sem reparo.
-- `repairable_failure_modes`: modos de falha + reparo.
+- `non_repairable`: TTF/suspended, sem retorno ao serviço na simulação RAM.
+- `replaceable`: TTF de peças individuais e suspensões; `repair_times` representa a duração da troca até o retorno ao serviço, sem Crow-AMSAA.
+- `repairable_crow`: TBF sequenciais do mesmo item + tempos de reparo, com processo de falhas Crow-AMSAA.
+- `failure_modes`: modos de falha concorrentes, sem retorno ao serviço.
+- `repairable_failure_modes`: modos de falha concorrentes + retorno ao serviço após reparo.
 
 **Propriedades de gate**
 - nome;

@@ -35,7 +35,10 @@ def _get_pool():
         url = os.getenv("TSDB_URL")
         if not url:
             return None
-        _pool = psycopg2.pool.ThreadedConnectionPool(minconn=1, maxconn=5, dsn=url)
+        _pool = psycopg2.pool.ThreadedConnectionPool(
+            minconn=1, maxconn=5, dsn=url,
+            connect_timeout=10, options="-c statement_timeout=30000 -c lock_timeout=5000",
+        )
         _ensure_schema()
         return _pool
     except Exception as e:

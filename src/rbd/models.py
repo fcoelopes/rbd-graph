@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 from scipy.stats import norm as _norm
 
 BlockModelType = Literal[
@@ -150,6 +150,30 @@ class Distribution:
                 return 1.0 - _norm.cdf((math.log(t) - p["mu_ln"]) / p["sigma_ln"])
         raise ValueError(f"Distribuição desconhecida: {self.dist_type}")
 
+    def hazard(self, t: float) -> float:
+        """Taxa instantânea de falha do mesmo ajuste usado em R(t)."""
+        if t < 0:
+            raise ValueError("O tempo deve ser não negativo.")
+        p = self.params
+        match self.dist_type:
+            case "weibull":
+                if t == 0:
+                    return math.inf if p["beta"] < 1 else (1 / p["eta"] if p["beta"] == 1 else 0.0)
+                return (p["beta"] / p["eta"]) * ((t / p["eta"]) ** (p["beta"] - 1))
+            case "exponential":
+                return p["lambda_"]
+            case "normal":
+                if t == 0:
+                    return 0.0  # R(t) é definida como 1 para t <= 0.
+                z = (t - p["mu"]) / p["sigma"]
+                return math.exp(_norm.logpdf(z) - _norm.logsf(z)) / p["sigma"]
+            case "lognormal":
+                if t == 0:
+                    return 0.0
+                z = (math.log(t) - p["mu_ln"]) / p["sigma_ln"]
+                return math.exp(_norm.logpdf(z) - _norm.logsf(z)) / (t * p["sigma_ln"])
+        raise ValueError(f"Distribuição desconhecida: {self.dist_type}")
+
     def __str__(self) -> str:
         p = self.params
         match self.dist_type:
@@ -265,7 +289,15 @@ class BlockCreate(BaseModel):
     feasibility:  float       = 0.5
     r_max:        float       = 1.0
     custo_pmm:    float | None = None
+    corrective_cost: float | None = None
     codigo_bom:   str | None   = None
+
+    @field_validator("corrective_cost")
+    @classmethod
+    def maintenance_cost_valid(cls, value: float | None) -> float | None:
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            raise ValueError("Custos de manutenção devem ser positivos e finitos.")
+        return value
 
     @field_validator("feasibility")
     @classmethod
@@ -307,6 +339,11 @@ class BlockCreate(BaseModel):
     @model_validator(mode="after")
     def normalize_model_type(self) -> "BlockCreate":
         _normalize_block_semantics(self, update=False)
+        if self.corrective_cost is not None:
+            if self.custo_pmm is None or not math.isfinite(self.custo_pmm) or self.custo_pmm <= 0:
+                raise ValueError("Informe um custo PMM positivo para calcular a manutenção.")
+            if self.corrective_cost <= self.custo_pmm:
+                raise ValueError("O custo corretivo deve superar o custo PMM.")
         return self
 
 
@@ -324,6 +361,7 @@ class BlockUpdate(BaseModel):
     feasibility:  float       = 0.5
     r_max:        float       = 1.0
     custo_pmm:    float | None = None
+    corrective_cost: float | None = None
     codigo_bom:   str | None   = None
 
     @field_validator("name")
@@ -337,6 +375,13 @@ class BlockUpdate(BaseModel):
         if "/" in name:
             raise ValueError("Nome do bloco não pode conter '/'.")
         return name
+
+    @field_validator("corrective_cost")
+    @classmethod
+    def maintenance_cost_valid(cls, value: float | None) -> float | None:
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            raise ValueError("Custos de manutenção devem ser positivos e finitos.")
+        return value
 
     @field_validator("feasibility")
     @classmethod
@@ -369,6 +414,11 @@ class BlockUpdate(BaseModel):
     @model_validator(mode="after")
     def normalize_model_type(self) -> "BlockUpdate":
         _normalize_block_semantics(self, update=True)
+        if self.corrective_cost is not None:
+            if self.custo_pmm is None or not math.isfinite(self.custo_pmm) or self.custo_pmm <= 0:
+                raise ValueError("Informe um custo PMM positivo para calcular a manutenção.")
+            if self.corrective_cost <= self.custo_pmm:
+                raise ValueError("O custo corretivo deve superar o custo PMM.")
         return self
 
 
@@ -452,15 +502,43 @@ class GateUpdate(BaseModel):
 
 class BlockConnectRequest(BaseModel):
     gate: str
+    position: int | None = Field(default=None, ge=0)
 
 
 class GateConnectRequest(BaseModel):
     target:      str
     target_type: Literal["gate", "system"]
+    position: int | None = Field(default=None, ge=0)
 
 
 class GateInsertAfterRequest(BaseModel):
     gate: str
+
+
+class GateParallelBranchRequest(BaseModel):
+    parallel_gate: str
+    series_gate: str
+
+    @field_validator("parallel_gate", "series_gate")
+    @classmethod
+    def name_valid(cls, value: str) -> str:
+        name = value.strip()
+        if not name or "/" in name:
+            raise ValueError("Nome do gate deve ser preenchido e não pode conter '/'.")
+        return name
+
+
+class GateParallelWithRequest(BaseModel):
+    parallel_gate: str
+    other_gate: str
+
+    @field_validator("parallel_gate", "other_gate")
+    @classmethod
+    def name_valid(cls, value: str) -> str:
+        name = value.strip()
+        if not name or "/" in name:
+            raise ValueError("Nome do gate deve ser preenchido e não pode conter '/'.")
+        return name
 
 
 class SystemConnectRequest(BaseModel):
@@ -471,6 +549,32 @@ class FailureModeCreate(BaseModel):
     name:      str
     ttf:       list[float]
     suspended: list[float] = []   # right-censored externos ao modo
+
+    @field_validator("name")
+    @classmethod
+    def name_valid(cls, value: str) -> str:
+        value = value.strip()
+        if not value or "/" in value:
+            raise ValueError("Nome do modo deve ser preenchido e não pode conter '/'.")
+        return value
+
+    @field_validator("ttf")
+    @classmethod
+    def ttf_valid(cls, values: list[float]) -> list[float]:
+        if not values or any(not math.isfinite(value) or value <= 0 for value in values):
+            raise ValueError("Informe ao menos um TTF maior que zero para o modo.")
+        return values
+
+    @field_validator("suspended")
+    @classmethod
+    def suspended_valid(cls, values: list[float]) -> list[float]:
+        if any(not math.isfinite(value) or value <= 0 for value in values):
+            raise ValueError("As suspensões devem ser maiores que zero.")
+        return values
+
+
+class FailureModeUpdate(FailureModeCreate):
+    """Substitui nome e observações de um modo já cadastrado."""
 
 
 def _validate_append_ttf(v: list[float]) -> list[float]:
@@ -499,8 +603,20 @@ class BlockTTFAppend(BaseModel):
         return _validate_append_ttf(v)
 
 
+class BlockSuspendedAppend(BaseModel):
+    suspended: list[float]
+
+    @field_validator("suspended")
+    @classmethod
+    def suspended_valid(cls, values: list[float]) -> list[float]:
+        if not values or any(not math.isfinite(value) or value <= 0 for value in values):
+            raise ValueError("Informe ao menos uma suspensão maior que zero.")
+        return values
+
+
 class CanvasPayload(BaseModel):
     version: int = 1
+    interpretation: Literal["canvas", "graph"] = "canvas"
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     viewport: dict[str, Any] | None = None
@@ -535,8 +651,9 @@ class BlockResponse(BaseModel):
     repair_effectiveness_q: float = 0.0
     feasibility:  float
     r_max:        float
-    custo_pmm:    float | None
-    codigo_bom:   str | None
+    custo_pmm:    float | None = None
+    corrective_cost: float | None = None
+    codigo_bom:   str | None = None
     system:       str
 
     @model_validator(mode="after")
@@ -576,10 +693,11 @@ class GateResponse(BaseModel):
 
 
 class FailureModeResponse(BaseModel):
-    name:  str
-    ttf:   list[float]
-    block: str
-    system: str
+    name:      str
+    ttf:       list[float]
+    suspended: list[float] = []
+    block:     str
+    system:    str
 
 
 class FailureModeCalcResult(BaseModel):
@@ -626,6 +744,7 @@ class BlockCalcResult(BaseModel):
     aicc_table:    list[AICcEntry]
     ad_warn:       bool
     metrics:       BlockMetrics
+    life_curve:    list[tuple[float, float, float | None]] = []  # (h, R(t), hazard/h)
     failure_modes: list["FailureModeCalcResult"] = []
 
     @model_validator(mode="after")
@@ -679,6 +798,7 @@ class BlockRGAResult(BaseModel):
     model:        str
     repair_dist:  str   # distribuição ajustada aos repair times
     metrics:      RGAMetrics
+    life_curve:   list[tuple[float, float, float | None]] = []  # P[N(0,t)=0], intensidade/h
 
     @model_validator(mode="after")
     def fill_processes(self) -> "BlockRGAResult":
@@ -890,8 +1010,9 @@ class ARINCResponse(BaseModel):
     t:                   float
     mtbf_system_req:     float   # MTBF alvo do sistema (input)
     lambda_system_req:   float   # 1 / mtbf_system_req
-    lambda_system_hist:  float   # ΣW_i — soma das λ históricas dos blocos
-    mtbf_system_hist:    float   # 1 / lambda_system_hist — MTBF histórico implícito
+    lambda_system_hist:  float   # taxa equivalente do sistema (série: soma das λ)
+    mtbf_system_hist:    float   # MTBF do RBD; em série, equivalente a 1/Σλ
+    R_system_allocated:  float   # R(t) resultante das metas na topologia real
     blocks:              list[ARINCAllocationResult]
 
 
@@ -929,14 +1050,14 @@ class ARINCICBlockResult(BaseModel):
     R_current:      float   # R(t) atual
 
     # Output 1 — meta operacional (manutenção / SAP PM)
-    lambda_target:     float   # λ alvo alocada
-    mtbf_target:       float   # 1 / lambda_target (h)
-    mtbf_gap:          float   # mtbf_target − mtbf_current
+    lambda_target:     float | None   # None para bloco fora da alocação
+    mtbf_target:       float | None
+    mtbf_gap:          float | None
     pm_interpretation: str     # interpretação direta para o planejador PM
 
     # Output 2 — meta de projeto (CAPEX vs OPEX)
-    R_target:               float   # R(t) alvo = exp(-lambda_target × t)
-    delta_R:                float   # R_target − R_current
+    R_target:               float | None   # None para bloco fora da alocação
+    delta_R:                float | None
     capex_signal:           bool    # True se delta_R sugere redesign
     project_interpretation: str     # "manutenção suficiente" ou "avaliar redesign"
 
@@ -953,6 +1074,7 @@ class ARINCICResponse(BaseModel):
     # Contexto do sistema em t
     R_system: float
     F_system: float
+    R_system_allocated: float  # meta reavaliada na topologia, com excluídos no estado atual
 
     # Blocos separados por elegibilidade
     blocks_active:   list[ARINCICBlockResult]   # participam da alocação

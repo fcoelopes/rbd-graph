@@ -18,6 +18,11 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  if (["post", "put", "patch", "delete"].includes((config.method || "").toLowerCase()) &&
+      (config.url === "/systems" || config.url?.startsWith("/systems/")) &&
+      !config.headers.has("Idempotency-Key")) {
+    config.headers.set("Idempotency-Key", crypto.randomUUID());
+  }
   return config;
 });
 

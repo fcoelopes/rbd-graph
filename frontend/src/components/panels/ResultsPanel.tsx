@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useResultsStore } from "../../store/results";
+import type { ArincICResponse } from "../../api/analysis";
+import { ArincICResults } from "./ArincICResults";
+import { MaintenanceCostResults } from "./MaintenanceCostResults";
+import type { MaintenanceCostResponse } from "../../api/analysis";
 import type { Block } from "../../types/api";
 
 type Tone = "good" | "warn" | "bad" | "muted";
@@ -23,8 +27,12 @@ type FitAlternative = {
   selected: boolean;
 };
 
+type LifePoint = { time: number; reliability: number; hazard: number | null };
+
 type FitModel = {
   name: string;
+  lifeCurve: LifePoint[];
+  repairable: boolean;
   modelType: string;
   distribution: string;
   distributionType: string;
@@ -85,6 +93,14 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
         <p className="muted">Execute uma analise para ver os dados aqui.</p>
       </section>
     );
+  }
+
+  if (lastType === "maintenance-cost") {
+    return <MaintenanceCostResults result={visibleResult as MaintenanceCostResponse} />;
+  }
+
+  if (lastType === "arinc-ic") {
+    return <ArincICResults result={visibleResult as ArincICResponse} />;
   }
 
   const systemName = stringValue(result.system, "Sistema");
@@ -224,6 +240,7 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
           fits={fitModels}
           selectedName={selectedFit.name}
           onSelect={setSelectedFitName}
+          missionTime={t}
         />
       ) : null}
     </section>
@@ -512,11 +529,13 @@ function FitPanel({
   fits,
   selectedName,
   onSelect,
+  missionTime,
 }: {
   fit: FitModel;
   fits: FitModel[];
   selectedName: string;
   onSelect: (name: string) => void;
+  missionTime: number | null;
 }) {
   return (
     <section className="fit-panel" aria-label="Ajuste do modelo">
@@ -575,6 +594,78 @@ function FitPanel({
         </div>
       </div>
 
+      <div className="fit-curves">
+        {fit.lifeCurve.length > 1 ? (
+          <>
+            <LifeCurveChart
+              title="Confiabilidade R(t)"
+              subtitle={fit.repairable ? "Sem falhas nos próximos t h" : "Probabilidade de sobrevivência"}
+              points={fit.lifeCurve}
+              field="reliability"
+              missionTime={missionTime}
+            />
+            <LifeCurveChart
+              title={fit.repairable ? "Intensidade de falha ρ(t)" : "Taxa de risco h(t)"}
+              subtitle="Falhas por hora"
+              points={fit.lifeCurve}
+              field="hazard"
+              missionTime={missionTime}
+            />
+          </>
+        ) : <p className="fit-curves-empty">Recalcule o sistema para visualizar as curvas deste componente.</p>}
+      </div>
+    </section>
+  );
+}
+
+function LifeCurveChart({
+  title, subtitle, points, field, missionTime,
+}: {
+  title: string;
+  subtitle: string;
+  points: LifePoint[];
+  field: "reliability" | "hazard";
+  missionTime: number | null;
+}) {
+  const width = 320;
+  const height = 170;
+  const left = 48;
+  const right = 12;
+  const top = 12;
+  const bottom = 27;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const end = points[points.length - 1].time;
+  const values = points.map((point) => point[field]).filter((value): value is number => value !== null && Number.isFinite(value));
+  const maximum = field === "reliability" ? 1 : Math.max(...values, 0) * 1.1 || 1;
+  const x = (time: number) => left + (time / end) * plotWidth;
+  const y = (value: number) => top + (1 - value / maximum) * plotHeight;
+  const path = points.reduce((commands, point) => {
+    const value = point[field];
+    if (value === null || !Number.isFinite(value)) return commands;
+    return commands + `${commands ? " L" : "M"}${x(point.time).toFixed(1)} ${y(value).toFixed(1)}`;
+  }, "");
+  const marker = missionTime !== null && missionTime >= 0 && missionTime <= end ? missionTime : null;
+
+  return (
+    <section className="fit-curve-card" aria-label={title}>
+      <div className="fit-curve-heading"><strong>{title}</strong><small>{subtitle}</small></div>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title} de 0 a ${formatCompactHours(end)}`}>
+        <title>{title}</title>
+        {[0, 0.5, 1].map((fraction) => (
+          <g key={fraction}>
+            <line className="fit-curve-grid" x1={left} x2={width - right} y1={y(maximum * fraction)} y2={y(maximum * fraction)} />
+            <text className="fit-curve-axis" x={left - 5} y={y(maximum * fraction) + 3} textAnchor="end">
+              {field === "reliability" ? `${fraction * 100}%` : formatHazardAxis(maximum * fraction)}
+            </text>
+          </g>
+        ))}
+        {marker !== null ? <line className="fit-curve-marker" x1={x(marker)} x2={x(marker)} y1={top} y2={height - bottom} /> : null}
+        <path className="fit-curve-line" d={path} />
+        <text className="fit-curve-axis" x={left} y={height - 7}>0</text>
+        <text className="fit-curve-axis" x={width - right} y={height - 7} textAnchor="end">{formatCompactHours(end)}</text>
+      </svg>
+      {marker !== null ? <small className="fit-curve-caption">Linha tracejada: t = {formatCompactHours(marker)}</small> : null}
     </section>
   );
 }
@@ -712,6 +803,17 @@ function fittingModels(result: Record<string, unknown>, blocks: Map<string, Bloc
   return [...nonRepairable, ...repairable];
 }
 
+function parseLifeCurve(value: unknown): LifePoint[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!Array.isArray(item) || item.length !== 3) return [];
+    const [time, reliability, hazard] = item;
+    if (numberValue(time) === null || numberValue(reliability) === null ||
+        (hazard !== null && numberValue(hazard) === null)) return [];
+    return [{ time: time as number, reliability: reliability as number, hazard: hazard as number | null }];
+  });
+}
+
 function nonRepairableFit(block: Record<string, unknown>, sourceBlock?: Block): FitModel | null {
   const name = stringValue(block.name, "");
   if (!name) return null;
@@ -731,6 +833,8 @@ function nonRepairableFit(block: Record<string, unknown>, sourceBlock?: Block): 
 
   return {
     name,
+    lifeCurve: parseLifeCurve(block.life_curve),
+    repairable: false,
     modelType: stringValue(block.model_type, "-"),
     distribution: dist,
     distributionType: parsed.name,
@@ -758,6 +862,8 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
 
   return {
     name,
+    lifeCurve: parseLifeCurve(block.life_curve),
+    repairable: true,
     modelType: stringValue(block.model_type, "-"),
     distribution: model,
     distributionType: "Crow-AMSAA",
@@ -919,6 +1025,11 @@ function formatPercent(value: number | null) {
 function formatHours(value: number | null) {
   if (value === null || !Number.isFinite(value)) return "-";
   return `${value.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} h`;
+}
+
+function formatHazardAxis(value: number) {
+  if (value !== 0 && Math.abs(value) < 0.001) return value.toExponential(1).replace(".", ",");
+  return formatNumber(value);
 }
 
 function formatNumber(value: number | null) {

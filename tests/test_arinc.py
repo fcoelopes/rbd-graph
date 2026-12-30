@@ -249,3 +249,114 @@ def test_verificacao_arinc_infografico():
         assert abs(weights[name] - w_exp) < 0.01, (
             f"{name}: peso={weights[name]:.4f} esperado≈{w_exp:.4f}"
         )
+
+# Regressões: a meta deve ser validada na mesma topologia usada pelo cálculo RBD.
+from rbd.engine import BlockNode, FailureModeNode, GateNode, arinc_ic_allocation
+from rbd.models import Distribution
+
+
+def _exp_block(name: str, rate: float, *, feasibility: float = 0.5,
+               r_max: float = 1.0, modes: bool = False) -> BlockNode:
+    dist = Distribution("exponential", {"lambda_": rate}, 0.0)
+    block = BlockNode(name=name, ttf=[], dist=dist, feasibility=feasibility, r_max=r_max)
+    if modes:
+        block.failure_modes = [
+            FailureModeNode(name=f"M{i}", ttf=[], dist=dist) for i in range(2)
+        ]
+    return block
+
+
+def _allocation_for_tree(monkeypatch, root: GateNode, target_rate: float = 0.001):
+    monkeypatch.setattr("rbd.engine.build_tree_analytic", lambda raw: root)
+    classic = arinc_allocation("Teste", {}, t=100.0, lambda_system_req=target_rate)
+    ic = arinc_ic_allocation("Teste", {}, t=100.0, lambda_system_req=target_rate)
+    return classic, ic
+
+
+def test_arinc_parallel_uses_real_topology(monkeypatch):
+    a = _exp_block("A", 0.002)
+    b = _exp_block("B", 0.001)
+    root = GateNode("G", "parallel", children=[a, b])
+    classic, ic = _allocation_for_tree(monkeypatch, root)
+    expected_mttf = 1 / 0.002 + 1 / 0.001 - 1 / 0.003
+    assert classic.mtbf_system_hist == pytest.approx(expected_mttf, rel=1e-4)
+    assert classic.R_system_allocated == pytest.approx(math.exp(-0.1), abs=1e-9)
+    assert ic.R_system_allocated == pytest.approx(math.exp(-0.1), abs=1e-9)
+    classic_rates = {item.name: item.lambda_target for item in classic.blocks}
+    assert sum(classic_rates.values()) != pytest.approx(0.001)
+
+
+def test_arinc_ic_excluded_block_remains_at_current_reliability(monkeypatch):
+    active = _exp_block("Ativo", 0.002)
+    excluded = _exp_block("Excluido", 0.0002, feasibility=0.9)
+    root = GateNode("G", "series", children=[active, excluded])
+    _, ic = _allocation_for_tree(monkeypatch, root)
+    assert ic.R_system_allocated == pytest.approx(math.exp(-0.1), abs=1e-9)
+    assert ic.blocks_active[0].lambda_target == pytest.approx(0.0008, rel=1e-8)
+    assert ic.blocks_excluded[0].R_target is None
+    assert ic.blocks_excluded[0].lambda_target is None
+    assert ic.blocks_excluded[0].R_current == pytest.approx(math.exp(-0.02))
+
+
+def test_arinc_ic_rejects_unreachable_goal_with_excluded_block(monkeypatch):
+    root = GateNode("G", "series", children=[
+        _exp_block("Ativo", 0.002),
+        _exp_block("Excluido", 0.002, feasibility=0.9),
+    ])
+    monkeypatch.setattr("rbd.engine.build_tree_analytic", lambda raw: root)
+    with pytest.raises(ValueError, match="inviável"):
+        arinc_ic_allocation("Teste", {}, t=100, lambda_system_req=0.001)
+
+
+def test_arinc_competing_modes_use_combined_reliability(monkeypatch):
+    root = GateNode("G", "series", children=[_exp_block("Modos", 0.001, modes=True)])
+    classic, ic = _allocation_for_tree(monkeypatch, root)
+    assert classic.blocks[0].mtbf_current == pytest.approx(500, rel=1e-4)
+    assert ic.blocks_active[0].mtbf_current == pytest.approx(500, rel=1e-4)
+
+
+def test_arinc_ic_respects_r_max_and_rejects_unreachable_goal(monkeypatch):
+    root = GateNode("G", "series", children=[_exp_block("Limitado", 0.002, r_max=0.9)])
+    monkeypatch.setattr("rbd.engine.build_tree_analytic", lambda raw: root)
+    with pytest.raises(ValueError, match="inviável"):
+        arinc_ic_allocation("Teste", {}, t=100, lambda_system_req=0.0001)
+
+
+def test_arinc_ic_redistributes_when_one_block_reaches_r_max(monkeypatch):
+    root = GateNode("G", "series", children=[
+        _exp_block("Limitado", 0.002, r_max=0.92),
+        _exp_block("Livre", 0.001),
+    ])
+    monkeypatch.setattr("rbd.engine.build_tree_analytic", lambda raw: root)
+    ic = arinc_ic_allocation("Teste", {}, t=100, lambda_system_req=0.001)
+    targets = {item.name: item.R_target for item in ic.blocks_active}
+    assert targets["Limitado"] == pytest.approx(0.92)
+    assert targets["Livre"] > targets["Limitado"]
+    assert ic.R_system_allocated == pytest.approx(math.exp(-0.1), abs=1e-9)
+
+
+def test_arinc_ic_pdf_accepts_excluded_blocks_without_targets(monkeypatch):
+    from rbd.report import generate_report_pdf
+
+    root = GateNode("G", "series", children=[
+        _exp_block("Ativo", 0.002),
+        _exp_block("Excluido", 0.0002, feasibility=0.9),
+    ])
+    monkeypatch.setattr("rbd.engine.build_tree_analytic", lambda raw: root)
+    ic = arinc_ic_allocation("Teste", {}, t=100, lambda_system_req=0.001)
+    pdf = generate_report_pdf(
+        system_name="Teste",
+        t=100.0,
+        svg_str="<svg width='10' height='10' xmlns='http://www.w3.org/2000/svg'></svg>",
+        metrics={
+            block.name: {
+                "R_t": block.R(100), "mttf": 1 / (0.002 if block.name == "Ativo" else 0.0002),
+                "dist_str": "Exp", "repairable": False, "availability": block.R(100),
+                "ib": 1.0, "ci": 0.5,
+            }
+            for block in root.children
+        },
+        R_sys=root.R(100),
+        arinc_data=ic.model_dump(),
+    )
+    assert pdf.startswith(b"%PDF")

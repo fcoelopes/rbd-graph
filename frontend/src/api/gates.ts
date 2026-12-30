@@ -29,10 +29,11 @@ export async function deleteGate(system: string, gate: string) {
   await api.delete(`/systems/${encodeURIComponent(system)}/gates/${encodeURIComponent(gate)}`);
 }
 
-export async function connectGateToGate(system: string, gate: string, target: string) {
+export async function connectGateToGate(system: string, gate: string, target: string, position?: number) {
   await api.post(`/systems/${encodeURIComponent(system)}/gates/${encodeURIComponent(gate)}/connect`, {
     target,
     target_type: "gate",
+    position,
   });
 }
 
@@ -48,4 +49,20 @@ export async function insertGateAfter(system: string, sourceGate: string, newGat
     `/systems/${encodeURIComponent(system)}/gates/${encodeURIComponent(sourceGate)}/insert-after`,
     { gate: newGate },
   );
+}
+
+export async function createParallelBranch(system: string, gate: string, parallelGate: string, seriesGate: string) {
+  const response = await api.post<{ parallel_gate: string; series_gate: string }>(
+    `/systems/${encodeURIComponent(system)}/gates/${encodeURIComponent(gate)}/parallel-branch`,
+    { parallel_gate: parallelGate, series_gate: seriesGate },
+  );
+  return response.data;
+}
+
+export async function parallelWithExistingGate(system: string, gate: string, parallelGate: string, otherGate: string) {
+  const response = await api.post<{ parallel_gate: string; other_gate: string }>(
+    `/systems/${encodeURIComponent(system)}/gates/${encodeURIComponent(gate)}/parallel-with`,
+    { parallel_gate: parallelGate, other_gate: otherGate },
+  );
+  return response.data;
 }

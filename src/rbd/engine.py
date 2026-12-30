@@ -413,6 +413,7 @@ class BlockNode:
     feasibility:   float                     = 0.5
     r_max:         float                     = 1.0
     custo_pmm:     float | None              = None
+    corrective_cost: float | None = None
     codigo_bom:    str | None                = None
     repair_policy: str                       = "perfect_repair"
     repair_effectiveness_q: float            = 0.0
@@ -627,6 +628,7 @@ def _build_tree(raw: dict) -> GateNode:
                         feasibility=float(child.get("feasibility") or 0.5),
                         r_max=float(child.get("r_max") or 1.0),
                         custo_pmm=child.get("custo_pmm"),
+                        corrective_cost=child.get("corrective_cost"),
                         codigo_bom=child.get("codigo_bom"),
                         repair_policy=child.get("repair_policy") or "perfect_repair",
                         repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
@@ -668,6 +670,20 @@ def calc(
     all_r:  list[RepairableBlockNode] = []
     _collect_nodes(root, all_nr, all_r)
 
+    def life_curve(horizon: float, reliability: Callable[[float], float],
+                   hazard: Callable[[float], float]) -> list[tuple[float, float, float | None]]:
+        """Pontos do modelo ajustado; risco infinito no instante zero é omitido."""
+        points = []
+        for index in range(81):
+            time = horizon * index / 80
+            rate = hazard(time)
+            points.append((
+                time,
+                max(0.0, min(1.0, reliability(time))),
+                rate if math.isfinite(rate) and rate >= 0 else None,
+            ))
+        return points
+
     def non_repairable_results(R_sys: float, F_sys: float) -> list[BlockCalcResult]:
         parent_map = _block_parent_map(root)
         results = []
@@ -679,6 +695,17 @@ def calc(
             ci = (ib * F_i / F_sys) if F_sys > 0 else 0.0
             gate_parent = parent_map.get(b.name)
             R_equip = gate_parent.R(t) if gate_parent else R_sys
+            observations = [*b.ttf, *b.suspended]
+            for mode in b.failure_modes:
+                observations.extend(mode.ttf)
+                observations.extend(mode.suspended)
+            horizon = max(2 * t, 1.25 * max(observations, default=0.0), 1.0)
+
+            def block_hazard(time: float, block: BlockNode = b) -> float:
+                if block.failure_modes:
+                    return sum(mode.dist.hazard(time) for mode in block.failure_modes)
+                return block.dist.hazard(time)
+
             fm_results = [
                 FailureModeCalcResult(
                     name=fm.name, dist=str(fm.dist), fit_method=LIFETIME_FIT_METHOD,
@@ -696,6 +723,7 @@ def calc(
                 R_t=b.R(t),
                 aicc_table=b.aicc_table,
                 ad_warn=b.ad_warn,
+                life_curve=life_curve(horizon, R_b, block_hazard),
                 metrics=BlockMetrics(
                     mttf=_mttf(R_b), bx_life=_bx_life(R_b, bx), bx=bx,
                     hazard_t=_hazard(R_b, t), birnbaum_importance=ib,
@@ -714,11 +742,16 @@ def calc(
             U_i = 1.0 - b.availability
             ci = (ib * U_i / U_sys) if U_sys > 0 else 0.0
             t_op = sum(b.ttf)
+            horizon = max(2 * t, 1.25 * t_op, 1.0)
             results.append(BlockRGAResult(
                 name=b.name, model_type=b.model_type,
                 failure_process=b.failure_process, repair_process=b.repair_process,
                 model=str(b.model),
                 repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
+                life_curve=life_curve(
+                    horizon, b.R,
+                    lambda time, block=b, age=t_op: block.model.intensity(age + time),
+                ),
                 metrics=RGAMetrics(
                     lambda_=b.model.lambda_, beta=b.model.beta, trend=b.model.trend,
                     mttf_at_t=b.model.mttf_at(t_op), intensity_at_t=b.model.intensity(t_op),
@@ -1644,6 +1677,95 @@ def bocpd(
 #   optimization. IEEE Trans. Rel. 49(2):176-187.
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _arinc_topology_reliability(node: GateNode | BlockNode | RepairableBlockNode,
+                                block_reliabilities: dict[str, float]) -> float:
+    """Avalia a mesma árvore RBD com confiabilidades propostas para os blocos."""
+    if isinstance(node, GateNode):
+        return node._combine([
+            _arinc_topology_reliability(child, block_reliabilities)
+            for child in node.children
+        ])
+    return block_reliabilities[node.name]
+
+
+def _arinc_is_series(node: GateNode | BlockNode | RepairableBlockNode) -> bool:
+    if not isinstance(node, GateNode):
+        return True
+    return node.gate_type == "series" and all(_arinc_is_series(child) for child in node.children)
+
+
+def _arinc_target_reliabilities(
+    root: GateNode,
+    t: float,
+    lambda_system_req: float,
+    weights: dict[str, float],
+    fixed: dict[str, float],
+    caps: dict[str, float] | None = None,
+) -> tuple[dict[str, float], float]:
+    """Escala taxas equivalentes segundo os pesos até a topologia cumprir a meta.
+
+    Blocos fora da alocação permanecem na confiabilidade atual. Caps limitam
+    a confiabilidade máxima de cada bloco elegível e redistribuem o orçamento.
+    """
+    if not math.isfinite(t) or t <= 0 or not math.isfinite(lambda_system_req) or lambda_system_req <= 0:
+        raise ValueError("Tempo e taxa requerida devem ser positivos e finitos.")
+    if not weights or any(not math.isfinite(w) or w <= 0 for w in weights.values()):
+        raise ValueError("Nenhum bloco elegível com peso positivo para a alocação.")
+    total = sum(weights.values())
+    normalized = {name: weight / total for name, weight in weights.items()}
+    limits = caps or {}
+    goal = math.exp(-lambda_system_req * t)
+
+    def probabilities(exposure: float) -> dict[str, float]:
+        values = dict(fixed)
+        values.update({
+            name: min(limits.get(name, 1.0), math.exp(-exposure * weight))
+            for name, weight in normalized.items()
+        })
+        return values
+
+    best = _arinc_topology_reliability(root, probabilities(0.0))
+    if best < goal - 1e-10:
+        raise ValueError(
+            f"Meta ARINC inviável: máximo da topologia com limites e blocos excluídos "
+            f"é {best:.4%}, abaixo do requisito {goal:.4%} em {t:g} h."
+        )
+
+    floor_values = {**fixed, **{name: 0.0 for name in normalized}}
+    floor = _arinc_topology_reliability(root, floor_values)
+    if floor >= goal - 1e-12:
+        raise ValueError(
+            "Meta ARINC não determina taxas para os blocos elegíveis: "
+            "os ramos fixos já satisfazem o requisito sem eles."
+        )
+
+    if abs(best - goal) <= 1e-12:
+        allocated = probabilities(0.0)
+        if any(allocated[name] >= 1.0 - 1e-12 for name in normalized):
+            raise ValueError(
+                "Meta ARINC exige confiabilidade de 100% em bloco elegível; "
+                "não existe taxa de falha positiva finita que a satisfaça."
+            )
+    else:
+        def residual(exposure: float) -> float:
+            return _arinc_topology_reliability(root, probabilities(exposure)) - goal
+
+        upper = max(lambda_system_req * t, 1.0)
+        for _ in range(100):
+            if residual(upper) <= 0:
+                break
+            upper *= 2.0
+        else:
+            raise ValueError("Não foi possível encontrar uma alocação ARINC finita para a topologia.")
+        exposure = brentq(residual, 0.0, upper, xtol=1e-12)
+        allocated = probabilities(exposure)
+
+    projected = _arinc_topology_reliability(root, allocated)
+    if abs(projected - goal) > 1e-8:
+        raise ValueError("A alocação ARINC não reproduz o requisito do sistema.")
+    return allocated, projected
+
+
 def arinc_allocation(
     system_name:       str,
     raw:               dict,
@@ -1659,61 +1781,72 @@ def arinc_allocation(
     if not all_nr and not all_r:
         raise ValueError("Sistema sem blocos — impossível calcular alocação ARINC.")
 
-    blocks_data: list[tuple[str, float, float]] = []  # (nome, lambda_hist, mtbf_current)
+    if not math.isfinite(t) or t <= 0 or not math.isfinite(lambda_system_req) or lambda_system_req <= 0:
+        raise ValueError("Tempo e taxa requerida devem ser positivos e finitos.")
 
-    # Blocos não reparáveis — λ_hist = 1/MTTF
+    blocks_data: list[tuple[str, float, float]] = []  # (nome, taxa equivalente, MTTF)
     for b in all_nr:
-        def R_func(t_, _b=b):
-            return _b.dist.R(t_)
-        mttf_i      = _mttf(R_func)
+        # Modos competitivos usam a confiabilidade conjunta do bloco, não b.dist
+        # (que contém apenas o ajuste de um dos modos).
+        mttf_i = _mttf(b.R)
         lambda_hist = 1.0 / mttf_i if mttf_i > 0 else float("inf")
         blocks_data.append((b.name, lambda_hist, mttf_i))
 
-    # Blocos reparáveis — λ_hist = intensidade Crow-AMSAA em T_operação
     for b in all_r:
-        t_op        = sum(b.ttf)
+        t_op = sum(b.ttf)
         lambda_hist = b.model.intensity(t_op)
-        mttf_i      = 1.0 / lambda_hist if lambda_hist > 0 else float("inf")
+        mttf_i = 1.0 / lambda_hist if lambda_hist > 0 else float("inf")
         blocks_data.append((b.name, lambda_hist, mttf_i))
 
-    # Remove blocos com λ infinita (sem dados suficientes para estimar)
-    blocks_data = [(n, lh, mc) for n, lh, mc in blocks_data if math.isfinite(lh)]
-    if not blocks_data:
-        raise ValueError(
-            "Nenhum bloco com λ histórica finita — verifique TTFs dos blocos."
-        )
+    if any(not math.isfinite(rate) or rate <= 0 for _, rate, _ in blocks_data):
+        raise ValueError("Bloco sem taxa histórica positiva e finita; verifique os dados de falha.")
 
-    sum_w = sum(lh for _, lh, _ in blocks_data)
+    sum_w = sum(rate for _, rate, _ in blocks_data)
+    weights = {name: rate / sum_w for name, rate, _ in blocks_data}
+    if _arinc_is_series(root):
+        # Fórmula ARINC clássica: soma de taxas equivalentes em uma topologia série.
+        allocated_rates = {name: weight * lambda_system_req for name, weight in weights.items()}
+        projected = _arinc_topology_reliability(
+            root, {name: math.exp(-rate * t) for name, rate in allocated_rates.items()}
+        )
+        lambda_system_hist = sum_w
+        mtbf_system_hist = 1.0 / sum_w
+    else:
+        # Para paralelo/k-n, a soma das taxas não é a taxa do sistema.
+        # Conserva as proporções históricas, mas resolve a meta na árvore real.
+        targets, projected = _arinc_target_reliabilities(
+            root, t, lambda_system_req, weights, fixed={}
+        )
+        allocated_rates = {
+            name: -math.log(reliability) / t for name, reliability in targets.items()
+        }
+        mtbf_system_hist = _mttf(root.R)
+        lambda_system_hist = 1.0 / mtbf_system_hist
 
     results = []
-    for name, lh, mttf_curr in blocks_data:
-        weight         = lh / sum_w
-        lambda_target  = weight * lambda_system_req
-        mtbf_target    = 1.0 / lambda_target if lambda_target > 0 else float("inf")
+    for name, rate, mttf_curr in blocks_data:
+        lambda_target = allocated_rates[name]
+        mtbf_target = 1.0 / lambda_target if lambda_target > 0 else float("inf")
         results.append(ARINCAllocationResult(
-            name          = name,
-            lambda_hist   = lh,
-            weight        = weight,
-            lambda_target = lambda_target,
-            mtbf_target   = mtbf_target,
-            mtbf_current  = mttf_curr,
-            gap           = mtbf_target - mttf_curr,
+            name=name,
+            lambda_hist=rate,
+            weight=weights[name],
+            lambda_target=lambda_target,
+            mtbf_target=mtbf_target,
+            mtbf_current=mttf_curr,
+            gap=mtbf_target - mttf_curr,
         ))
-
-    # Ordena por peso decrescente — quem mais impacta aparece primeiro
-    results.sort(key=lambda r: r.weight, reverse=True)
-
-    mtbf_system_req  = 1.0 / lambda_system_req
-    mtbf_system_hist = 1.0 / sum_w if sum_w > 0 else float("inf")
+    results.sort(key=lambda item: item.weight, reverse=True)
 
     return ARINCResponse(
-        system             = system_name,
-        t                  = t,
-        mtbf_system_req    = mtbf_system_req,
-        lambda_system_req  = lambda_system_req,
-        lambda_system_hist = sum_w,
-        mtbf_system_hist   = mtbf_system_hist,
-        blocks             = results,
+        system=system_name,
+        t=t,
+        mtbf_system_req=1.0 / lambda_system_req,
+        lambda_system_req=lambda_system_req,
+        lambda_system_hist=lambda_system_hist,
+        mtbf_system_hist=mtbf_system_hist,
+        R_system_allocated=projected,
+        blocks=results,
     )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1762,6 +1895,9 @@ def arinc_ic_allocation(
     if all_r:
         raise ValueError("ARINC-IC não aceita sistemas mistos; use a alocação ARINC básica.")
 
+    if not math.isfinite(t) or t <= 0 or not math.isfinite(lambda_system_req) or lambda_system_req <= 0:
+        raise ValueError("Tempo e taxa requerida devem ser positivos e finitos.")
+
     R_sys = root.R(t)
     F_sys = 1.0 - R_sys
 
@@ -1778,9 +1914,7 @@ def arinc_ic_allocation(
         F_i    = 1.0 - R_i
         ib     = _birnbaum(root, b, t)
         ic     = (ib * F_i / F_sys) if F_sys > 0 else 0.0
-        def R_func(t_, _b=b):
-            return _b.dist.R(t_)
-        mttf_i = _mttf(R_func)
+        mttf_i = _mttf(b.R)  # inclui todos os modos competitivos do bloco
         lam_i  = 1.0 / mttf_i if mttf_i > 0 else float("inf")
         block_data.append({
             "name":        b.name,
@@ -1789,6 +1923,7 @@ def arinc_ic_allocation(
             "lambda":      lam_i,
             "mttf":        mttf_i,
             "R":           R_i,
+            "r_max":       b.r_max,
         })
 
     # ── Separa ativos e excluídos ─────────────────────────────────────────
@@ -1803,18 +1938,28 @@ def arinc_ic_allocation(
             d["weight_raw"] = 0.0
 
     sum_w = sum(d["weight_raw"] for d in active)
+    if sum_w <= 0:
+        raise ValueError("Nenhum bloco elegível com criticidade positiva para a alocação ARINC-IC.")
+
+    fixed = {d["name"]: d["R"] for d in block_data if d["weight_raw"] <= 0}
+    weighted = {d["name"]: d["weight_raw"] for d in active if d["weight_raw"] > 0}
+    # O limite não pode exigir que um bloco piore em relação ao próprio estado atual.
+    caps = {d["name"]: max(d["r_max"], d["R"]) for d in active if d["weight_raw"] > 0}
+    targets, R_system_allocated = _arinc_target_reliabilities(
+        root, t, lambda_system_req, weighted, fixed, caps
+    )
 
     # ── Alocação e interpretações ─────────────────────────────────────────
     mtbf_sys_req = 1.0 / lambda_system_req
 
     def _build_result(d: dict, is_excluded: bool) -> ARINCICBlockResult:
-        if is_excluded or sum_w <= 0:
+        if is_excluded:
             weight        = 0.0
-            lam_target    = 0.0
-            mtbf_target   = float("inf")
-            mtbf_gap      = float("inf")
-            R_target      = 1.0
-            delta_R       = 1.0 - d["R"]
+            lam_target    = None
+            mtbf_target   = None
+            mtbf_gap      = None
+            R_target      = None
+            delta_R       = None
             capex_signal  = False
             pm_interp     = (
                 f"Excluído da alocação — feasibility={d['feasibility']:.2f} > "
@@ -1827,10 +1972,8 @@ def arinc_ic_allocation(
             )
         else:
             weight        = d["weight_raw"] / sum_w
-            lam_target    = weight * lambda_system_req
-
-            # Bloco com CI≈0 — peso negligenciável, não recebe meta significativa
-            if weight < 1e-6:
+            # Bloco estruturalmente indiferente fica no estado atual.
+            if d["weight_raw"] <= 0:
                 return ARINCICBlockResult(
                     name            = d["name"],
                     ic              = d["ic"],
@@ -1840,7 +1983,7 @@ def arinc_ic_allocation(
                     lambda_current  = d["lambda"],
                     mtbf_current    = d["mttf"],
                     R_current       = d["R"],
-                    lambda_target   = 0.0,
+                    lambda_target   = d["lambda"],
                     mtbf_target     = d["mttf"],   # mantém atual — meta indiferente
                     mtbf_gap        = 0.0,
                     pm_interpretation = (
@@ -1857,11 +2000,12 @@ def arinc_ic_allocation(
                     ),
                 )
 
+            # A meta individual é resolvida na topologia completa. Um bloco
+            # limitado por r_max pode receber menos orçamento; os demais compensam.
+            R_target      = targets[d["name"]]
+            lam_target    = -math.log(R_target) / t
             mtbf_target   = 1.0 / lam_target
             mtbf_gap      = mtbf_target - d["mttf"]
-            # R_target via Exponencial equivalente: R = exp(-λ_target × t)
-            # Aproximação conservadora — agnóstica à distribuição
-            R_target      = math.exp(-lam_target * t) if lam_target * t < 700 else 0.0
             delta_R       = R_target - d["R"]
             capex_signal  = delta_R > _CAPEX_DELTA_R_THRESHOLD
 
@@ -1927,7 +2071,9 @@ def arinc_ic_allocation(
         f"(feasibility ≤ {feasibility_threshold}). "
         + (f"{n_exc} componente(s) excluído(s) por feasibility > {feasibility_threshold}. " if n_exc else "")
         + "CI incorpora Birnbaum (sensibilidade estrutural) e F_i/F_sys (frequência de falha). "
-        "R_target calculado via aproximação exponencial equivalente: R = exp(−λ_target × t). "
+        "Metas individuais usam taxas exponenciais equivalentes e são verificadas na "
+        "topologia completa; blocos excluídos permanecem na confiabilidade atual. "
+        "r_max limita metas de melhoria; meta inviável é rejeitada. "
         f"Sinal CAPEX acionado quando ΔR > {_CAPEX_DELTA_R_THRESHOLD:.0%}."
     )
 
@@ -1939,6 +2085,7 @@ def arinc_ic_allocation(
         lambda_system_req     = lambda_system_req,
         R_system              = R_sys,
         F_system              = F_sys,
+        R_system_allocated    = R_system_allocated,
         blocks_active         = results_active,
         blocks_excluded       = results_excluded,
         method_note           = method_note,

@@ -1,230 +1,54 @@
-# 1. Sobe o ambiente
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Uso: bash SYS.txt (na raiz do projeto).
+# Exemplo completo: dois conjuntos em série trabalhando em paralelo.
+# Cada conjunto precisa de Motor, Bomba e Eixo para operar.
+# A confiabilidade do sistema é: 1 - (1 - R_SERIE_01) * (1 - R_SERIE_02).
+#
+# Pré-requisitos: CLI rbd instalada e API local disponível.
+# Execute uma vez. Se SYS_TESTE já existir, escolha outro nome; não recrie
+# o sistema sobre dados que você queira preservar.
+
+# 1. Iniciar a aplicação e autenticar a CLI (rbd login pede usuário e senha).
 docker compose up -d
+rbd login
 
-# 2. Cria o sistema
-rbd system create "SYS_TESTE"
+# 2. Definir o sistema padrão da CLI e criar os gates.
+#    -s ainda pode ser usado para apontar explicitamente para outro sistema.
+#    G_PARALELO é a única raiz do sistema.
+export RBD_SYSTEM="SYS_TESTE"
+rbd system create "$RBD_SYSTEM"
+rbd gate add "G_PARALELO" --type parallel
+rbd gate add "G_SERIE_01" --type series
+rbd gate add "G_SERIE_02" --type series
 
-# 3. Cria os blocos
-rbd block add "Motor"   -s "SYS_TESTE" --ttf 3200,2800,3500,2600,3100
-rbd block add "Bomba"   -s "SYS_TESTE" --ttf 4500,4100,5200,3900,4800
-rbd block add "Eixo"    -s "SYS_TESTE" --ttf 980,1253,1589,1785,1996,2357,2467,3013
-rbd block add "Motor"   -s "SYS_TESTE" --ttf 3200,2800,3500,2600,3100 --repair-times 12,8,15,10,11 --repairable
+# 3. Criar os blocos do primeiro ramo, usando TTF de itens não reparáveis.
+rbd block add "Motor" --model non_repairable --ttf 3200,2800,3500,2600,3100
+rbd block add "Bomba" --model non_repairable --ttf 4500,4100,5200,3900,4800
+rbd block add "Eixo"  --model non_repairable --ttf 980,1253,1589,1785,1996,2357,2467,3013
 
-# 4. Modos de falha competitivos no Eixo
-rbd block mode-add "Eixo" -s "SYS_TESTE" --name "Quebra" --ttf 980,1253,1589,1785,1996,2357,2467,3013
-rbd block mode-add "Eixo" -s "SYS_TESTE" --name "Empenamento" --ttf 2345,2467,2789,2996,3025,3321
-rbd block mode-add "Eixo" -s "SYS_TESTE" --name "Desgaste" --ttf 3996,4345,4678,5213,5303
+# 4. Criar os blocos do segundo ramo.
+rbd block add "Motor_Reserva" --model non_repairable --ttf 3400,3000,3700,2900,3300
+rbd block add "Bomba_Reserva" --model non_repairable --ttf 4700,4300,5100,4200,4900
+rbd block add "Eixo_Reserva"  --model non_repairable --ttf 1100,1380,1640,1890,2080,2410
 
-# 5. Adiciona um novo tempo de falha em um modo de falha
-rbd block mode-append "Eixo" -s "SYS_TESTE" --name "Quebra" --ttf 1450,1680
+# 5. Conectar cada bloco ao seu gate série.
+rbd block connect "Motor" --gate "G_SERIE_01"
+rbd block connect "Bomba" --gate "G_SERIE_01"
+rbd block connect "Eixo"  --gate "G_SERIE_01"
 
-# 6. Adiciona um novo modo de falha
-rbd block mode-add "Bomba" -s "SYS_TESTE" --name "Cavitacao" --ttf 2100,1980,2340,2560
-rbd block mode-add "Bomba" -s "SYS_TESTE" --name "Desgaste_Impelidor" --ttf 4500,4100,5200
+rbd block connect "Motor_Reserva" --gate "G_SERIE_02"
+rbd block connect "Bomba_Reserva" --gate "G_SERIE_02"
+rbd block connect "Eixo_Reserva"  --gate "G_SERIE_02"
 
-rbd block mode-add "Motor" -s "SYS_TESTE" --name "Curto_Circuito"      --ttf 2800,3100,2600,3400,2900
-rbd block mode-add "Motor" -s "SYS_TESTE" --name "Falha_Rolamento"     --ttf 1800,2100,1600,2300,1900,2000
-rbd block mode-add "Motor" -s "SYS_TESTE" --name "Degradacao_Isolamento" --ttf 5200,4800,5600,5100,4900
-rbd block mode-add "Motor" -s "SYS_TESTE" --name "Sobrecarga_Termica"  --ttf 3500,3200,3800,3100,3600
+# 6. Conectar os dois ramos ao paralelo e definir a raiz.
+# Conectar um gate série diretamente ao sistema criaria outra raiz, não um ramo.
+rbd gate connect "G_SERIE_01" --to "G_PARALELO" --target-type gate
+rbd gate connect "G_SERIE_02" --to "G_PARALELO" --target-type gate
+rbd gate root "G_PARALELO"
 
-
-# 5. Cria o gate e conecta
-rbd gate add "G_SERIE" -s "SYS_TESTE" --type series
-
-rbd block connect "Motor" -s "SYS_TESTE" --gate "G_SERIE"
-rbd block connect "Bomba" -s "SYS_TESTE" --gate "G_SERIE"
-rbd block connect "Eixo"  -s "SYS_TESTE" --gate "G_SERIE"
-
-rbd gate connect "G_SERIE" -s "SYS_TESTE" --to "SYS_TESTE" --target-type system
-
-# 6. Calcula
-rbd calc "SYS_TESTE" --t 2000 --bx 10
-
-# 7. Exporta critérios para PROMETHEE II
-rbd criteria "SYS_TESTE" --t 2000 --bx 10
-
-
-# Query
-
-
-MATCH (b:Block {system: 'SYS_TESTE'})-[:HAS_SNAPSHOT]->(s:Snapshot)
-RETURN b.name AS componente, 
-       toString(s.timestamp) AS timestamp,
-       s.t AS t,
-       s.R_t AS R_componente,
-       s.R_equipamento AS R_equipamento,
-       s.R_sistema AS R_sistema,
-       s.mttf AS mttf,
-       s.birnbaum_importance AS IB,
-       s.criticality_importance AS CI
-ORDER BY b.name, s.timestamp
-
-# Exemplo para um sistema com modos de falha (Adaptar com exemplo da aula)
-
-rbd system create "MOTOR_02"
-rbd block add "Motor" -s "MOTOR_02"
-rbd gate add "G" -s "MOTOR_02" --type series
-rbd block connect "Motor" -s "MOTOR_02" --gate "G"
-rbd gate connect "G" -s "MOTOR_02" --to "MOTOR_02" --target-type system
-
-rbd block mode-add "Motor" -s "MOTOR_02" --name "Curto_Circuito"   --ttf 2800,3100,2600,3400,2900
-rbd block mode-add "Motor" -s "MOTOR_02" --name "Falha_Rolamento"  --ttf 1800,2100,1600,2300,1900
-rbd block mode-add "Motor" -s "MOTOR_02" --name "Sobrecarga"       --ttf 3500,3200,3800,3100,3600
-
-rbd calc "MOTOR_02" --t 2000
-
-# Exemplo para sistema com 3 bombas em série
-
-# Sistema
-rbd system create "ESTUDO_BOMBEAMENTO"
-
-# ── Gates de equipamento ──────────────────────────────────────────────────
-# Gate raiz
-rbd gate add "G_ROOT"   -s "ESTUDO_BOMBEAMENTO" --type series
-
-# Bombas (paralelo — ao menos 1 deve operar)
-rbd gate add "G_BOMBAS" -s "ESTUDO_BOMBEAMENTO" --type parallel
-
-# Subsistemas de cada bomba (série interna)
-rbd gate add "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO" --type series
-rbd gate add "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO" --type series
-rbd gate add "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO" --type series
-
-# ── Blocos — Bomba 01 ─────────────────────────────────────────────────────
-rbd block add "Motor_01"      -s "ESTUDO_BOMBEAMENTO" --ttf 3200,2800,3500,2600,3100
-rbd block add "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO" --ttf 8500,9200,7800,9800,8900
-rbd block add "Bomba_01"      -s "ESTUDO_BOMBEAMENTO" --ttf 4500,4100,5200,3900,4800
-
-# ── Blocos — Bomba 02 ─────────────────────────────────────────────────────
-rbd block add "Motor_02"      -s "ESTUDO_BOMBEAMENTO" --ttf 2900,3300,2700,3100,2800
-rbd block add "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO" --ttf 9100,8600,9500,8200,9800
-rbd block add "Bomba_02"      -s "ESTUDO_BOMBEAMENTO" --ttf 4200,4800,3900,5100,4400
-
-# ── Blocos — Bomba 03 ─────────────────────────────────────────────────────
-rbd block add "Motor_03"      -s "ESTUDO_BOMBEAMENTO" --ttf 3400,2900,3600,2700,3200
-rbd block add "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO" --ttf 8800,9400,8100,9600,8500
-rbd block add "Bomba_03"      -s "ESTUDO_BOMBEAMENTO" --ttf 4700,4300,5000,3800,4600
-
-# ── Conexões — Bomba 01 ───────────────────────────────────────────────────
-rbd block connect "Motor_01"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_01"
-rbd block connect "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_01"
-rbd block connect "Bomba_01"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_01"
-
-# ── Conexões — Bomba 02 ───────────────────────────────────────────────────
-rbd block connect "Motor_02"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_02"
-rbd block connect "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_02"
-rbd block connect "Bomba_02"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_02"
-
-# ── Conexões — Bomba 03 ───────────────────────────────────────────────────
-rbd block connect "Motor_03"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_03"
-rbd block connect "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_03"
-rbd block connect "Bomba_03"       -s "ESTUDO_BOMBEAMENTO" --gate "G_BOMBA_03"
-
-# ── Hierarquia de gates ───────────────────────────────────────────────────
-rbd gate connect "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO" --to "G_BOMBAS" --target-type gate
-rbd gate connect "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO" --to "G_BOMBAS" --target-type gate
-rbd gate connect "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO" --to "G_BOMBAS" --target-type gate
-rbd gate connect "G_BOMBAS"   -s "ESTUDO_BOMBEAMENTO" --to "G_ROOT"   --target-type gate
-rbd gate connect "G_ROOT"     -s "ESTUDO_BOMBEAMENTO" --to "ESTUDO_BOMBEAMENTO" --target-type system
-
-# ── Calcular ──────────────────────────────────────────────────────────────
-rbd calc    "ESTUDO_BOMBEAMENTO" --t 2000 --bx 10
-rbd summary "ESTUDO_BOMBEAMENTO" --t 2000
-
-# Exemplo koon
-
-# Sistema
-rbd system create "ESTUDO_BOMBEAMENTO_KOON"
-
-# ── Gates ─────────────────────────────────────────────────────────────────
-rbd gate add "G_BOMBAS"   -s "ESTUDO_BOMBEAMENTO_KOON" --type koon --k 2
-rbd gate add "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO_KOON" --type series
-rbd gate add "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO_KOON" --type series
-rbd gate add "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO_KOON" --type series
-
-# ── Blocos — Bomba 01 ─────────────────────────────────────────────────────
-rbd block add "Motor_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 3200,2800,3500,2600,3100
-rbd block add "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 8500,9200,7800,9800,8900
-rbd block add "Bomba_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 4500,4100,5200,3900,4800
-
-# ── Blocos — Bomba 02 ─────────────────────────────────────────────────────
-rbd block add "Motor_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 2900,3300,2700,3100,2800
-rbd block add "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 9100,8600,9500,8200,9800
-rbd block add "Bomba_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 4200,4800,3900,5100,4400
-
-# ── Blocos — Bomba 03 ─────────────────────────────────────────────────────
-rbd block add "Motor_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 3400,2900,3600,2700,3200
-rbd block add "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 8800,9400,8100,9600,8500
-rbd block add "Bomba_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --ttf 4700,4300,5000,3800,4600
-
-# ── Conexões ──────────────────────────────────────────────────────────────
-rbd block connect "Motor_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_01"
-rbd block connect "Acoplamento_01" -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_01"
-rbd block connect "Bomba_01"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_01"
-
-rbd block connect "Motor_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_02"
-rbd block connect "Acoplamento_02" -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_02"
-rbd block connect "Bomba_02"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_02"
-
-rbd block connect "Motor_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_03"
-rbd block connect "Acoplamento_03" -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_03"
-rbd block connect "Bomba_03"       -s "ESTUDO_BOMBEAMENTO_KOON" --gate "G_BOMBA_03"
-
-# ── Hierarquia ────────────────────────────────────────────────────────────
-rbd gate connect "G_BOMBA_01" -s "ESTUDO_BOMBEAMENTO_KOON" --to "G_BOMBAS" --target-type gate
-rbd gate connect "G_BOMBA_02" -s "ESTUDO_BOMBEAMENTO_KOON" --to "G_BOMBAS" --target-type gate
-rbd gate connect "G_BOMBA_03" -s "ESTUDO_BOMBEAMENTO_KOON" --to "G_BOMBAS" --target-type gate
-rbd gate connect "G_BOMBAS"   -s "ESTUDO_BOMBEAMENTO_KOON" --to "ESTUDO_BOMBEAMENTO_KOON" --target-type system
-
-# ── Calcular ──────────────────────────────────────────────────────────────
-rbd calc    "ESTUDO_BOMBEAMENTO_KOON" --t 2000 --bx 10
-rbd summary "ESTUDO_BOMBEAMENTO_KOON" --t 2000
-
-
-
-
-rbd system create VAL_C12_Misto_RAM
-
-rbd gate add G_ROOT -s VAL_C12_Misto_RAM --type series
-rbd gate connect G_ROOT -s VAL_C12_Misto_RAM --to VAL_C12_Misto_RAM --target-type system
-
-rbd block add Sensor_NR -s VAL_C12_Misto_RAM \
-  --model non_repairable \
-  --ttf 900,1000,1100,950,1050 \
-  --repair-times 2,3,2.5
-
-rbd block connect Sensor_NR -s VAL_C12_Misto_RAM --gate G_ROOT
-
-rbd block add Motor_R -s VAL_C12_Misto_RAM \
-  --model repairable_crow \
-  --ttf 300,350,420,500,620 \
-  --repair-times 8,9,10,9
-
-rbd block connect Motor_R -s VAL_C12_Misto_RAM --gate G_ROOT
-
-rbd block add Atuador_Substituivel -s VAL_C12_Misto_RAM \
-  --model replaceable \
-  --ttf 1500,1700,1600,1800,1550 \
-  --repair-times 4,5,4.5
-
-rbd block connect Atuador_Substituivel -s VAL_C12_Misto_RAM --gate G_ROOT
-
-###################################################################
-
-:param system => 'VAL_C13_Reparavel_Modos_Falha';
-
-MATCH (s:System)
-WHERE s.name = $system OR s.original_name = $system
-
-WITH collect(s.name) + collect(s.original_name) AS system_names
-UNWIND system_names AS system_name
-WITH DISTINCT system_name
-WHERE system_name IS NOT NULL
-
-OPTIONAL MATCH (b:Block {system: system_name})
-OPTIONAL MATCH (b)-[:HAS_SNAPSHOT]->(sn:Snapshot)
-OPTIONAL MATCH (fm:FailureMode {system: system_name})
-OPTIONAL MATCH (g:Gate {system: system_name})
-OPTIONAL MATCH (s:System {name: system_name})
-
-DETACH DELETE s, b, sn, fm, g;
+# 7. Conferir o grafo interpretado pela aplicação e calcular.
+rbd system topology
+rbd calc --t 2000 --bx 10
+rbd summary --t 2000

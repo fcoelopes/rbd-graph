@@ -155,6 +155,28 @@ def _reliability_curves_chart(curve_data: dict, max_width: float):
         return None
 
 
+def _maintenance_cost_chart(data: dict, max_width: float):
+    points = data.get("curve") or []
+    if len(points) < 2:
+        return None
+    plt = _setup_matplotlib()
+    fig, ax = plt.subplots(figsize=(7.2, 3.8))
+    ax.plot([point["interval"] for point in points], [point["cost_rate"] for point in points],
+            color="#1e3a5f", linewidth=2.4)
+    ax.scatter([data["optimal_interval"]], [data["minimum_cost_rate"]],
+               color="#d4920a", s=50, zorder=5, label="Melhor intervalo no horizonte")
+    ax.axvline(data["optimal_interval"], color="#d4920a", linestyle="--", linewidth=1)
+    ax.set_title("Custo esperado de manutenção por hora", fontsize=11, fontweight="bold")
+    ax.set_xlabel("Intervalo preventivo (h)", fontsize=9)
+    ax.set_ylabel("Custo / h (escala log)", fontsize=9)
+    ax.set_yscale("log")
+    ax.grid(True, color="#e2e8f0", linewidth=0.8)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(fontsize=7)
+    ax.tick_params(labelsize=8)
+    return _finish_chart(fig, plt, max_width, 8.0*cm)
+
+
 def _ram_curves_chart(sim_data: dict, max_width: float):
     """Gera gráfico RAM com R(t) e A(t), priorizando disponibilidade."""
     t_points = sim_data.get("t_points") or []
@@ -789,6 +811,7 @@ def generate_report_pdf(
     reliability_chart_data: dict | None = None,
     summary_data: dict | None = None,
     diagram_details: list[tuple[str, str]] | None = None,
+    maintenance_data: list[dict] | None = None,
     analyst:      str = "",
     company:      str = "",
 ) -> bytes:
@@ -954,6 +977,8 @@ def generate_report_pdf(
             items.append("4. Alocação ARINC-IC — metas de MTBF por componente")
     if sim_data:
         items.append(f"{'5' if arinc_data else '4'}. Simulação RAM — A(t), ENF, MTTR simulado")
+    if maintenance_data:
+        items.append("Análise de custo ótimo de manutenção por bloco")
 
     for item in items:
         story.append(Paragraph(f"   {item}", s["body"]))
@@ -1090,13 +1115,12 @@ def generate_report_pdf(
                 s["body"],
             ))
             story.append(Paragraph(
-                "A alocação ARINC-IC deste relatório é definida para sistemas não reparáveis. "
+                "Não foi possível calcular a alocação ARINC-IC. "
                 f"Motivo: {xml_escape(str(arinc_data['error']))}",
                 s["note"],
             ))
             story.append(Paragraph(
-                "Para este sistema reparável, use as métricas de disponibilidade, Crow-AMSAA e "
-                "simulação RAM como base de análise.",
+                "Revise a elegibilidade dos blocos, os limites r_max e o requisito do sistema.",
                 s["note"],
             ))
             story.append(Spacer(1, 0.3*cm))
@@ -1104,7 +1128,8 @@ def generate_report_pdf(
             story.append(Paragraph(
                 f"MTBF alvo do sistema: <b>{arinc_data.get('mtbf_system_req', 0):,.0f} h</b>  |  "
                 f"Limiar feasibility: <b>{arinc_data.get('feasibility_threshold', 0.75)}</b>  |  "
-                f"R_sistema(t): <b>{arinc_data.get('R_system', 0):.4f}</b>",
+                f"R atual(t): <b>{arinc_data.get('R_system', 0):.4f}</b>  |  "
+                f"R após alocação(t): <b>{arinc_data.get('R_system_allocated', 0):.4f}</b>",
                 s["body"]
             ))
             story.append(Spacer(1, 0.3*cm))
@@ -1203,6 +1228,44 @@ def generate_report_pdf(
         note = sim_data.get("method_note", "")
         if note:
             story.append(Paragraph(note, s["note"]))
+
+    for cost_data in (maintenance_data or []):
+        story.append(PageBreak())
+        story.append(Paragraph("Custo ótimo de manutenção preventiva", s["section"]))
+        story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
+        story.append(Spacer(1, 0.3*cm))
+        story.append(Paragraph(
+            f"Bloco: {xml_escape(cost_data['block'])}. Política de substituição por idade.",
+            s["body"],
+        ))
+        rows = [
+            ["Custo PMM / preventivo (Cp)", f"{cost_data['preventive_cost']:,.2f}"],
+            ["Custo corretivo (Cf)", f"{cost_data['corrective_cost']:,.2f}"],
+            ["Horizonte de busca", f"{cost_data['max_interval']:,.2f} h"],
+            ["Melhor intervalo no horizonte", f"{cost_data['optimal_interval']:,.2f} h"],
+            ["Custo esperado mínimo", f"{cost_data['minimum_cost_rate']:,.4f} / h"],
+        ]
+        table = Table(rows, colWidths=[7*cm, CONTENT_W-7*cm])
+        table.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+            ("FONTNAME", (1, 0), (1, -1), "Courier"),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ("ROWBACKGROUNDS", (0, 0), (-1, -1), [WHITE, LGRAY]),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.append(table)
+        story.append(Spacer(1, 0.4*cm))
+        chart = _maintenance_cost_chart(cost_data, CONTENT_W)
+        if chart:
+            story.append(chart)
+        story.append(Spacer(1, 0.3*cm))
+        story.append(Paragraph(xml_escape(cost_data["method_note"]), s["note"]))
+        if cost_data["at_horizon_limit"]:
+            story.append(Paragraph(
+                "O melhor ponto está no limite do horizonte: amplie a busca antes de definir uma política.",
+                s["note"],
+            ))
 
     # ── Constrói ──────────────────────────────────────────────────────────────
     doc.build(story)

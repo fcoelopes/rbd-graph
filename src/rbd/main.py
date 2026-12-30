@@ -5,9 +5,7 @@ from __future__ import annotations
 
 import os
 import logging
-import threading
-import time
-from collections import defaultdict, deque
+from ipaddress import ip_address
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
@@ -16,17 +14,20 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
 from rbd import auth as auth_utils
 from rbd import db_auth
 from rbd import db_tsdb
+from rbd.body_limit import RequestBodyLimitMiddleware
+from rbd.idempotency import IdempotencyMiddleware
 from rbd.models import (
     ARINCResponse, ARINCICResponse, SimulationResponse, BlockConnectRequest, BlockCreate, BlockUpdate, BlockCostUpdate, BlockFeasibilityUpdate, BlockResponse,
     CanvasPayload,
-    BlockTTFAppend, CriteriaResponse, ComponentCriteria,
-    FailureModeCreate, FailureModeAppend, FailureModeResponse,
-    GateConnectRequest, GateCreate, GateInsertAfterRequest, GateResponse, GateUpdate,
+    BlockTTFAppend, BlockSuspendedAppend, CriteriaResponse, ComponentCriteria,
+    FailureModeCreate, FailureModeUpdate, FailureModeAppend, FailureModeResponse,
+    GateConnectRequest, GateCreate, GateInsertAfterRequest, GateParallelBranchRequest, GateParallelWithRequest, GateResponse, GateUpdate,
     SystemConnectRequest,
     SystemCreate, SystemResponse, SystemUpdate,
     AuthRequest, TokenResponse, UserResponse,
@@ -41,8 +42,6 @@ if not logger.handlers:
     audit_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(audit_handler)
 logger.propagate = False
-_auth_attempts: dict[tuple[str, str], deque[float]] = defaultdict(deque)
-_auth_attempts_lock = threading.Lock()
 
 
 @asynccontextmanager
@@ -76,14 +75,14 @@ cors_origins = [
 ]
 if "*" in cors_origins:
     raise RuntimeError("CORS_ORIGINS não pode usar wildcard '*'. Configure origens explícitas.")
-if cors_origins:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cors_origins,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept"],
-    )
+try:
+    max_request_body_bytes = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(10 * 1024 * 1024)))
+except ValueError as exc:
+    raise RuntimeError("MAX_REQUEST_BODY_BYTES deve ser um inteiro positivo.") from exc
+if max_request_body_bytes < 1:
+    raise RuntimeError("MAX_REQUEST_BODY_BYTES deve ser um inteiro positivo.")
+app.add_middleware(IdempotencyMiddleware, max_response_bytes=2 * max_request_body_bytes + 1024)
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=max_request_body_bytes)
 
 
 def _auth_required() -> bool:
@@ -127,26 +126,25 @@ def _security_headers(response: Response, request: Request) -> Response:
     return response
 
 
-def _rate_limited(request: Request) -> bool:
+async def _rate_limited(request: Request) -> bool:
     limits = {"/auth/login": 10, "/auth/register": 5}
     limit = limits.get(request.url.path)
-    if request.method != "POST" or limit is None:
+    if not _auth_required() or request.method != "POST" or limit is None:
         return False
-    now = time.monotonic()
-    key = (request.client.host if request.client else "unknown", request.url.path)
-    with _auth_attempts_lock:
-        attempts = _auth_attempts[key]
-        while attempts and attempts[0] <= now - 60:
-            attempts.popleft()
-        if len(attempts) >= limit:
-            return True
-        attempts.append(now)
-        return False
+    client_key = request.client.host if request.client else "unknown"
+    if os.getenv("TRUST_PROXY_HEADERS", "false").lower() in {"1", "true", "yes", "on"}:
+        forwarded_ip = request.headers.get("X-Real-IP")
+        if forwarded_ip:
+            try:
+                client_key = str(ip_address(forwarded_ip))
+            except ValueError:
+                pass
+    return await run_in_threadpool(db_auth.check_auth_rate_limit, client_key, request.url.path, limit)
 
 
 @app.middleware("http")
 async def require_jwt_when_enabled(request, call_next):
-    if _rate_limited(request):
+    if await _rate_limited(request):
         return _security_headers(
             JSONResponse(status_code=429, content={"detail": "Muitas tentativas. Aguarde 60 segundos."}), request,
         )
@@ -171,6 +169,7 @@ async def require_jwt_when_enabled(request, call_next):
     elif request.headers.get("Authorization"):
         subject = _bearer_subject(request.headers.get("Authorization"))
 
+    request.state.auth_subject = subject
     response = await call_next(request)
     if request.url.path.startswith("/systems") or request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         logger.info(
@@ -179,6 +178,15 @@ async def require_jwt_when_enabled(request, call_next):
         )
     return _security_headers(response, request)
 
+
+if cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept", "Idempotency-Key"],
+    )
 
 @app.get("/health", include_in_schema=False)
 def health():
@@ -357,6 +365,8 @@ def create_block(system: str, body: BlockCreate):
                     body.repair_policy, body.repair_effectiveness_q,
                     body.feasibility, body.r_max, body.custo_pmm, body.codigo_bom,
                     body.model_type)
+    if body.corrective_cost is not None:
+        db.update_block_corrective_cost(system, body.name, body.corrective_cost)
     return BlockResponse(
         name=body.name, model_type=body.model_type,
         failure_process=body.failure_process, repair_process=body.repair_process,
@@ -366,6 +376,7 @@ def create_block(system: str, body: BlockCreate):
         repair_effectiveness_q=body.repair_effectiveness_q or 0.0,
         feasibility=body.feasibility, r_max=body.r_max,
         custo_pmm=body.custo_pmm, codigo_bom=body.codigo_bom,
+        corrective_cost=body.corrective_cost,
         system=system,
     )
 
@@ -409,6 +420,20 @@ def append_block_ttf(system: str, block: str, body: BlockTTFAppend):
     return BlockResponse(**updated)
 
 
+@app.patch("/systems/{system}/blocks/{block}/suspended", response_model=BlockResponse, status_code=200)
+def append_block_suspended(system: str, block: str, body: BlockSuspendedAppend):
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    current = next((item for item in db.list_blocks(system) if item["name"] == block), None)
+    if current and current.get("model_type") in {"repairable_crow", "failure_modes", "repairable_failure_modes"}:
+        raise HTTPException(400, "Este modelo não aceita suspensões diretas. Use modos de falha quando aplicável.")
+    updated = db.append_block_suspended(system, block, body.suspended)
+    if not updated:
+        raise HTTPException(404, f"Bloco '{block}' não existe.")
+    return BlockResponse(**updated)
+
+
 @app.get("/systems/{system}/criteria", response_model=CriteriaResponse)
 def criteria(
     system: str,
@@ -419,7 +444,7 @@ def criteria(
     Exporta critérios por componente prontos para o PROMETHEE II.
     Payload enxuto: R(t), F(t), MTTF, Bx Life, λ(t), IB, CI.
     """
-    raw = _load_graph_or_400(system)
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
 
     try:
         result = engine.calc(system, raw, t, bx=bx)
@@ -483,13 +508,14 @@ def optimize(
     t:        float = Query(..., gt=0,          description="Instante t para a análise"),
     r_target: float = Query(..., gt=0, lt=1.0,  description="Meta de confiabilidade do sistema (ex: 0.95)"),
 ):
-    raw = _load_graph_or_400(system)
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
         return engine.optimize_allocation(system, raw, t, r_target)
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
-    except Exception as e:
-        raise HTTPException(500, f"Falha interna na simulação RAM: {e}")
+    except Exception:
+        logger.exception("Falha interna na otimização do sistema %s", system)
+        raise HTTPException(500, "Erro interno do servidor.")
 
 
 @app.get("/systems/{system}/importance-curve")
@@ -497,7 +523,7 @@ def importance_curve(
     system:   str,
     n_points: int = Query(50, ge=10, le=200, description="Número de pontos na curva"),
 ):
-    raw = _load_graph_or_400(system)
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
         return engine.importance_curve(system, raw, n_points)
     except (ValueError, RuntimeError) as e:
@@ -514,13 +540,15 @@ def arinc_allocation(
     Alocação ARINC — distribui o requisito de MTBF do sistema entre os blocos
     proporcionalmente às suas taxas históricas de falha.
 
-    Princípio: W_i = λ_histórica_i → λ_i_alvo = (W_i / ΣW_i) × λ_system_req
+    Em série: W_i = λ_histórica_i → λ_i_alvo = (W_i / ΣW_i) × λ_system_req.
+    Em paralelo/k-n, as proporções são conservadas e a meta é resolvida
+    na topologia real, usando taxas exponenciais equivalentes no instante t.
 
     O campo `gap` por bloco indica a diferença entre MTBF alvo e MTBF atual:
     - gap > 0 → bloco precisa melhorar (revisar periodicidade do plano PM)
     - gap < 0 → bloco já supera a meta (pode relaxar frequência de manutenção)
     """
-    raw = _load_graph_or_400(system)
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
         lambda_req = 1.0 / mtbf_target
         return engine.arinc_allocation(system, raw, t, lambda_req)
@@ -547,7 +575,7 @@ def arinc_ic_allocation(
     - lambda_target / mtbf_target → meta operacional para o plano PM no SAP
     - R_target / delta_R          → meta de projeto com sinal CAPEX vs OPEX
     """
-    raw = _load_graph_or_400(system)
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
         lambda_req = 1.0 / mtbf_target
         return engine.arinc_ic_allocation(system, raw, t, lambda_req, f_max)
@@ -581,7 +609,7 @@ def simulate(
 
     Pré-requisito: rbd calc deve ter sido executado para ajustar as distribuições.
     """
-    raw = _load_graph_or_400(system)
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
         from rbd.engine_sim import simulate_ram
         from rbd.models import SimBlockResult
@@ -640,6 +668,8 @@ def report(
     seed:        int | None    = Query(None, description="Semente RAM para reprodutibilidade"),
     analyst:     str           = Query("",          description="Nome do analista"),
     company:     str           = Query("",          description="Empresa / Unidade"),
+    maintenance_block: str | None = Query(None, description="Bloco para análise do custo de substituição por idade"),
+    max_interval: float | None = Query(None, gt=0, description="Horizonte de busca do intervalo preventivo (h)"),
 ):
     """
     Gera relatório PDF completo do estudo RBD.
@@ -659,6 +689,17 @@ def report(
         from rbd.engine_sim import simulate_ram
 
         diagram_raw = _canvas_analysis_raw(system, raw)
+        maintenance_data = None
+        if maintenance_block is not None:
+            from rbd.maintenance_cost import analyze_maintenance_cost
+            maintenance_data = [analyze_maintenance_cost(
+                diagram_raw, maintenance_block, max_interval if max_interval is not None else t * 10,
+            )]
+        elif diagram_raw.get("root_gate"):
+            from rbd.maintenance_cost import analyze_configured_maintenance_costs
+            maintenance_data = analyze_configured_maintenance_costs(
+                diagram_raw, max_interval if max_interval is not None else t * 10
+            )
         metrics, R_sys = collect_diagram_metrics(diagram_raw, t)
         svg_str = generate_rbd_svg(system, diagram_raw, t, metrics, R_sys)
         diagram_details = generate_rbd_detail_svgs(system, diagram_raw, t, metrics)
@@ -728,6 +769,7 @@ def report(
             reliability_chart_data = reliability_chart_data,
             summary_data = summary_data,
             diagram_details = diagram_details,
+            maintenance_data = maintenance_data,
             analyst     = analyst,
             company     = company,
         )
@@ -738,6 +780,24 @@ def report(
         )
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
+
+@app.get("/systems/{system}/maintenance-cost")
+def maintenance_cost(
+    system: str,
+    block: str = Query(..., min_length=1),
+    max_interval: float = Query(..., gt=0),
+):
+    """Custo ótimo de substituição preventiva por idade para um bloco."""
+    from rbd.maintenance_cost import analyze_maintenance_cost
+
+    raw = _load_graph_or_400(system)
+    try:
+        return analyze_maintenance_cost(
+            _canvas_analysis_raw(system, raw), block, max_interval
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
 
 @app.get("/systems/{system}/blocks/{block}/history")
 def block_history(system: str, block: str, limit: int = Query(100, ge=1, le=1000)):
@@ -764,6 +824,9 @@ def update_block_cost(system: str, block: str, body: BlockCostUpdate):
     _require_system(system)
     if not db.block_exists(system, block):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
+    current = next((item for item in db.list_blocks(system) if item["name"] == block), None)
+    if current and current.get("corrective_cost") is not None and body.custo_pmm >= current["corrective_cost"]:
+        raise HTTPException(400, "O custo PMM deve ser menor que o custo corretivo cadastrado.")
     db.update_block_cost(system, block, body.custo_pmm, body.codigo_bom)
     return {"block": block, "custo_pmm": body.custo_pmm, "codigo_bom": body.codigo_bom}
 
@@ -798,7 +861,7 @@ def connect_block(system: str, block: str, body: BlockConnectRequest):
         raise HTTPException(404, f"Bloco '{block}' não existe no sistema '{system}'.")
     if not db.gate_exists(system, body.gate):
         raise HTTPException(404, f"Gate '{body.gate}' não existe no sistema '{system}'.")
-    db.connect_block_to_gate(system, block, body.gate)
+    db.connect_block_to_gate(system, block, body.gate, body.position)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -813,7 +876,7 @@ def add_failure_mode(system: str, block: str, body: FailureModeCreate):
     if db.failure_mode_exists(system, block, body.name):
         raise HTTPException(409, f"Modo '{body.name}' já existe no bloco '{block}'.")
     db.create_failure_mode(system, block, body.name, body.ttf, body.suspended)
-    return FailureModeResponse(name=body.name, ttf=body.ttf, block=block, system=system)
+    return FailureModeResponse(name=body.name, ttf=body.ttf, suspended=body.suspended, block=block, system=system)
 
 
 @app.get("/systems/{system}/blocks/{block}/modes", response_model=list[FailureModeResponse])
@@ -822,6 +885,19 @@ def list_failure_modes(system: str, block: str):
     if not db.block_exists(system, block):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     return [FailureModeResponse(**m) for m in db.list_failure_modes(system, block)]
+
+
+@app.patch("/systems/{system}/blocks/{block}/modes/{mode}", response_model=FailureModeResponse)
+def update_failure_mode(system: str, block: str, mode: str, body: FailureModeUpdate):
+    _require_system(system)
+    if not db.block_exists(system, block) or not db.failure_mode_exists(system, block, mode):
+        raise HTTPException(404, f"Modo '{mode}' não existe no bloco '{block}'.")
+    if body.name != mode and db.failure_mode_exists(system, block, body.name):
+        raise HTTPException(409, f"Modo '{body.name}' já existe no bloco '{block}'.")
+    updated = db.update_failure_mode(system, block, mode, body.name, body.ttf, body.suspended)
+    if not updated:
+        raise HTTPException(404, f"Modo '{mode}' não existe no bloco '{block}'.")
+    return FailureModeResponse(**updated)
 
 
 @app.delete("/systems/{system}/blocks/{block}/modes/{mode}", status_code=204)
@@ -895,7 +971,7 @@ def connect_gate(system: str, gate: str, body: GateConnectRequest, authorization
     if body.target_type == "gate":
         if not db.gate_exists(system, body.target):
             raise HTTPException(404, f"Gate destino '{body.target}' não existe.")
-        db.connect_gate_to_gate(system, gate, body.target)
+        db.connect_gate_to_gate(system, gate, body.target, body.position)
     elif body.target == system:
         db.connect_gate_to_system(system, gate)
     else:
@@ -909,6 +985,30 @@ def connect_gate(system: str, gate: str, body: GateConnectRequest, authorization
         db.connect_system_to_gate(system, body.target, gate)
 
 
+@app.post("/systems/{system}/gates/{gate}/parallel-branch", status_code=201)
+def create_parallel_branch(system: str, gate: str, body: GateParallelBranchRequest):
+    _require_system(system)
+    if body.parallel_gate == body.series_gate or gate in (body.parallel_gate, body.series_gate):
+        raise HTTPException(422, "Os gates devem ter nomes diferentes.")
+    try:
+        db.wrap_gate_in_parallel(system, gate, body.parallel_gate, body.series_gate)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"parallel_gate": body.parallel_gate, "series_gate": body.series_gate}
+
+
+@app.post("/systems/{system}/gates/{gate}/parallel-with", status_code=201)
+def parallel_with_existing_gate(system: str, gate: str, body: GateParallelWithRequest):
+    _require_system(system)
+    if len({gate, body.other_gate, body.parallel_gate}) != 3:
+        raise HTTPException(422, "Os gates devem ter nomes diferentes.")
+    try:
+        db.place_existing_gates_in_parallel(system, gate, body.other_gate, body.parallel_gate)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"parallel_gate": body.parallel_gate, "other_gate": body.other_gate}
+
+
 @app.post("/systems/{system}/gates/{gate}/insert-after", status_code=204)
 def insert_gate_after(system: str, gate: str, body: GateInsertAfterRequest):
     _require_system(system)
@@ -918,7 +1018,10 @@ def insert_gate_after(system: str, gate: str, body: GateInsertAfterRequest):
         raise HTTPException(404, f"Gate novo '{body.gate}' não existe no sistema '{system}'.")
     if gate == body.gate:
         raise HTTPException(409, "Gate novo não pode ser o mesmo gate anterior.")
-    db.insert_gate_after(system, gate, body.gate)
+    try:
+        db.insert_gate_after(system, gate, body.gate)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.post("/systems/{system}/systems/{child_system}/connect", status_code=204)
@@ -1079,7 +1182,10 @@ def _resolve_analysis_time(t: float | None, tempo: float | None) -> float:
 def _canvas_analysis_raw(system: str, raw: dict) -> dict:
     from rbd.diagram import raw_ordered_by_canvas
 
-    return raw_ordered_by_canvas(raw, db.get_canvas(system)) or raw
+    canvas = db.get_canvas(system)
+    if canvas.get("interpretation") == "graph":
+        return raw
+    return raw_ordered_by_canvas(raw, canvas) or raw
 
 
 @app.get("/systems/{system}/summary", response_model=SummaryResponse)

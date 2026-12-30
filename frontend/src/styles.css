@@ -799,6 +799,70 @@ p {
   text-transform: uppercase;
 }
 
+.gate-frame-label:has(.gate-frame-branch-control) {
+  grid-template-columns: minmax(48px, auto) minmax(0, 1fr) auto 28px;
+}
+
+.gate-frame-branch-control {
+  position: relative;
+  pointer-events: all;
+}
+
+.gate-frame-branch-add {
+  min-height: 26px;
+  border-color: rgba(91, 134, 255, 0.54);
+  border-radius: 6px;
+  background: rgba(91, 134, 255, 0.16);
+  padding: 2px 8px;
+  color: var(--text-code);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.gate-frame-branch-menu {
+  position: absolute;
+  z-index: 25;
+  top: calc(100% + 6px);
+  right: 0;
+  display: grid;
+  min-width: 150px;
+  overflow: hidden;
+  border: 1px solid rgba(91, 134, 255, 0.65);
+  border-radius: 8px;
+  background: #151b29;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+  text-transform: none;
+}
+
+.gate-frame-menu-caption {
+  padding: 8px 12px 5px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.gate-frame-branch-menu button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 9px 12px;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+}
+
+.gate-frame-branch-menu button:hover:not(:disabled) {
+  background: rgba(91, 134, 255, 0.2);
+  transform: none;
+}
+
+.react-flow__node:has(.gate-frame-branch-menu) {
+  z-index: 1000 !important;
+}
+
 .gate-frame-label strong {
   color: var(--text-code);
   font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
@@ -1007,9 +1071,43 @@ p {
 }
 
 .gate-node {
+  position: relative;
   min-width: 180px;
   padding: 0;
   text-align: center;
+}
+
+.gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px;
+  margin-top: 2px;
+}
+
+.gate-actions button,
+.gate-actions-menu button {
+  border: 1px solid #afc8e8;
+  border-radius: 5px;
+  background: #f5f9ff;
+  color: #245083;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+
+.gate-actions-menu {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid #afc8e8;
+  border-radius: 6px;
+  background: white;
+  box-shadow: 0 4px 12px #19345122;
 }
 
 .gate-header {
@@ -1135,6 +1233,37 @@ p {
   gap: 14px;
 }
 
+.block-gate-assignment {
+  display: grid;
+  gap: 7px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+
+.block-gate-assignment > label {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.block-gate-assignment > div {
+  display: flex;
+  gap: 8px;
+}
+
+.block-gate-assignment select {
+  min-width: 0;
+  flex: 1;
+}
+
+.block-gate-assignment small {
+  color: var(--text-muted);
+}
+
 .panel-editor-header {
   display: flex;
   align-items: start;
@@ -1183,46 +1312,47 @@ p {
   width: auto;
 }
 
-.model-help {
-  display: grid;
-  gap: 4px;
-  border: 1px solid var(--border-soft);
-  border-radius: 6px;
-  background: rgba(91, 134, 255, 0.08);
-  padding: 9px 10px;
-}
-
-.model-help strong {
-  color: var(--text-primary);
-  font-size: 12px;
-}
-
-.model-help span {
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
 .form-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-.derived-fields {
-  display: grid;
-  gap: 6px;
-  border: 1px solid var(--border-soft);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text-code);
-  padding: 9px 10px;
-  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 11px;
-}
-
 .block-editor-form .primary-action {
   justify-self: stretch;
+}
+
+.gate-parallel-action {
+  display: grid;
+  gap: 7px;
+  margin-top: 16px;
+}
+
+.gate-parallel-action label {
+  display: grid;
+  gap: 6px;
+}
+
+.gate-parallel-action label > span {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.gate-parallel-action select {
+  font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+}
+
+.gate-parallel-action .secondary-action {
+  white-space: normal;
+  text-align: center;
+}
+
+.gate-parallel-action p {
+  margin: 0;
 }
 
 .system-reference-panel {
@@ -2163,4 +2293,101 @@ p {
   .card-actions {
     justify-content: flex-start;
   }
+}
+
+
+.maintenance-kpi {
+  display: grid;
+  gap: 5px;
+  padding: 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(91, 122, 244, 0.12);
+}
+.maintenance-kpi span, .maintenance-kpi small, .maintenance-chart small { color: var(--text-muted); }
+.maintenance-kpi strong { font-size: 24px; color: var(--accent-strong); }
+.maintenance-chart { min-width: 0; padding: 10px; border: 1px solid var(--border-soft); border-radius: 10px; }
+.maintenance-chart svg { width: 100%; height: auto; display: block; }
+.maintenance-details { display: grid; gap: 7px; margin: 0; }
+.maintenance-details div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border-soft); padding-bottom: 5px; }
+.maintenance-details dt { color: var(--text-muted); }
+.maintenance-details dd { margin: 0; overflow-wrap: anywhere; text-align: right; }
+
+.fit-curves {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  background: #f7f8fb;
+}
+
+.fit-curve-card {
+  min-width: 0;
+  border: 1px solid #d4dbe7;
+  border-radius: 7px;
+  background: #fff;
+  padding: 9px;
+}
+
+.fit-curve-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  color: #1f2937;
+}
+
+.fit-curve-heading strong {
+  font-size: 11px;
+}
+
+.fit-curve-heading small,
+.fit-curve-caption,
+.fit-curves-empty {
+  color: #64748b;
+  font-size: 10px;
+}
+
+.fit-curve-card svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 4px;
+  overflow: visible;
+}
+
+.fit-curve-grid {
+  stroke: #e5eaf2;
+  stroke-width: 1;
+}
+
+.fit-curve-axis {
+  fill: #64748b;
+  font-size: 9px;
+}
+
+.fit-curve-marker {
+  stroke: #f59e0b;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+.fit-curve-line {
+  fill: none;
+  stroke: #125ca8;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fit-curve-card:nth-child(2) .fit-curve-line {
+  stroke: #d97706;
+}
+
+.fit-curve-caption {
+  display: block;
+  margin-top: 2px;
+}
+
+.fit-curves-empty {
+  margin: 0;
 }

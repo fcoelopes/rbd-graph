@@ -9,6 +9,68 @@ export type SimulationParams = {
   seed?: number;
 };
 
+export type ArincICParams = {
+  t: number;
+  mtbf_target: number;
+  f_max: number;
+};
+
+export type ArincICBlock = {
+  name: string;
+  ic: number;
+  feasibility: number;
+  weight: number;
+  excluded: boolean;
+  mtbf_current: number;
+  mtbf_target: number | null;
+  mtbf_gap: number | null;
+  R_current: number;
+  R_target: number | null;
+  delta_R: number | null;
+  capex_signal: boolean;
+  pm_interpretation: string;
+  project_interpretation: string;
+};
+
+export type ArincICResponse = {
+  system: string;
+  t: number;
+  feasibility_threshold: number;
+  mtbf_system_req: number;
+  R_system: number;
+  R_system_allocated: number;
+  blocks_active: ArincICBlock[];
+  blocks_excluded: ArincICBlock[];
+  method_note: string;
+};
+
+export type MaintenanceCostParams = {
+  block: string;
+  max_interval: number;
+};
+
+export type MaintenanceCostResponse = MaintenanceCostParams & {
+  preventive_cost: number;
+  corrective_cost: number;
+  model_type: string;
+  distribution: string;
+  optimal_interval: number;
+  minimum_cost_rate: number;
+  at_horizon_limit: boolean;
+  curve: Array<{ interval: number; cost_rate: number }>;
+  method_note: string;
+};
+
+export async function runMaintenanceCost(system: string, params: MaintenanceCostParams) {
+  const response = await api.get<MaintenanceCostResponse>(`/systems/${encodeURIComponent(system)}/maintenance-cost`, { params });
+  return response.data;
+}
+
+export async function runArincIC(system: string, params: ArincICParams) {
+  const response = await api.get<ArincICResponse>(`/systems/${encodeURIComponent(system)}/arinc-ic`, { params });
+  return response.data;
+}
+
 export async function runCalc(system: string, t: number, bx = 10) {
   const response = await api.get(`/systems/${encodeURIComponent(system)}/calc`, {
     params: { t, bx },
@@ -28,11 +90,13 @@ export async function runSimulation(system: string, params: SimulationParams) {
   return response.data;
 }
 
-export async function downloadReport(system: string, t: number, ramParams?: SimulationParams) {
+export async function downloadReport(system: string, t: number, ramParams?: SimulationParams, arincParams?: ArincICParams, maintenanceParams?: MaintenanceCostParams) {
   const response = await api.get<Blob>(`/systems/${encodeURIComponent(system)}/report`, {
     params: {
       t,
       ...(ramParams ?? {}),
+      ...(arincParams ? { mtbf_target: arincParams.mtbf_target, f_max: arincParams.f_max } : {}),
+      ...(maintenanceParams ? { maintenance_block: maintenanceParams.block, max_interval: maintenanceParams.max_interval } : {}),
     },
     responseType: "blob",
   });

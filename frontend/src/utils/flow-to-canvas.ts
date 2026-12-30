@@ -2,11 +2,12 @@ import type { Edge, Node, Viewport } from "@xyflow/react";
 import type { CanvasPayload } from "../types/api";
 import type { RbdNodeData } from "./graph-to-flow";
 
-export function flowToCanvas(nodes: Node<RbdNodeData>[], edges: Edge[], viewport: Viewport): CanvasPayload {
+export function flowToCanvas(nodes: Node<RbdNodeData>[], edges: Edge[], viewport: Viewport, interpretation: "canvas" | "graph" = "canvas"): CanvasPayload {
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
 
   return {
     version: 3,
+    interpretation,
     nodes: nodes.map((node) => ({
         id: node.id,
         type: node.type,
