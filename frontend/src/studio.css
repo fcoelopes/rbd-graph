@@ -505,3 +505,95 @@
 .editor-page .flow-shell .react-flow__handle { cursor:crosshair; }
 .editor-page .direct-guide { font-size:12px; color:#465e7c; line-height:1.4; padding:6px 14px; }
 .editor-page .direct-mode .gate-parallel-action,.editor-page .direct-mode .block-gate-assignment { display:none; }
+
+/* Canvas blocks use the same reliability palette and information as Componentes. */
+.editor-page .block-node {
+  --score-stroke: #95aaca;
+  --score-fill: #fff;
+  --score-text: #173253;
+  overflow: hidden;
+  border: 1px solid #d7e1ee;
+  border-left: 4px solid var(--score-stroke);
+  background: var(--score-fill);
+  color: var(--studio-ink);
+}
+.editor-page .block-node.score-good {
+  --score-stroke: #2d9e5f;
+  --score-fill: #e8f7ef;
+  --score-text: #17643b;
+}
+.editor-page .block-node.score-warn {
+  --score-stroke: #d4920a;
+  --score-fill: #fef9e7;
+  --score-text: #8a5b00;
+}
+.editor-page .block-node.score-bad {
+  --score-stroke: #c0392b;
+  --score-fill: #fdecea;
+  --score-text: #8f261d;
+}
+.editor-page .block-node .node-title {
+  gap: 5px;
+  padding: 8px 9px 0;
+  font-size: 13px;
+}
+.editor-page .block-node .node-title > span:first-of-type {
+  flex: 1 1 auto;
+  font-weight: 800;
+}
+.editor-page .block-node .node-title .node-status {
+  flex: 0 0 auto;
+  overflow: visible;
+  border: 1px solid var(--score-stroke);
+  border-radius: 999px;
+  padding: 2px 5px;
+  color: var(--score-text);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+}
+.editor-page .block-node .node-body {
+  display: grid;
+  gap: 3px;
+  padding: 6px 10px 8px;
+}
+.editor-page .block-node .node-metric-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+.editor-page .block-node .node-value {
+  overflow: hidden;
+  color: var(--score-text);
+  font-size: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-page .block-node .node-ci {
+  flex: 0 0 auto;
+  color: var(--score-text);
+  font-size: 9px;
+}
+.editor-page .block-node .node-model,
+.editor-page .block-node .node-detail {
+  display: block;
+  overflow: hidden;
+  color: #46566c;
+  font-size: 10px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-page .block-node .node-detail {
+  display: -webkit-box;
+  max-height: 22px;
+  overflow: hidden;
+  font-size: 9px;
+  line-height: 11px;
+  text-overflow: ellipsis;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}

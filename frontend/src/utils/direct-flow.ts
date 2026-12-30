@@ -16,7 +16,7 @@ export function directNode(raw: Gate | Block, position: { x: number; y: number }
   const gate = "type" in raw;
   return {
     id: (gate ? "gate:" : "block:") + raw.name, type: gate ? "join" : "block",
-    position, deletable: false, style: {width: 160, height: 84},
+    position, deletable: false, style: gate ? { width: 160, height: 84 } : { width: 196, height: 116 },
     data: { entityType: gate ? "gate" : "block", raw, label: raw.name,
       subtitle: gate ? raw.type : raw.model_type },
   };
@@ -24,9 +24,9 @@ export function directNode(raw: Gate | Block, position: { x: number; y: number }
 
 export function restoreDirect(blocks: Block[], gates: Gate[], canvas: CanvasPayload) {
   const positions = new Map(canvas.nodes.map(n => [n.id, n.position as {x:number; y:number}]));
-  const nodes = [terminal(start,0,112), terminal(end,760,112)];
+  const nodes = [terminal(start,0,112), terminal(end,840,112)];
   const visible = gates.filter(g => g.type !== "series" || positions.has("gate:"+g.name));
-  [...blocks,...visible].forEach((item,i)=>nodes.push(directNode(item, {x:130+210*(i%3),y:90+150*Math.floor(i/3)})));
+  [...blocks,...visible].forEach((item,i)=>nodes.push(directNode(item, {x:130+226*(i%3),y:90+150*Math.floor(i/3)})));
   for (const node of nodes) {
     const pos = positions.get(node.id);
     if (Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) node.position = pos!;
@@ -59,9 +59,9 @@ export function canWire(edges: Edge[], source: string, target: string) {
 
 export function freeSlot(nodes: RbdFlowNode[]) {
   for (let i=0; ; i++) {
-    const x = 130 + 210 * (i%3), y = 90 + 150 * Math.floor(i/3);
-    if (!nodes.some(n=>x < n.position.x+Number(n.style?.width ?? 160)+16 &&
-        x+176>n.position.x && y<n.position.y+110 && y+100>n.position.y)) return {x,y};
+    const x = 130 + 226 * (i%3), y = 90 + 150 * Math.floor(i/3);
+    if (!nodes.some(n=>x < n.position.x+Number(n.style?.width ?? 196)+16 &&
+        x+212>n.position.x && y<n.position.y+132 && y+132>n.position.y)) return {x,y};
   }
 }
 

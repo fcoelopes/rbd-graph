@@ -22,6 +22,7 @@ export type RbdNodeData = {
 export type RbdFlowNode = Node<RbdNodeData>;
 
 const BLOCK_H = 84;
+const BLOCK_CARD_H = 116;
 const SERIES_GAP = 70;
 const BRANCH_GAP = 88;
 const START_X = 120;
@@ -78,7 +79,7 @@ export function graphToFlow(
   }
 
   function blockSize(block: Block) {
-    return { width: Math.max(147, Math.min(260, 32 + block.name.length * 8)), height: BLOCK_H };
+    return { width: Math.max(196, Math.min(260, 32 + block.name.length * 8)), height: BLOCK_CARD_H };
   }
 
   function addBlock(block: Block, at: Point, parentGate?: string): Plan {

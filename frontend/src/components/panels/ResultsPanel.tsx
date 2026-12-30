@@ -8,7 +8,7 @@ import type { Block } from "../../types/api";
 
 type Tone = "good" | "warn" | "bad" | "muted";
 
-type ComponentMetric = {
+export type ComponentMetric = {
   name: string;
   modelType: string;
   process: string;
@@ -702,10 +702,10 @@ function ramAvailabilityCurve(result: Record<string, unknown>): RamAvailabilityC
   };
 }
 
-function statusLabel(tone: Tone) {
-  if (tone === "good") return "Confiavel";
-  if (tone === "warn") return "Atencao";
-  if (tone === "bad") return "Critico";
+export function statusLabel(tone: Tone) {
+  if (tone === "good") return "Confiável";
+  if (tone === "warn") return "Atenção";
+  if (tone === "bad") return "Crítico";
   return "-";
 }
 
@@ -715,7 +715,7 @@ function formatPercentPoints(value: number | null) {
   return `${sign}${(value * 100).toFixed(2).replace(".", ",")} p.p.`;
 }
 
-function componentMetrics(result: Record<string, unknown>) {
+export function componentMetrics(result: Record<string, unknown>) {
   const simulationBlocks = asArray(result.blocks)
     .map((item) => simulationBlockMetric(asRecord(item)))
     .filter(Boolean) as ComponentMetric[];
@@ -1010,14 +1010,14 @@ function failureSuspensionLabel(sourceBlock: Block | undefined, block: Record<st
   return "-";
 }
 
-function toneFor(value: number | null): Tone {
+export function toneFor(value: number | null): Tone {
   if (value === null) return "muted";
   if (value >= 0.9) return "good";
   if (value >= 0.7) return "warn";
   return "bad";
 }
 
-function formatPercent(value: number | null) {
+export function formatPercent(value: number | null) {
   if (value === null || !Number.isFinite(value)) return "-";
   return `${(value * 100).toFixed(2).replace(".", ",")}%`;
 }

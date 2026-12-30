@@ -25,13 +25,20 @@ test("organizar preserva ramais, posição e TTF após salvar e reabrir",()=>{
   const arranged=organize(nodes,edges);
   const find=id=>arranged.find(n=>n.id===id);
   assert.equal(find(b).position.x,find(c).position.x);
-  assert.ok(Math.abs(find(b).position.y-find(c).position.y)>84);
+  assert.ok(Math.abs(find(b).position.y-find(c).position.y)>=find(b).style.height);
   const saved=flowToCanvas(arranged,edges,{x:0,y:0,zoom:1});
   assert.equal(saved.version,4);
   const restored=restoreDirect(blocks,[],JSON.parse(JSON.stringify(saved)));
   assert.deepEqual(restored.nodes,arranged);
   assert.deepEqual(restored.edges,edges);
   assert.equal(flowToCanvas([],[],null).version,3);
+});
+test("cartões ampliados não colidem com o terminal final no layout inicial",()=>{
+  const {nodes}=restoreDirect(blocks,[],{nodes:[],edges:[]});
+  const last=nodes.find(n=>n.id===c);
+  const finish=nodes.find(n=>n.id===end);
+  assert.ok(last.position.x+last.style.width < finish.position.x);
+  assert.equal(last.style.height,116);
 });
 test("apagar ligação não recria o fio salvo nem apaga o ativo",()=>{
   const {nodes}=restoreDirect(blocks,[],{nodes:[],edges:[]});

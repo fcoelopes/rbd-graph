@@ -1243,7 +1243,6 @@ function EditorContent() {
               <summary>Mais análises</summary>
               <CanvasToolbar
                 onSave={handleSave}
-                onCalc={handleCalc}
                 onSummary={handleSummary}
                 onSimulate={() => setIsRamDialogOpen(true)}
                 onArincIC={() => setIsArincDialogOpen(true)}

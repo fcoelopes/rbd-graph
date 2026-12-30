@@ -98,8 +98,8 @@ export function graphToGroupedFlow(
   return { nodes, edges: savedGateEdges };
 }
 
-const BLOCK_W = 160;
-const BLOCK_H = 84;
+const BLOCK_W = 196;
+const BLOCK_H = 116;
 const SERIES_GAP = 52;
 const STACK_GAP = 28;
 const GATE_PAD_X = 34;
@@ -370,7 +370,7 @@ function blockDimensions(block: Block) {
   const width = Math.max(BLOCK_W, Math.min(240, estimatedWidth));
   return {
     width,
-    height: estimatedWidth > 240 ? 100 : BLOCK_H,
+    height: estimatedWidth > 240 ? 132 : BLOCK_H,
   };
 }
 
