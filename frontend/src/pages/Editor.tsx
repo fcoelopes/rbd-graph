@@ -128,7 +128,9 @@ function EditorContent() {
   const selectedJunction = selectedNode?.data.entityType === "junction";
   const selectedBlock = selectedNode?.data.entityType === "block" ? (selectedEntity as Block) : null;
   const selectedGate = selectedNode?.data.entityType === "gate" ? (selectedEntity as Gate) : null;
-  const selectedGateInputCount = selectedGate ? selectedNode?.data.inputCount ?? gateInputCount(selectedGate.name, nodes, edges) : 0;
+  const selectedGateInputCount = selectedGate ? (nodes.some((node) => node.type === "terminal")
+    ? directGateInputCount(`gate:${selectedGate.name}`, edges)
+    : gateInputCount(selectedGate.name, nodes, edges)) : 0;
   const selectedBlockNode = selectedBlock ? nodes.find((node) => node.id === `block:${selectedBlock.name}`) : null;
   const selectedBlockGateName = selectedBlockNode?.data.parentGate ??
     edges.find((edge) => edge.source === selectedBlockNode?.id && edge.target.startsWith("gate:"))?.target.slice(5) ?? null;
@@ -542,6 +544,7 @@ function EditorContent() {
       });
       if (direct) {
         await addDirectNode(directNode(created, position));
+        if (kind === "koon") setStatus("Votação criada com k = 2. Ligue os ramos à esquerda, conecte a saída à direita e ajuste k no painel Propriedades.");
         return;
       }
       const node = gateToNode(created, position);
@@ -669,6 +672,11 @@ function EditorContent() {
       const {source,target} = connection;
       if (!source || !target || !canWire(edges,source,target)) {
         setError("Ligação inválida, duplicada ou cíclica.");
+        return;
+      }
+      const targetGate = nodes.find((node) => node.id === target)?.data.raw as Gate | undefined;
+      if (source === "terminal:start" && targetGate?.type === "koon") {
+        setError("Ligue Início aos ativos dos ramos; conecte as saídas deles à votação.");
         return;
       }
       setError("");
@@ -1245,7 +1253,7 @@ function EditorContent() {
   const canvasNodes = useMemo(
     () =>
       nodes.map((node) => {
-        if (node.type === "join") return {...node,data:{...node.data,inputCount:edges.filter(e=>e.target===node.id).length}};
+        if (node.type === "join") return { ...node, data: { ...node.data, inputCount: directGateInputCount(node.id, edges) } };
         if (node.type === "systemFrame" && node.data.entityType === "system") {
           return {
             ...node,
@@ -1340,7 +1348,7 @@ function EditorContent() {
         </div>
 
         <div className="editor-messages">
-          {direct && !error && <div className="direct-guide">Ligue Início aos ativos e termine em Fim. Use Junção para reunir ramos paralelos e distribuir a saída aos próximos blocos. Arraste do ponto direito ao esquerdo; selecione um fio e pressione Delete para removê-lo.</div>}
+          {direct && !error && <div className="direct-guide">Ligue Início aos ativos e termine em Fim. Use Junção para reunir ramos paralelos. Para votação, conecte cada ramo ao gate k/n e ajuste k em Propriedades. Arraste do ponto direito ao esquerdo; selecione um fio e pressione Delete para removê-lo.</div>}
           {error && <p className="form-error editor-message">{error}</p>}
           {topologyWarning && !error && <p className="warning-message editor-message">{topologyWarning}</p>}
         </div>
@@ -1459,6 +1467,7 @@ function EditorContent() {
             system={system}
             gate={selectedGate}
             inputCount={selectedGateInputCount}
+            direct={direct}
             onSaved={handleGateSaved}
             onDelete={handleDeleteGate}
             onWrapParallel={handleWrapGateInParallel}
@@ -1862,6 +1871,10 @@ function countGates(nodes: RbdFlowNode[]) {
 function singleGateName(nodes: RbdFlowNode[]) {
   const gates = nodes.filter((node) => node.data.entityType === "gate");
   return gates.length === 1 ? gates[0].data.raw.name : null;
+}
+
+function directGateInputCount(gateId: string, edges: Edge[]) {
+  return new Set(edges.filter((edge) => edge.target === gateId && edge.source !== "terminal:start").map((edge) => edge.source)).size;
 }
 
 function gateInputCount(gateName: string, nodes: RbdFlowNode[], edges: Edge[]) {

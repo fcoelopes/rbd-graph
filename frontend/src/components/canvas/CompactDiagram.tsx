@@ -2,14 +2,15 @@ import { useRef, useState } from "react";
 import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, type NodeProps } from "@xyflow/react";
 import { BlockNode } from "./BlockNode";
 import { SystemRefNode } from "./SystemRefNode";
+import { VoteGate } from "./VoteGate";
 import type { Block, Gate, SystemTopology } from "../../types/api";
 import { graphToFlow, type RbdFlowNode } from "../../utils/graph-to-flow";
 
 function CompactGate({ data }: NodeProps<RbdFlowNode>) {
   const gate = data.raw as Gate;
   const count = data.inputCount ?? 0;
-  const label = gate.type === "koon" ? gate.k + " de " + count :
-    gate.type === "parallel" ? "Paralelo" : "Série vazia";
+  if (gate.type === "koon") return <VoteGate gate={gate} inputCount={count} />;
+  const label = gate.type === "parallel" ? "Paralelo" : "Série vazia";
   return (
     <div className="compact-gate" title={data.label}>
       <Handle type="target" position={Position.Left} />

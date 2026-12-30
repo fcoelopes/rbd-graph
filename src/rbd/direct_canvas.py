@@ -61,6 +61,20 @@ def compile_canvas(canvas, blocks, gates):
             raise ValueError("Ligação duplicada ou terminal invertido.")
         before[b].append(a)
         outgoing.add(a)
+    for gate_id, gate in joins.items():
+        if gate.get("type") != "koon":
+            continue
+        k = gate.get("k")
+        votes = [source for source in before[gate_id] if source != start]
+        if start in before[gate_id]:
+            raise ValueError(f"Votação {gate['name']}: ligue Início aos ativos dos ramos, não diretamente ao gate.")
+        if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+            raise ValueError(f"Votação {gate['name']}: k deve ser um inteiro positivo.")
+        if len(votes) < k:
+            raise ValueError(
+                f"Votação {gate['name']}: k={k} exige pelo menos {k} entradas distintas; "
+                f"há {len(votes)}. Ligue mais ramos ao gate."
+            )
     if any((i != start and not before[i]) or (i != end and i not in outgoing) for i in ids):
         raise ValueError("Ligue todos os elementos entre Início e Fim para calcular.")
     _collapse_parallel_layers(before)

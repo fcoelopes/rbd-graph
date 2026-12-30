@@ -11,10 +11,11 @@ type GatePropertiesProps = {
   onDelete: (gate: Gate) => void;
   onWrapParallel: (gate: Gate, otherGateName: string | null) => void;
   availableSeriesGates: string[];
+  direct?: boolean;
   disabled?: boolean;
 };
 
-export function GateProperties({ system, gate, inputCount, onSaved, onDelete, onWrapParallel, availableSeriesGates, disabled = false }: GatePropertiesProps) {
+export function GateProperties({ system, gate, inputCount, onSaved, onDelete, onWrapParallel, availableSeriesGates, direct = false, disabled = false }: GatePropertiesProps) {
   const [name, setName] = useState(gate.name);
   const [type, setType] = useState<Gate["type"]>(gate.type);
   const [k, setK] = useState(String(gate.k));
@@ -48,11 +49,6 @@ export function GateProperties({ system, gate, inputCount, onSaved, onDelete, on
       setError("Informe um k inteiro maior ou igual a 1.");
       return;
     }
-    if (type === "koon" && inputCount > 0 && parsedK > inputCount) {
-      setError(`Para este k/n, k deve ser menor ou igual a n (${inputCount}).`);
-      return;
-    }
-
     setError("");
     setStatus("");
     setIsSaving(true);
@@ -87,18 +83,17 @@ export function GateProperties({ system, gate, inputCount, onSaved, onDelete, on
         <label>
           <span>Tipo</span>
           <select value={type} onChange={(event) => setType(event.target.value as Gate["type"])} disabled={isSaving}>
-            <option value="series">series</option>
-            <option value="parallel">parallel</option>
-            <option value="koon">koon</option>
+            <option value="series">Série</option>
+            <option value="parallel">Paralelo</option>
+            <option value="koon">Votação (k de n)</option>
           </select>
         </label>
         <div className="form-grid-2">
           <label>
-            <span>k</span>
+            <span>k · votos necessários</span>
             <input
               type="number"
               min="1"
-              max={type === "koon" && inputCount > 0 ? inputCount : undefined}
               step="1"
               value={type === "koon" ? k : "1"}
               onChange={(event) => setK(event.target.value)}
@@ -106,11 +101,23 @@ export function GateProperties({ system, gate, inputCount, onSaved, onDelete, on
             />
           </label>
           <label>
-            <span>n</span>
+            <span>n · entradas ligadas</span>
             <input type="number" value={inputCount} disabled />
           </label>
         </div>
-        {type === "koon" ? <p className="muted small">n e calculado pelos blocos e subsistemas deste gate.</p> : null}
+        {type === "koon" ? (
+          <div className="vote-guide" role="status">
+            <strong>{Number.isInteger(Number(k)) && Number(k) >= 1 && inputCount >= Number(k)
+              ? `${k} de ${inputCount} · pronto para calcular`
+              : `${k || "?"} de ${inputCount} · aguardando entradas`}</strong>
+            {direct ? (
+              <p>Ligue Início aos ativos de cada ramo. Arraste a saída de cada ramo até a entrada deste gate e ligue a saída do gate ao próximo ativo ou a Fim. Cada ramo conta como um voto; por exemplo, 2 de 3 funciona quando pelo menos 2 dos 3 ramos funcionam.</p>
+            ) : (
+              <p>n é a quantidade de blocos e subsistemas conectados a este gate. Defina k e adicione as entradas até n ser maior ou igual a k.</p>
+            )}
+            {Number.isInteger(Number(k)) && Number(k) > inputCount && <p>Faltam {Number(k) - inputCount} {Number(k) - inputCount === 1 ? "entrada" : "entradas"} para esta votação.</p>}
+          </div>
+        ) : null}
         {error ? <p className="form-error">{error}</p> : null}
         {status && !error ? <p className="status-message">{status}</p> : null}
         <button type="submit" className="primary-action" disabled={disabled || isSaving}>

@@ -82,6 +82,24 @@ def test_vote_and_positions():
     assert compile_canvas(*data) == raw
 
 
+def test_vote_2_of_3_reliability():
+    from rbd import engine
+
+    raw = compile_canvas(*example(["sA", "sB", "sC", "Av", "Bv", "Cv", "vt"], 2))
+    tree = engine.build_tree(raw)
+    single = tree.children[0].R(300)
+    assert tree.R(300) == pytest.approx(3 * single**2 - 2 * single**3)
+
+
+@pytest.mark.parametrize("paths, error", [
+    (["sA", "Av", "vt"], "k=2 exige pelo menos 2 entradas"),
+    (["sA", "Av", "sv", "vt"], "não diretamente ao gate"),
+])
+def test_vote_requires_distinct_functional_inputs(paths, error):
+    with pytest.raises(ValueError, match=error):
+        compile_canvas(*example(paths, 2))
+
+
 @pytest.mark.parametrize("paths", [
     ["sA", "AB", "BA", "Bt"], ["sA", "At", "Bt"], ["sA", "At", "At"],
     ["sA", "sB", "AC", "AD", "BD", "Ct", "Dt"], ["sA", "At", "st"],
