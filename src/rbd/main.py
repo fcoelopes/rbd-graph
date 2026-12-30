@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
+from rbd.bco import Allocation, BlockAllocation, allocate, allocate_blocks, block_inputs
 from rbd import auth as auth_utils
 from rbd import db_auth
 from rbd import db_tsdb
@@ -528,6 +529,24 @@ def importance_curve(
         return engine.importance_curve(system, raw, n_points)
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/systems/{system}/bco/inputs")
+def bco_inputs(system: str):
+    _require_system(system)
+    return block_inputs(db.list_blocks(system))
+
+
+@app.post("/systems/{system}/bco")
+def optimize_interventions(system: str, body: Allocation | BlockAllocation):
+    """Compare intervention portfolios without modifying asset records."""
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
+    try:
+        if isinstance(body, BlockAllocation):
+            return allocate_blocks(raw, body, db.list_blocks(system))
+        return allocate(raw, body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/systems/{system}/arinc", response_model=ARINCResponse)

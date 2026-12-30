@@ -1,0 +1,60 @@
+{
+  "hours": 4000,
+  "target": 0.98,
+  "components": [
+    {
+      "name": "QGBT-01",
+      "age": 32000,
+      "beta": 2.2,
+      "eta": 95000,
+      "overhaul": 6500,
+      "replacement": 28000,
+      "q": 0.45
+    },
+    {
+      "name": "V-01",
+      "age": 18000,
+      "beta": 2.4,
+      "eta": 52000,
+      "overhaul": 3200,
+      "replacement": 10500,
+      "q": 0.45
+    },
+    {
+      "name": "M-101A",
+      "age": 27000,
+      "beta": 2.1,
+      "eta": 65000,
+      "overhaul": 6800,
+      "replacement": 23000,
+      "q": 0.45
+    },
+    {
+      "name": "B-101A",
+      "age": 16500,
+      "beta": 2.7,
+      "eta": 30000,
+      "overhaul": 8200,
+      "replacement": 32000,
+      "q": 0.45
+    },
+    {
+      "name": "M-101B",
+      "age": 12000,
+      "beta": 2.1,
+      "eta": 65000,
+      "overhaul": 6800,
+      "replacement": 23000,
+      "q": 0.45
+    },
+    {
+      "name": "B-101B",
+      "age": 21000,
+      "beta": 2.7,
+      "eta": 30000,
+      "overhaul": 8200,
+      "replacement": 32000,
+      "q": 0.45
+    }
+  ]
+}

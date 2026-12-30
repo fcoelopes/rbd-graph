@@ -1,0 +1,15 @@
+.bco-dialog { width:min(1060px,96vw); max-height:90vh; margin:auto; border:0; padding:24px; background:#fff; color:#152e4b; border-radius:14px; font:14px/1.5 system-ui; }
+.bco-dialog::backdrop {background:#11264099}
+.bco-dialog h2,.bco-dialog h3 {margin:4px 0;font-size:20px;color:#143450}
+.bco-dialog header,.bco-line {display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.bco-dialog fieldset {min-width:0;margin:0;padding:0;border:0}
+.bco-dialog input {width:100%;min-width:84px;max-width:130px;padding:7px;border:1px solid #aebed2;background:white;color:#152e4b;border-radius:5px}
+.bco-dialog input[type=file] {max-width:245px}
+.bco-dialog button {background:#edf4fb;color:#152e4b;padding:9px 14px;border-radius:7px;cursor:pointer;border:1px solid #ceddec}
+.bco-dialog button[type=submit] {background:#007769;color:white}
+.bco-grid {overflow:auto;max-height:36vh;margin:14px 0}
+.bco-dialog table {width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px}
+.bco-dialog th,.bco-dialog td {padding:6px;text-align:left;border-bottom:1px solid #dde6ef}
+.bco-dialog thead {position:sticky;top:0;background:#eff5fa}
+.bco-dialog section {border-top:2px solid #008476;margin-top:16px;padding-top:12px}
+.bco-dialog [role=alert] {color:#992415}

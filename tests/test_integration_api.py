@@ -692,6 +692,7 @@ def test_list_blocks_route_returns_complete_block_response(monkeypatch):
         "feasibility": 0.5,
         "r_max": 1.0,
         "custo_pmm": None,
+        "corrective_cost": None,
         "codigo_bom": None,
         "system": "S1",
     }]
