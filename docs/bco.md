@@ -38,3 +38,26 @@ A variante discreta BCO usa 48 abelhas e 120 ciclos. Cada abelha tenta alterar a
 | bco | Apenas a solução heurística, sem garantia de mínimo global |
 
 Testes: execute `PYTHONPATH=src python -m pytest tests/test_bco.py` e, em frontend, `npm test` e `npm run build`.
+
+## BCO contínuo para melhorias de engenharia
+
+Em **Mais análises → Otimizar BCO → Modalidade**, escolha **BCO contínuo · Melhorias**. A manutenção continua sendo a modalidade inicial. O modo contínuo aloca metas de confiabilidade por ativo para a missão, sem modificar o cadastro, os ajustes de vida ou a topologia. A API lê os parâmetros do sistema salvo. Exemplo de corpo para POST /systems/{system}/bco
+
+```json
+{"mode":"continuous","hours":120,"target":0.95,"scale":"relative","seed":42}
+```
+
+A referência é a sobrevivência do ativo novo na duração indicada. Não inclua o custo de restauração no valor de melhoria nem suponha que um ativo envelhecido já entrega a referência. Os dois cenários são independentes. Para uma instalação existente, valide as intervenções que permitem atingir cada meta e orce a restauração separadamente.
+
+O modelo segue [Abdullah e Hassan (2021)](https://doi.org/10.1088/1742-6596/1999/1/012081), equações 2.1 e 4.1. Para a meta de bloco R, referência L, limite U (R Max) e fator f (Feasibility), o custo incremental é
+
+`a × [exp((1 − f) × (R − L)/(U − R)) − 1]`.
+
+Subtrair a constante a zera o custo sem melhoria e preserva o minimizador. Quanto maior f, menor o custo para o mesmo ganho. O cadastro aceita 0 ≤ f < 1. Com U ≤ L, preserva-se L e o bloco fica sem margem. Para U > L, atingir U exigiria custo infinito. O limite sistêmico é teórico. A meta já satisfeita custa zero.
+
+- relative usa a = 1 em unidades de custo.
+- cp usa a = Cp positivo cadastrado, em reais. Essa escala é uma hipótese do aplicativo e precisa de calibração econômica. O artigo não identifica Cp como preço de melhoria. Cf não entra na função.
+
+A implementação usa 40 abelhas, 50 ciclos, recrutamento entre as 10 melhores, exploração, projeção na meta por bisseção e refinamento local SLSQP. Esses parâmetros são escolhas de implementação. A solução é heurística, sem prova de mínimo global. A fórmula é aplicável à árvore suportada pelo editor, incluindo votação. Não há reprodução do grafo em ponte do artigo nem otimização da arquitetura.
+
+O JSON exportado inclui as premissas e os resultados. Ao reabrir, os dados dos ativos e a missão são atualizados pelo editor. Os testes em tests/test_continuous_bco.py incluem solução analítica, custo incremental, blocos sem margem e metas inviáveis.
