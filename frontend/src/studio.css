@@ -25,22 +25,23 @@
   grid-row: 1;
   z-index: 40;
 }
-.editor-page > .editor-main { grid-column: 1; grid-row: 2; }
-.editor-page > .right-panel { grid-column: 2; grid-row: 2; }
+.editor-page > .editor-main { grid-column: 2; grid-row: 2; }
+.editor-page > .right-panel { grid-column: 4; grid-row: 2; }
 .editor-page > .command-console { grid-column: 1 / -1; grid-row: 3; }
 .editor-page > .palette {
-  position: absolute;
-  z-index: 35;
-  top: 64px;
-  left: 0;
-  width: 250px;
-  height: calc(100dvh - 64px);
-  border: 1px solid var(--studio-line);
-  border-top: 0;
+  position: relative;
+  grid-column: 1;
+  grid-row: 2;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-right: 1px solid var(--studio-line);
   background: #fff;
-  box-shadow: 12px 14px 32px rgba(22, 48, 82, .15);
+  box-shadow: none;
 }
-.editor-page.palette-collapsed > .palette { width: 68px; }
+.editor-page.palette-collapsed > .palette { width: 100%; }
 .editor-page .palette-brand { min-height: 66px; background: #f6f9fd; }
 .editor-page .palette-heading h2,
 .editor-page .palette-brand strong,
@@ -149,7 +150,6 @@
 .editor-page .react-flow__handle { width: 8px; height: 8px; border: 1px solid #fff; background: #5785bc; }
 .editor-page .react-flow__controls { border: 1px solid var(--studio-line); border-radius: 7px; overflow: hidden; box-shadow: 0 3px 10px rgba(21, 45, 76, .1); }
 .editor-page .react-flow__controls-button { border-color: var(--studio-line); background: #fff; fill: var(--studio-ink); }
-.editor-page .react-flow__minimap { border: 1px solid var(--studio-line); border-radius: 8px; box-shadow: 0 3px 10px rgba(21, 45, 76, .08); }
 .editor-page .rbd-node { border: 1px solid #97b6df; border-radius: 8px; background: #fff; color: var(--studio-ink); box-shadow: 0 3px 8px rgba(36, 76, 123, .1); }
 .editor-page .rbd-node.selected { border: 2px solid #3b87f1; box-shadow: 0 0 0 2px rgba(59, 135, 241, .17), 0 3px 8px rgba(36, 76, 123, .1); }
 .editor-page .block-node.node-score-good,
@@ -226,7 +226,7 @@
   .editor-page > .editor-main { flex: 1 0 auto; min-height: 560px; grid-template-rows: auto auto minmax(340px, 1fr) auto; }
   .editor-page > .right-panel { min-height: 240px; max-height: 70vh; border-top: 1px solid var(--studio-line); border-left: 0; }
   .editor-page > .command-console { order: 3; flex: 0 0 300px; }
-  .editor-page > .palette { position: fixed; top: 64px; height: calc(100dvh - 64px); }
+  .editor-page > .palette { position: relative; height: auto; }
   .editor-page .studio-header-actions > button { font-size: 0; padding: 0 10px; }
   .editor-page .studio-header-actions > button svg { flex: 0 0 auto; }
   .editor-page .studio-header .editor-layout-controls button { width: 28px; }
@@ -308,7 +308,6 @@
 .editor-page .react-flow__controls { border-color: var(--studio-line) !important; box-shadow: 0 3px 10px rgba(21, 45, 76, .1) !important; }
 .editor-page .react-flow__controls-button { border-bottom-color: var(--studio-line) !important; background: #fff !important; color: var(--studio-ink); fill: var(--studio-ink) !important; }
 .editor-page .react-flow__controls-button:hover { background: #edf5ff !important; }
-.editor-page .react-flow__minimap { border-color: var(--studio-line); background: #fff !important; box-shadow: 0 3px 10px rgba(21, 45, 76, .08); }
 
 /* RBD Studio card geometry from the rbd-react-flow skill. */
 .editor-page .block-node,
@@ -400,14 +399,17 @@
 .editor-page.palette-collapsed,
 .editor-page.left-hidden,
 .editor-page.right-hidden {
+  --studio-left-width: 250px;
   --studio-divider-width: 8px;
-  grid-template-columns: minmax(0, 1fr) var(--studio-divider-width) var(--studio-right-width, 280px);
+  grid-template-columns: var(--studio-left-width) minmax(0, 1fr) var(--studio-divider-width) var(--studio-right-width, 280px);
   grid-template-rows: 64px minmax(0, 1fr) auto;
 }
+.editor-page.palette-collapsed { --studio-left-width: 68px; }
+.editor-page.left-hidden { --studio-left-width: 0px; }
 .editor-page.right-hidden { --studio-divider-width: 0px; }
 .editor-page.bottom-open { grid-template-rows: 64px minmax(0, 1fr) var(--studio-console-height, 300px); }
-.editor-page > .studio-pane-separator-vertical { grid-column: 2; grid-row: 2; }
-.editor-page > .right-panel { grid-column: 3; grid-row: 2; border-left: 0; }
+.editor-page > .studio-pane-separator-vertical { grid-column: 3; grid-row: 2; }
+.editor-page > .right-panel { grid-column: 4; grid-row: 2; border-left: 0; }
 .editor-page > .studio-console-pane { grid-column: 1 / -1; grid-row: 3; }
 .editor-page > .studio-console-pane > .command-console {
   grid-column: auto;
@@ -446,14 +448,38 @@
 .studio-pane-separator:focus-visible > span { background: #2878e7; }
 .studio-pane-separator:focus-visible { box-shadow: inset 0 0 0 2px #2878e7; }
 
+@media (min-width: 761px) and (max-width: 1180px) {
+  .editor-page,
+  .editor-page.palette-collapsed,
+  .editor-page.left-hidden,
+  .editor-page.right-hidden { --studio-left-width: 200px; }
+  .editor-page.palette-collapsed { --studio-left-width: 68px; }
+  .editor-page.left-hidden { --studio-left-width: 0px; }
+}
+
 @media (max-width: 760px) {
   .editor-page,
   .editor-page.palette-collapsed,
   .editor-page.left-hidden,
   .editor-page.right-hidden { display: flex; flex-direction: column; height: auto; min-height: 100dvh; overflow: visible; }
+  .editor-page > .studio-header { order: 0; }
+  .editor-page > .palette,
+  .editor-page.palette-collapsed > .palette {
+    order: 1;
+    position: relative;
+    top: auto;
+    left: auto;
+    width: 100%;
+    height: auto;
+    max-height: 60dvh;
+    overflow-y: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--studio-line);
+  }
+  .editor-page > .editor-main { order: 2; }
   .editor-page > .studio-pane-separator-vertical { display: none; }
-  .editor-page > .right-panel { order: 2; border-top: 1px solid var(--studio-line); }
-  .editor-page > .studio-console-pane { order: 3; flex: 0 0 var(--studio-console-height, 300px); height: var(--studio-console-height, 300px); }
+  .editor-page > .right-panel { order: 3; border-top: 1px solid var(--studio-line); }
+  .editor-page > .studio-console-pane { order: 4; flex: 0 0 var(--studio-console-height, 300px); height: var(--studio-console-height, 300px); }
 }
 
 .editor-page .compact-button {
