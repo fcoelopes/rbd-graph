@@ -3,6 +3,40 @@ from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 
 
+def _collapse_parallel_layers(before):
+    """Replace a complete set of links between parallel stages with one join.
+
+    A fan-out from every member of one stage to every member of the next is
+    one shared junction, not a separate copy of each upstream component.
+    The junction exists only while compiling; the saved canvas stays intact.
+    """
+    serial = 0
+    while True:
+        successors = {node: set() for node in before}
+        for target, sources in before.items():
+            for source in sources:
+                successors[source].add(target)
+        groups = {}
+        for source, targets in successors.items():
+            if source.startswith("terminal:") or len(targets) < 2:
+                continue
+            groups.setdefault(frozenset(targets), []).append(source)
+        for targets, sources in groups.items():
+            if len(sources) < 2 or any(set(before[target]) != set(sources) for target in targets):
+                continue
+            junction = f"junction:{serial}"
+            while junction in before:
+                serial += 1
+                junction = f"junction:{serial}"
+            before[junction] = sources
+            for target in targets:
+                before[target] = [junction]
+            serial += 1
+            break
+        else:
+            return
+
+
 def compile_canvas(canvas, blocks, gates):
     start, end = "terminal:start", "terminal:end"
     assets = {"block:" + b["name"]: dict(b, kind="block") for b in blocks}
@@ -10,7 +44,10 @@ def compile_canvas(canvas, blocks, gates):
     ids = [n.get("id") for n in canvas["nodes"] if isinstance(n, dict)]
     if not all(isinstance(i, str) for i in ids) or len(ids) != len(set(ids)):
         raise ValueError("IDs inválidos ou duplicados no diagrama.")
-    if not assets or set(ids) != {start, end, *assets, *joins}:
+    junctions = {n["id"] for n in canvas["nodes"] if isinstance(n, dict)
+                 and n.get("type") == "junction" and isinstance(n.get("id"), str)
+                 and n["id"].startswith("junction:")}
+    if not assets or set(ids) != {start, end, *assets, *joins, *junctions}:
         raise ValueError("Confira os ativos e votações do diagrama antes de calcular.")
     before = {i: [] for i in ids}
     outgoing = set()
@@ -26,6 +63,7 @@ def compile_canvas(canvas, blocks, gates):
         outgoing.add(a)
     if any((i != start and not before[i]) or (i != end and i not in outgoing) for i in ids):
         raise ValueError("Ligue todos os elementos entre Início e Fim para calcular.")
+    _collapse_parallel_layers(before)
     try:
         order = list(TopologicalSorter(before).static_order())
     except CycleError as exc:

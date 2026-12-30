@@ -1,7 +1,6 @@
-import { Activity, BarChart3, Clock3, FileDown, Save, Wrench } from "lucide-react";
+import { Activity, BarChart3, Clock3, FileDown, Wrench } from "lucide-react";
 
 type CanvasToolbarProps = {
-  onSave: () => void;
   onSummary: () => void;
   onSimulate: () => void;
   onArincIC: () => void;
@@ -15,7 +14,6 @@ type CanvasToolbarProps = {
 };
 
 export function CanvasToolbar({
-  onSave,
   onSummary,
   onSimulate,
   onArincIC,
@@ -49,7 +47,6 @@ export function CanvasToolbar({
           <button type="button" onClick={onMaintenanceCost} disabled={isBusy} title="Calcular custo ótimo de substituição preventiva"><Wrench size={16} /> Custo ótimo</button>
         </div>
         <button type="button" className="toolbar-report" onClick={onReport} disabled={isBusy} title="Gerar relatório PDF"><FileDown size={16} /> {reportIncludesRam && reportIncludesArinc ? "PDF RAM + ARINC" : reportIncludesRam ? "PDF com RAM" : reportIncludesArinc ? "PDF com ARINC" : "Relatório PDF"}</button>
-        <button type="button" className="primary-action toolbar-save" onClick={onSave} disabled={isBusy} title="Salvar sistema"><Save size={16} /> Salvar</button>
       </div>
     </div>
   );

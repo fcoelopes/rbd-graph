@@ -12,6 +12,12 @@ export function terminal(id: string, x: number, y: number): RbdFlowNode {
     data: { entityType: "system", label: name, subtitle: "", raw: { name } } };
 }
 
+export function junctionNode(position: { x: number; y: number }, id = `junction:${crypto.randomUUID()}`): RbdFlowNode {
+  return { id, type: "junction", position, deletable: false,
+    style: { width: 12, height: 12 },
+    data: { entityType: "junction", label: "Junção", subtitle: "", raw: { name: "Junção" } } };
+}
+
 export function directNode(raw: Gate | Block, position: { x: number; y: number }): RbdFlowNode {
   const gate = "type" in raw;
   return {
@@ -23,13 +29,24 @@ export function directNode(raw: Gate | Block, position: { x: number; y: number }
 }
 
 export function restoreDirect(blocks: Block[], gates: Gate[], canvas: CanvasPayload) {
+  const savedNodes = new Map(canvas.nodes.map(n => [n.id, n]));
   const positions = new Map(canvas.nodes.map(n => [n.id, n.position as {x:number; y:number}]));
   const nodes = [terminal(start,0,112), terminal(end,840,112)];
   const visible = gates.filter(g => g.type !== "series" || positions.has("gate:"+g.name));
   [...blocks,...visible].forEach((item,i)=>nodes.push(directNode(item, {x:130+226*(i%3),y:90+150*Math.floor(i/3)})));
+  for (const item of canvas.nodes) {
+    if (item.type !== "junction" || typeof item.id !== "string" || !item.id.startsWith("junction:")) continue;
+    nodes.push(junctionNode({x:450,y:112}, item.id));
+  }
   for (const node of nodes) {
     const pos = positions.get(node.id);
-    if (Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) node.position = pos!;
+    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+      const savedStyle = savedNodes.get(node.id)?.style as { width?: number; height?: number } | undefined;
+      const oldWidth = Number(savedStyle?.width ?? 12), oldHeight = Number(savedStyle?.height ?? 12);
+      node.position = node.type === "junction" && oldWidth > 12 && oldHeight > 12
+        ? { x: pos.x + (oldWidth - 12) / 2, y: pos.y + (oldHeight - 12) / 2 }
+        : pos;
+    }
   }
   const ids = new Set(nodes.map(n=>n.id));
   const edges: Edge[] = [];
@@ -55,6 +72,46 @@ export function canWire(edges: Edge[], source: string, target: string) {
     for (const e of edges) if (e.source === id) pending.push(e.target);
   }
   return true;
+}
+
+export function simplifyParallelLayer(nodes: RbdFlowNode[], edges: Edge[], id = `junction:${crypto.randomUUID()}`) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const outgoing = new Map<string, Set<string>>();
+  const incoming = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    if (!byId.has(edge.source) || !byId.has(edge.target)) continue;
+    if (!outgoing.has(edge.source)) outgoing.set(edge.source, new Set());
+    if (!incoming.has(edge.target)) incoming.set(edge.target, new Set());
+    outgoing.get(edge.source)!.add(edge.target);
+    incoming.get(edge.target)!.add(edge.source);
+  }
+  const groups = new Map<string, string[]>();
+  for (const [source, targets] of outgoing) {
+    if (targets.size < 2 || !["block", "join"].includes(byId.get(source)?.type ?? "")) continue;
+    const key = [...targets].sort().join("\0");
+    groups.set(key, [...(groups.get(key) ?? []), source]);
+  }
+  for (const [key, sources] of groups) {
+    if (sources.length < 2) continue;
+    const targets = key.split("\0");
+    if (targets.some(target => incoming.get(target)?.size !== sources.length ||
+        sources.some(source => !incoming.get(target)?.has(source)))) continue;
+    const sourceRight = Math.max(...sources.map(source => {
+      const node = byId.get(source)!;
+      return node.position.x + Number(node.style?.width ?? 196);
+    }));
+    const targetLeft = Math.min(...targets.map(target => byId.get(target)!.position.x));
+    const centerY = targets.reduce((sum, target) => {
+      const node = byId.get(target)!;
+      return sum + node.position.y + Number(node.style?.height ?? 116) / 2;
+    }, 0) / targets.length;
+    const point = junctionNode({x: (sourceRight + targetLeft) / 2 - 6, y: centerY - 6}, id);
+    const sourceSet = new Set(sources), targetSet = new Set(targets);
+    const nextEdges = edges.filter(edge => !(sourceSet.has(edge.source) && targetSet.has(edge.target)));
+    nextEdges.push(...sources.map(source => wire(source, id)), ...targets.map(target => wire(id, target)));
+    return { nodes: [...nodes, point], edges: nextEdges };
+  }
+  return null;
 }
 
 export function freeSlot(nodes: RbdFlowNode[]) {

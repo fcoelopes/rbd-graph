@@ -5,7 +5,7 @@ export type SystemVisual = { name: string };
 export type RbdNodeData = {
   label: string;
   subtitle: string;
-  entityType: "block" | "gate" | "system" | "systemRef";
+  entityType: "block" | "gate" | "junction" | "system" | "systemRef";
   raw: Block | Gate | SystemVisual | SystemReference;
   parentGate?: string;
   inputCount?: number;

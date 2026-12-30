@@ -501,6 +501,17 @@
 .compact-gate span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .direct-terminal { height:100%; border-radius:10px; background:#142c4c; color:white; font-weight:700; display:grid; place-items:center; }
 .compact-gate.active { outline: 2px solid #3379ee; }
+.direct-junction {
+  width: 12px; height: 12px; border-radius: 50%; background: #5d87ba;
+  border: 1px solid #fff;
+}
+.direct-junction.active { outline: 2px solid #3379ee; outline-offset: 2px; }
+.editor-page .flow-shell .direct-junction .react-flow__handle {
+  width: 10px; height: 16px; top: 50%; transform: translateY(-50%);
+  background: transparent; border: 0; opacity: 0;
+}
+.editor-page .flow-shell .direct-junction .react-flow__handle-left { left: -4px; }
+.editor-page .flow-shell .direct-junction .react-flow__handle-right { right: -4px; }
 .editor-page .flow-shell .react-flow__edge.selected .react-flow__edge-path { stroke:#bf342f; stroke-width:3; }
 .editor-page .flow-shell .react-flow__handle { cursor:crosshair; }
 .editor-page .direct-guide { font-size:12px; color:#465e7c; line-height:1.4; padding:6px 14px; }

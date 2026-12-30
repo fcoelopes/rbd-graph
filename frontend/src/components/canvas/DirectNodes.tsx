@@ -18,3 +18,10 @@ export function Join({data,selected}:NodeProps<RbdFlowNode>) {
     <Handle type="source" position={Position.Right}/>
   </div>;
 }
+
+export function Junction({selected}:NodeProps<RbdFlowNode>) {
+  return <div className={"direct-junction"+(selected ? " active" : "")} title="Junção: una os ramos à esquerda e conecte os próximos blocos à direita" aria-label="Junção de ramos">
+    <Handle type="target" position={Position.Left}/>
+    <Handle type="source" position={Position.Right}/>
+  </div>;
+}
