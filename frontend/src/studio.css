@@ -455,3 +455,21 @@
   .editor-page > .right-panel { order: 2; border-top: 1px solid var(--studio-line); }
   .editor-page > .studio-console-pane { order: 3; flex: 0 0 var(--studio-console-height, 300px); height: var(--studio-console-height, 300px); }
 }
+
+.editor-page .compact-button {
+  padding: 6px 12px; background: #087e73; color: white; border: 0;
+  border-radius: 6px; cursor: pointer; white-space: nowrap;
+}
+.editor-page .compact-dialog {
+  width: 94vw; height: 82vh; padding: 0; border: 0; border-radius: 12px;
+  background: #f7fbff; color: #162b48; margin: auto;
+}
+.editor-page .compact-dialog[open] { display: grid; grid-template-rows: auto minmax(0,1fr); }
+.compact-dialog::backdrop { background: #10203e99; }
+.compact-bar { display: flex; align-items: center; justify-content: space-between; padding: 14px; background: white; }
+.compact-gate {
+  display: grid; align-content: center; gap: 6px; text-align: center;
+  height: 100%; padding: 10px; border-radius: 10px; background: #e2f6f1;
+  color: #096a63; border: 1px solid #55a99e;
+}
+.compact-gate span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -22,8 +22,6 @@ export type RbdNodeData = {
 export type RbdFlowNode = Node<RbdNodeData>;
 
 const BLOCK_H = 84;
-const GATE_W = 200;
-const GATE_H = 190;
 const SERIES_GAP = 70;
 const BRANCH_GAP = 88;
 const START_X = 120;
@@ -46,7 +44,11 @@ export function graphToFlow(
   gates: Gate[],
   canvas?: CanvasPayload,
   topology?: SystemTopology | null,
+  view: "edit" | "compact" = "edit",
 ): { nodes: RbdFlowNode[]; edges: Edge[] } {
+  const compact = view === "compact";
+  const GATE_W = compact ? 147 : 200;
+  const GATE_H = compact ? BLOCK_H : 190;
   const saved = new Map(
     ((canvas?.version ?? 0) >= 3 ? canvas?.nodes || [] : []).map((node) => [String(node.id), node]),
   );
@@ -69,7 +71,7 @@ export function graphToFlow(
   function position(id: string, fallback: Point): Point {
     const raw = saved.get(id);
     // Parent-relative coordinates from the old frame layout cannot be reused.
-    if (raw?.parentId) return fallback;
+    if (compact || raw?.parentId) return fallback;
     const value = raw?.position as Partial<Point> | undefined;
     return typeof value?.x === "number" && Number.isFinite(value.x) &&
       typeof value.y === "number" && Number.isFinite(value.y) ? { x: value.x, y: value.y } : fallback;
@@ -112,7 +114,7 @@ export function graphToFlow(
       return measure(child.name, next);
     });
     if (!children.length) return { width: GATE_W, height: GATE_H };
-    if (item.auto_series && item.type === "series") return {
+    if ((compact || item.auto_series) && item.type === "series") return {
       width: children.reduce((sum, child) => sum + child.width, 0) + SERIES_GAP * (children.length - 1),
       height: Math.max(...children.map((child) => child.height)),
     };
@@ -155,7 +157,7 @@ export function graphToFlow(
         y += measured.height + BRANCH_GAP;
       }
     }
-    if (gateTopology?.auto_series && gate.type === "series" && childPlans.length) {
+    if ((compact || gateTopology?.auto_series) && gate.type === "series" && childPlans.length) {
       childPlans.forEach((child, index) => {
         const next = childPlans[index + 1];
         if (child.output && next) next.inputs.forEach((input) => addEdge(child.output!, input));

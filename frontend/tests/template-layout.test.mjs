@@ -9,7 +9,7 @@ const javascript = ts.transpileModule(source, {
 }).outputText;
 const { graphToFlow, nextSeriesInsertionSource } = await import("data:text/javascript;base64," + Buffer.from(javascript).toString("base64"));
 
-function templateFlow(subsystems, rootType = "series") {
+function templateFlow(subsystems, rootType = "series", view = "edit") {
   const system = "TPL_TESTE";
   const root = "SISTEMA";
   const gates = [root, ...subsystems.map((entry) => entry.name)].map((name) => ({
@@ -28,7 +28,7 @@ function templateFlow(subsystems, rootType = "series") {
       }])),
     },
   };
-  return graphToFlow(system, blocks, gates, { version: 1, nodes: [], edges: [], viewport: null }, topology);
+  return graphToFlow(system, blocks, gates, { version: 1, nodes: [], edges: [], viewport: null }, topology, view);
 }
 
 function assertTemplateHierarchy(subsystems) {
@@ -171,3 +171,21 @@ test("agrupadores série automáticos antigos não aninham as etapas no canvas",
   assert.ok(byId.get("gate:SERIE_02").position.x < byId.get("gate:SERIE_03").position.x);
   assert.ok(edges.some((edge) => edge.source === "gate:SERIE_02" && edge.target === "gate:SERIE_03"));
 });
+
+test("vista compacta liga séries sem alterar os blocos", () => {
+  const {nodes,edges} = templateFlow([{name:"S1",blocks:["A","B"]},{name:"S2",blocks:["C"]}], "series", "compact");
+  assert.deepEqual(nodes.map(n=>n.id), ["block:A","block:B","block:C"]);
+  assert.deepEqual(edges.map(e=>[e.source,e.target]), [["block:A","block:B"],["block:B","block:C"]]);
+  assert.equal(new Set(nodes.map(n=>n.position.y)).size,1);
+  assert.equal(nodes[0].data.raw.ttf.length,2);
+});
+
+for (const type of ["parallel", "koon"]) {
+  test("vista compacta respeita ramos desiguais em "+type, () => {
+    const {nodes,edges} = templateFlow([{name:"S1",blocks:["A","B"]},{name:"S2",blocks:["C"]}], type, "compact");
+    assert.equal(nodes.length,4);
+    assert.equal(nodes.at(-1).data.inputCount,2);
+    assert.deepEqual(edges.filter(e=>e.target==="gate:SISTEMA").map(e=>e.source),["block:B","block:C"]);
+    assert.ok(nodes[2].position.y >= nodes[1].position.y+84);
+  });
+}

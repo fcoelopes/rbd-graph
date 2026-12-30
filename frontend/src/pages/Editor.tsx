@@ -39,7 +39,8 @@ import { ResultsPanel } from "../components/panels/ResultsPanel";
 import { RamSimulationDialog } from "../components/panels/RamSimulationDialog";
 import { MaintenanceCostDialog } from "../components/panels/MaintenanceCostDialog";
 import { useResultsStore } from "../store/results";
-import type { Block, Gate, System } from "../types/api";
+import { CompactDiagram } from "../components/canvas/CompactDiagram";
+import type { Block, Gate, System, SystemTopology } from "../types/api";
 import { flowToCanvas } from "../utils/flow-to-canvas";
 import { graphToFlow, nextSeriesInsertionSource, type RbdFlowNode, type RbdNodeData } from "../utils/graph-to-flow";
 import type { RbdCommand } from "../utils/rbd-command";
@@ -132,6 +133,7 @@ function EditorContent() {
     .map((node) => node.data.raw as Block);
   const missionMetric = readMissionMetric(lastSystem === system ? lastResult : null);
 
+  const [diagramTopology, setDiagramTopology] = useState<SystemTopology | null>(null);
   const loadEditor = useCallback(async () => {
     const generation = ++loadGenerationRef.current;
     setError("");
@@ -159,6 +161,7 @@ function EditorContent() {
       setLastRamParams(null);
       setLastArincParams(null);
       setLastMaintenanceParams(null);
+      setDiagramTopology(topology);
       setNodes(flow.nodes);
       setEdges(flow.edges);
       const savedViewport = canvas.version >= 3 ? readViewport(canvas.viewport) : null;
@@ -1182,7 +1185,10 @@ function EditorContent() {
           </ReactFlow>
         </div>
         <section className="studio-summary" aria-label="Confiabilidade da missão">
-          <div className="studio-summary-heading"><h2><Activity size={21} /> Confiabilidade da missão</h2><span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
+          <div className="studio-summary-heading"><h2><Activity size={21} /> Confiabilidade da missão</h2>
+            {diagramTopology && !isBusy && nodes.length > 0 && (
+              <CompactDiagram system={system} nodes={nodes} topology={diagramTopology} />
+            )}<span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
           <div className="studio-summary-metrics">
             <div><span>Atual</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
             <div><span>Missão</span><strong>{positiveNumber(analysisTime) ? `${formatHours(positiveNumber(analysisTime)!)} h` : "—"}</strong></div>
