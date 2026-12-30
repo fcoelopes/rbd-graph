@@ -72,7 +72,6 @@ Thumbs.db
 
 # Docker
 docker-compose.override.yml
-.env.local
 
 # Misc
 .cache/
@@ -94,18 +93,12 @@ celerybeat-schedule
 # Coverage reports
 coverage.xml
 
-# Unit test / coverage output
-htmlcov/
-
-# Build artifacts
-dist/
-build/
-
 # Wheel
 *.whl
 
-# Generated reports
+# Generated reports and temporary canvas screenshots
 reports/
+frontend/artifacts/debug-*.png
 
 # Ruff cache
 .ruff_cache/
