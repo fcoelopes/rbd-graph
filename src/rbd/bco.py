@@ -52,7 +52,8 @@ def block_inputs(blocks):
     rows = []
     for block in blocks:
         cp = block.get("custo_pmm")
-        row = dict(name=block["name"], cp=cp, cf=block.get("corrective_cost"),
+        row = dict(name=block["name"], feasibility=block.get("feasibility"),
+                   r_max=block.get("r_max"), cp=cp, cf=block.get("corrective_cost"),
                    q=block.get("repair_effectiveness_q", 0.0))
         rows.append(row)
         if block.get("model_type") not in ("non_repairable", "replaceable") or block.get("failure_modes"):

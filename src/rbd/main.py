@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
+from rbd.continuous_bco import Improvement, improve
 from rbd.bco import Allocation, BlockAllocation, allocate, allocate_blocks, block_inputs
 from rbd import auth as auth_utils
 from rbd import db_auth
@@ -538,10 +539,12 @@ def bco_inputs(system: str):
 
 
 @app.post("/systems/{system}/bco")
-def optimize_interventions(system: str, body: Allocation | BlockAllocation):
+def optimize_interventions(system: str, body: Allocation | BlockAllocation | Improvement):
     """Compare intervention portfolios without modifying asset records."""
     raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
+        if isinstance(body, Improvement):
+            return improve(raw, body, db.list_blocks(system))
         if isinstance(body, BlockAllocation):
             return allocate_blocks(raw, body, db.list_blocks(system))
         return allocate(raw, body)

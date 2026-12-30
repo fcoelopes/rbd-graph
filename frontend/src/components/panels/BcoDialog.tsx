@@ -5,20 +5,20 @@ import "./bco.css";
 const fields = ["age", "beta", "eta", "overhaul", "q", "replacement"] as const;
 const labels = ["Idade (h)", "Forma β", "Escala η (h)", "Revisão (R$)", "q (0–1)", "Troca (R$)"];
 type Row = Record<typeof fields[number], string>;
-type Source = {name:string; cp:number|null; cf:number|null; q:number; model:string;
+type Source = {feasibility:number|null; r_max:number|null; name:string; cp:number|null; cf:number|null; q:number; model:string;
   params:Record<string,number>; error?:string; ad_warn?:boolean; ad_p?:number|null; ad_reason?:string|null};
 const models:Record<string,string>={weibull:"Weibull",normal:"Normal",lognormal:"Lognormal",exponential:"Exponencial"};
 const symbols:Record<string,string>={beta:"β",eta:"η (h)",lambda_:"λ",mu:"μ",sigma:"σ",mu_ln:"μ ln",sigma_ln:"σ ln"};
 type Result = {
   inputs?:Source[];
-  method: "infeasible" | "baseline" | "bco" | "exact";
+  method: "infeasible" | "baseline" | "bco" | "exact" | "continuous";
   initial: number; maximum: number; achieved?: number; cost?: number;
-  combinations: string; bco_cost?: number; bco_reliability?: number; seed: number;
+  combinations?: string; bco_cost?: number; bco_reliability?: number; seed: number;
   plan: {name: string; action: string; before: number; after: number; cost: number}[];
 };
 const money = (v: number) => v.toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 const pct = (v: number) => v.toLocaleString("pt-BR",{style:"percent",minimumFractionDigits:3});
-const methods = {infeasible:"Meta inviável", baseline:"Meta já atendida", bco:"BCO · estimativa heurística", exact:"Mínimo confirmado por enumeração"};
+const methods = {continuous:"BCO contínuo · estimativa heurística",infeasible:"Meta inviável", baseline:"Meta já atendida", bco:"BCO · estimativa heurística", exact:"Mínimo confirmado por enumeração"};
 type Props = {system:string; names:string[]; hours:number; save:()=>Promise<void>; close:()=>void};
 
 export function BcoDialog({system,names,hours,save,close}:Props) {
@@ -31,7 +31,12 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   useEffect(()=>{const el=modal.current!; el.showModal(); return ()=>el.close();},[]);
-  const [manual,setManual]=useState(false);
+  const [mode,setMode]=useState("maintenance");
+  const [scale,setScale]=useState("relative");
+  const manual=mode==="manual";
+  const continuous=mode==="continuous";
+  const price=(v:number)=>continuous&&scale==="relative"
+    ? v.toLocaleString("pt-BR",{maximumSignificantDigits:6})+" u.c." : money(v);
   const [sources,setSources]=useState<Source[]>();
   const [loadError,setLoadError]=useState("");
   const url="/systems/"+encodeURIComponent(system)+"/bco";
@@ -45,7 +50,9 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
   const byName=new Map(sources?.map(s=>[s.name,s]));
   const blocked=names.some(n=>!byName.has(n)||byName.get(n)?.error);
   function payload(){
-    return {hours:Number(missionHours),target:Number(goal)/100,...(manual?{components:components()}:
+    const duration=Number(missionHours);
+    if(continuous)return {mode,scale,hours:duration,target:Number(goal)/100};
+    return {hours:duration,target:Number(goal)/100,...(manual?{components:components()}:
       {ages:Object.fromEntries(names.map(n=>[n,rows[n]?.age?Number(rows[n].age):null]))})};
   }
   function components(){
@@ -77,8 +84,16 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
     try {
       const data=JSON.parse(await file.text());
       if(!Number.isFinite(data.hours) || data.hours<=0 || data.hours>1e12) throw Error();
+      if(data.mode==="continuous" && data.target>0 && data.target<=1 &&
+          Array.isArray(data.inputs) && data.inputs.length===names.length &&
+          names.every(n=>data.inputs.some((b:Source)=>b.name===n))){
+        setMode("continuous");setScale(data.scale==="cp"?"cp":"relative");
+        setGoal(String(Number((data.target*100).toFixed(8))));
+        setMissionHours(String(data.hours));
+        setResult(undefined);setError("");return;
+      }
       if(data.ages && data.target>0 && data.target<=1 && names.every(n=>Object.prototype.hasOwnProperty.call(data.ages,n))){
-        setManual(false);
+        setMode("maintenance");
         setRows(Object.fromEntries(names.map(n=>[n,{age:String(data.ages[n]??"")} as Row])));
         setGoal(String(Number((data.target*100).toFixed(8))));
         setMissionHours(String(data.hours));
@@ -90,7 +105,7 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
           !(data.target>0 && data.target<=1)) throw Error();
       const next=Object.fromEntries(data.components.map((c:Record<string,unknown>)=>[c.name,
         Object.fromEntries(fields.map(k=>[k,c[k]==null?"":String(c[k])]))]));
-      setManual(true); setRows(next); setGoal(String(Number((data.target*100).toFixed(8)))); setMissionHours(String(data.hours)); setResult(undefined);
+      setMode("manual"); setRows(next); setGoal(String(Number((data.target*100).toFixed(8)))); setMissionHours(String(data.hours)); setResult(undefined);
       setError("");
     } catch { setError("Confira o formato do cenário e se as TAGs coincidem com o RBD."); }
   }
@@ -99,25 +114,34 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
     <header><div><small>{system} · cenário de parada</small>
       <h2>Alocação de confiabilidade · BCO</h2></div>
       <button disabled={busy} onClick={close}>Fechar</button></header>
-    <p>{manual?"Simulação manual independente do cadastro. A revisão conserva a fração q da idade e a troca zera a idade.":
+    <p>{continuous?"Melhoria de engenharia a partir da referência de idade zero. Quanto maior a Feasibility, menor o custo para o mesmo ganho. R Max limita a meta de cada ativo. A análise não inclui o custo de restaurar os ativos." : manual?"Simulação manual independente do cadastro. A revisão conserva a fração q da idade e a troca zera a idade.":
       "Ajuste dos TTFs e suspensões dos blocos. Informe a idade virtual atual. A preventiva custa Cp e conserva a fração q da idade (0 renova). Sem Cp, só é possível manter. Cf é o custo de falha, apenas para consulta."}</p>
     <form onSubmit={submit} onChange={()=>setResult(undefined)}>
       <fieldset disabled={busy}>
         <div className="bco-line"><label>Missão (h) <input required value={missionHours} type="number" min="0.001" max="1000000000000" step="any" onChange={e=>setMissionHours(e.target.value)}/></label>
         <label>Meta (%) <input required value={goal} type="number" min="0.000001" max="100" step="any" onChange={e=>setGoal(e.target.value)}/></label>
-        <label><input type="checkbox" checked={manual} onChange={e=>{setManual(e.target.checked);setError("");}}/> Simulação manual</label>
+        <label>Modalidade <select value={mode} onChange={e=>{setMode(e.target.value);setError("");}}>
+          <option value="maintenance">Manutenção</option>
+          <option value="continuous">BCO contínuo · Melhorias</option>
+          <option value="manual">Simulação manual</option>
+        </select></label>
+        {continuous&&<label>Escala <select value={scale} onChange={e=>setScale(e.target.value)}>
+          <option value="relative">Custo relativo (u.c.)</option>
+          <option value="cp">Estimativa em R$ com Cp</option>
+        </select></label>}
         <label>Abrir cenário <input type="file" accept=".json" onChange={e=>{const f=e.target.files?.[0];if(f)void read(f);e.target.value="";}}/></label></div>
+        {continuous&&<p>{scale==="cp"?"Cp é uma hipótese de escala por ativo. Valide os custos com a engenharia antes de orçar.":"Uma unidade de custo por ativo como escala. Os resultados mostram o custo incremental em unidades relativas."}</p>}
         {!manual ? (loadError?<p role="alert">{loadError}</p>:!sources?<p>Ajustando distribuições…</p>:
-          <div className="bco-grid"><table><thead><tr><th>Ativo</th><th>Distribuição do bloco</th><th>Cp</th><th>Cf</th><th>q</th><th>Idade (h)</th></tr></thead>
+          <div className="bco-grid"><table><thead><tr><th>Ativo</th><th>Distribuição do bloco</th><th>Cp</th>{continuous?<><th>Feasibility</th><th>R Max</th></>:<><th>Cf</th><th>q</th><th>Idade (h)</th></>}</tr></thead>
           <tbody>{names.map(name=>{
             const b=byName.get(name);
             return <tr key={name}><th>{name}</th><td>{!b?"Bloco não encontrado":b.error||<>
               {models[b.model]} · {Object.entries(b.params).map(([k,v])=>symbols[k]+" = "+v.toLocaleString("pt-BR",{maximumSignificantDigits:6})).join(" · ")}
               {b.ad_reason ? " · AD* inconclusivo · "+b.ad_reason :
                 b.ad_p!=null && (" · AD* p = "+b.ad_p.toFixed(4)+(b.ad_warn?" · Rejeitado a 5%":" · Sem rejeição a 5%"))}</>}</td>
-              <td>{b?.cp==null?"Sem Cp":money(b.cp)}</td><td>{b?.cf==null?"—":money(b.cf)}</td><td>{b?.q}</td>
+              <td>{b?.cp==null?"Sem Cp":money(b.cp)}</td>{continuous?<><td>{b?.feasibility??"Ausente"}</td><td>{b?.r_max==null?"Ausente":pct(b.r_max)}</td></>:<><td>{b?.cf==null?"—":money(b.cf)}</td><td>{b?.q}</td>
               <td><input type="number" required min={0} max={1e12} step="any" aria-label={name+" Idade (h)"}
-                value={rows[name]?.age??""} onChange={e=>setRows({...rows,[name]:{...rows[name],age:e.target.value}})}/></td></tr>;
+                value={rows[name]?.age??""} onChange={e=>setRows({...rows,[name]:{...rows[name],age:e.target.value}})}/></td></>}</tr>;
           })}</tbody></table></div>) :
         <div className="bco-grid"><table><thead><tr><th>Ativo</th>{labels.map(l=><th key={l}>{l}</th>)}</tr></thead>
         <tbody>{names.map(name=><tr key={name}><th>{name}</th>{fields.map((k,i)=>
@@ -132,13 +156,14 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
     {error&&<p role="alert">{error}</p>}
     {result&&<section aria-live="polite">
       <h3>{methods[result.method]}</h3>
-      <p>Missão {evaluatedHours.toLocaleString("pt-BR")} h · meta {goal}% · atual {pct(result.initial)} · máxima {pct(result.maximum)} · {BigInt(result.combinations).toLocaleString("pt-BR")} planos</p>
-      {result.method==="infeasible"&&<p className="bco-feasibility-note">Mesmo com todas as intervenções disponíveis, a confiabilidade máxima fica abaixo da meta nessa missão. {result.maximum===0?"O valor é tão pequeno que aparece como zero na precisão do cálculo. ":""}Tente uma missão mais curta ou revise os TTFs, ajustes e custos dos ativos.</p>}
+      {continuous?<p>Missão {evaluatedHours.toLocaleString("pt-BR")} h · meta {goal}% · referência {pct(result.initial)} · limite teórico {pct(result.maximum)}</p>:
+      <p>Missão {evaluatedHours.toLocaleString("pt-BR")} h · meta {goal}% · atual {pct(result.initial)} · máxima {pct(result.maximum)} · {BigInt(result.combinations!).toLocaleString("pt-BR")} planos</p>}
+      {result.method==="infeasible"&&<p className="bco-feasibility-note">{continuous?"A meta supera o limite do sistema definido por R Max. Revise os limites dos ativos ou a arquitetura.":"Mesmo com todas as intervenções disponíveis, a confiabilidade máxima fica abaixo da meta nessa missão. Tente uma missão mais curta ou revise os TTFs, ajustes e custos dos ativos."} {result.maximum===0?"A confiabilidade é tão pequena que aparece como zero na precisão do cálculo.":""}</p>}
       {result.cost!=null&&result.achieved!=null&&<>
-        <h2>{money(result.cost)} · {pct(result.achieved)}</h2>
+        <h2>{price(result.cost)} · {pct(result.achieved)}</h2>
         {result.bco_cost!=null&&<p>BCO com semente {result.seed} · {money(result.bco_cost)} · {pct(result.bco_reliability!)}</p>}
-        <div className="bco-grid"><table><thead><tr><th>Ativo</th><th>Ação</th><th>Antes</th><th>Depois</th><th>Custo</th></tr></thead>
-        <tbody>{result.plan.map(r=><tr key={r.name}><th>{r.name}</th><td>{r.action}</td><td>{pct(r.before)}</td><td>{pct(r.after)}</td><td>{money(r.cost)}</td></tr>)}</tbody></table></div>
+        <div className="bco-grid"><table><thead><tr><th>Ativo</th><th>Ação</th><th>{continuous?"Referência":"Antes"}</th><th>{continuous?"Meta do ativo":"Depois"}</th><th>Custo</th></tr></thead>
+        <tbody>{result.plan.map(r=><tr key={r.name}><th>{r.name}</th><td>{r.action}</td><td>{pct(r.before)}</td><td>{pct(r.after)}</td><td>{price(r.cost)}</td></tr>)}</tbody></table></div>
       </>}
     </section>}
     <p>Exporte para preservar as premissas antes de fechar. A análise não altera o cadastro dos ativos.</p>

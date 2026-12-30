@@ -1440,7 +1440,7 @@ function EditorContent() {
               <button type="button" className="compact-button" onClick={editDirectly}>Editar livremente</button>
             )}<span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
           <div className="studio-summary-metrics">
-            <div><span>Atual</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
+            <div><span>Referência da missão</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
             <div><span>Missão</span><strong>{positiveNumber(analysisTime) ? formatHours(positiveNumber(analysisTime)!) : "—"}</strong></div>
             <div><span>Blocos</span><strong>{canvasBlocks.length}</strong></div>
             <div><span>Resultado</span><strong>{missionMetric === null ? "Calcule para visualizar" : "Atualizado"}</strong></div>
