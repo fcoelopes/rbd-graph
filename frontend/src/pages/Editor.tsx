@@ -4,7 +4,6 @@ import { Activity, CheckCircle2, ChevronRight, FileDown, Home, PanelBottom, Pane
 import {
   Background,
   Controls,
-  MiniMap,
   ReactFlow,
   addEdge,
   useEdgesState,
@@ -30,6 +29,8 @@ import { CanvasToolbar } from "../components/canvas/CanvasToolbar";
 import { CommandConsole } from "../components/canvas/CommandConsole";
 import { PaneResizeHandle } from "../components/layout/PaneResizeHandle";
 import { GateNode } from "../components/canvas/GateNode";
+import { GateFrameNode } from "../components/canvas/GateFrameNode";
+import { SystemFrameNode } from "../components/canvas/SystemFrameNode";
 import { Palette, type PaletteItemKind } from "../components/canvas/Palette";
 import { SystemRefNode } from "../components/canvas/SystemRefNode";
 import { ArincICDialog } from "../components/panels/ArincICDialog";
@@ -41,7 +42,8 @@ import { MaintenanceCostDialog } from "../components/panels/MaintenanceCostDialo
 import { useResultsStore } from "../store/results";
 import type { Block, Gate, System } from "../types/api";
 import { flowToCanvas } from "../utils/flow-to-canvas";
-import { graphToFlow, nextSeriesInsertionSource, type RbdFlowNode, type RbdNodeData } from "../utils/graph-to-flow";
+import { nextSeriesInsertionSource, type RbdFlowNode, type RbdNodeData } from "../utils/graph-to-flow";
+import { graphToGroupedFlow } from "../utils/graph-to-grouped-flow";
 import type { RbdCommand } from "../utils/rbd-command";
 
 const DEFAULT_PROPERTIES_WIDTH = 280;
@@ -61,6 +63,8 @@ function readPaneSize(key: string, fallback: number, min: number, max: number) {
 const nodeTypes: NodeTypes = {
   block: BlockNode,
   gate: GateNode,
+  gateFrame: GateFrameNode,
+  systemFrame: SystemFrameNode,
   systemRef: SystemRefNode,
 };
 
@@ -154,14 +158,15 @@ function EditorContent() {
       if (isEmptySystem && isMissingRootGateWarning(topologyWarningMessage)) {
         topologyWarningMessage = "";
       }
-      const flow = graphToFlow(system, blocks, gates, canvas, topology);
+      const flow = graphToGroupedFlow(system, blocks, gates, canvas, topology);
       setCanvasInterpretation(canvas.interpretation ?? "canvas");
       setLastRamParams(null);
       setLastArincParams(null);
       setLastMaintenanceParams(null);
       setNodes(flow.nodes);
       setEdges(flow.edges);
-      const savedViewport = canvas.version >= 3 ? readViewport(canvas.viewport) : null;
+      const savedViewport = canvas.version >= 3 && canvas.nodes.some((node) => node.type === "systemFrame")
+        ? readViewport(canvas.viewport) : null;
       if (savedViewport) {
         requestAnimationFrame(() => {
           void reactFlow.setViewport(savedViewport, { duration: 0 });
@@ -201,7 +206,7 @@ function EditorContent() {
       await connectBlockToGate(system, created.name, gate.name);
       const flow = await loadEditor();
       if (!flow) throw new Error("Bloco criado, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setSelectedNode(flow.nodes.find((node) => node.id === `block:${created.name}`) ?? null);
       setIsRightPanelVisible(true);
       setStatus(`Bloco ${created.name} incluído em ${gate.name}. Informe os TTFs no painel lateral.`);
@@ -236,7 +241,7 @@ function EditorContent() {
       }
       const flow = await loadEditor();
       if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setStatus(
         insertionSource
           ? `Gate ${created.name} adicionado como próxima etapa em série após ${insertionSource}.`
@@ -264,7 +269,7 @@ function EditorContent() {
       setSelectedNode(null);
       const flow = await loadEditor();
       if (!flow) throw new Error("Ramos criados, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setStatus(otherGateName
         ? `${sourceGate.name} e ${seriesName} agora são ramos de ${parallelName}.`
         : `${sourceGate.name} permanece com seus componentes em ${parallelName}. Adicione blocos ao novo ramo ${seriesName}.`);
@@ -292,7 +297,7 @@ function EditorContent() {
       setSelectedNode(null);
       const flow = await loadEditor();
       if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setStatus(`Ramo ${created.name} adicionado a ${parentGate.name}. Adicione blocos dentro dele.`);
     } catch (err) {
       setError(getErrorMessage(err));
@@ -314,7 +319,7 @@ function EditorContent() {
       await insertGateAfter(system, sourceGate.name, created.name);
       const flow = await loadEditor();
       if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setStatus(`Gate ${created.name} adicionado como próxima etapa em série após ${sourceGate.name}.`);
     } catch (err) {
       setError(getErrorMessage(err));
@@ -452,7 +457,7 @@ function EditorContent() {
         if (targetGateName) {
           const flow = await loadEditor();
           if (!flow) throw new Error("Bloco criado, mas não foi possível atualizar o canvas.");
-          await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+          await saveRebuiltCanvas(flow);
           setSelectedNode(flow.nodes.find((item) => item.id === node.id) ?? node);
         }
         setStatus(
@@ -481,10 +486,9 @@ function EditorContent() {
       }
 
       setSelectedNode(node);
-      await saveCanvas(system, flowToCanvas(nextNodes, nextEdges, reactFlow.getViewport(), canvasInterpretation));
       const flow = await loadEditor();
       if (!flow) throw new Error("Gate criado, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setStatus(
         existingGateCount === 0
           ? `Gate ${created.name} criado como raiz do sistema.`
@@ -567,7 +571,7 @@ function EditorContent() {
       await saveCanvas(system, flowToCanvas(nodes, nextEdges, reactFlow.getViewport(), canvasInterpretation));
       const flow = await loadEditor();
       if (!flow) throw new Error("Conexão salva, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setStatus(`${source.name} conectado a ${target.name}.`);
     } catch (err) {
       setError(getErrorMessage(err));
@@ -586,7 +590,7 @@ function EditorContent() {
       await connectBlockToGate(system, selectedBlock.name, gateName);
       const flow = await loadEditor();
       if (!flow) throw new Error("Conexão salva, mas não foi possível atualizar o canvas.");
-      await saveCanvas(system, flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), canvasInterpretation));
+      await saveRebuiltCanvas(flow);
       setSelectedNode(flow.nodes.find((node) => node.id === `block:${selectedBlock.name}`) ?? null);
       clearResults();
       setStatus(`${selectedBlock.name} conectado a ${gateName}.`);
@@ -626,7 +630,7 @@ function EditorContent() {
       setSelectedNode(null);
       const refreshed = await loadEditor();
       if (refreshed) {
-        await saveCanvas(system, flowToCanvas(refreshed.nodes, refreshed.edges, reactFlow.getViewport(), canvasInterpretation));
+        await saveRebuiltCanvas(refreshed);
       }
       setStatus(successMessage);
     } catch (err) {
@@ -715,6 +719,12 @@ function EditorContent() {
 
   async function saveCurrentCanvas() {
     await saveCanvas(system, flowToCanvas(nodes, edges, reactFlow.getViewport(), canvasInterpretation));
+  }
+
+  // Structural edits change the drawing bounds. The next load should fit the rebuilt
+  // diagram to the current pane instead of restoring a viewport captured before fitView.
+  async function saveRebuiltCanvas(flow: { nodes: RbdFlowNode[]; edges: Edge[] }, interpretation = canvasInterpretation) {
+    await saveCanvas(system, { ...flowToCanvas(flow.nodes, flow.edges, reactFlow.getViewport(), interpretation), viewport: null });
   }
 
   async function executeCommand(command: RbdCommand): Promise<string> {
@@ -917,7 +927,7 @@ function EditorContent() {
       const refreshed = await loadEditor();
       if (!refreshed) throw new Error("Dados alterados, mas não foi possível atualizar o canvas.");
       if (!dataOnlyBlockCommand) {
-        await saveCanvas(system, flowToCanvas(refreshed.nodes, refreshed.edges, reactFlow.getViewport(), commandInterpretation));
+        await saveRebuiltCanvas(refreshed, commandInterpretation);
       } else {
         setSelectedNode(refreshed.nodes.find((node) => node.id === "block:" + command.block) ?? null);
       }
@@ -1045,7 +1055,13 @@ function EditorContent() {
   const canvasNodes = useMemo(
     () =>
       nodes.map((node) => {
-        if (node.type !== "gate" || node.data.entityType !== "gate") return node;
+        if (node.type === "systemFrame" && node.data.entityType === "system") {
+          return {
+            ...node,
+            data: { ...node.data, onAddGate: handleAddGateToSystem, addGateDisabled: isBusy },
+          };
+        }
+        if ((node.type !== "gate" && node.type !== "gateFrame") || node.data.entityType !== "gate") return node;
         return {
           ...node,
           data: {
@@ -1178,7 +1194,6 @@ function EditorContent() {
           >
             <Background color="#c8d9ef" gap={16} size={1} />
             <Controls />
-            <MiniMap pannable zoomable bgColor="#f8fbff" maskColor="rgba(36, 66, 107, 0.12)" nodeColor="#89a8d1" />
           </ReactFlow>
         </div>
         <section className="studio-summary" aria-label="Confiabilidade da missão">

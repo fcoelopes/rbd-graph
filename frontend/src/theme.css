@@ -665,14 +665,6 @@ textarea::placeholder {
   fill: currentColor !important;
 }
 
-.react-flow__minimap {
-  overflow: hidden;
-  border: 1px solid #344762;
-  border-radius: 10px;
-  background: #142037 !important;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
-}
-
 .react-flow__attribution {
   background: rgba(14, 24, 40, 0.7) !important;
   color: #7889a5 !important;
