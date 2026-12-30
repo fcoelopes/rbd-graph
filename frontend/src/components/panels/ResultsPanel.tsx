@@ -30,6 +30,7 @@ type FitAlternative = {
 type LifePoint = { time: number; reliability: number; hazard: number | null };
 
 type FitModel = {
+  adRejected?: boolean;
   name: string;
   lifeCurve: LifePoint[];
   repairable: boolean;
@@ -590,7 +591,7 @@ function FitPanel({
               <strong>{item.value}</strong>
             </div>
           ))}
-          {fit.warning ? <p className="fit-warning">{fit.warning}</p> : null}
+          {fit.warning ? <p className={fit.adRejected === false ? "fit-diagnostic" : "fit-warning"}>{fit.warning}</p> : null}
         </div>
       </div>
 
@@ -827,10 +828,13 @@ function nonRepairableFit(block: Record<string, unknown>, sourceBlock?: Block): 
       aicc: numberValue(alt.aicc),
       ad: numberValue(alt.ad),
       adWarn: Boolean(alt.ad_warn),
+      p: numberValue(alt.ad_p),
+      reason: stringValue(alt.ad_reason, ""),
       selected: Boolean(alt.selected),
     };
   });
 
+  const chosen = alternatives.find(a => a.selected);
   return {
     name,
     lifeCurve: parseLifeCurve(block.life_curve),
@@ -848,7 +852,11 @@ function nonRepairableFit(block: Record<string, unknown>, sourceBlock?: Block): 
       { label: "F/S", value: failureSuspensionLabel(sourceBlock, block) },
     ],
     alternatives,
-    warning: Boolean(block.ad_warn) ? "Anderson-Darling indica ajuste questionavel." : null,
+    adRejected: Boolean(block.ad_warn),
+    warning: chosen?.reason ? "AD* inconclusivo · " + chosen.reason :
+      chosen?.p != null ? "AD* " + formatNumber(chosen.ad) + " · Bootstrap p = " +
+        chosen.p.toFixed(4) + (chosen.adWarn ? " · Ajuste rejeitado a 5%" : " · Sem rejeição a 5%") :
+      block.ad_warn ? "Verifique o ajuste dos modos de falha." : null,
   };
 }
 

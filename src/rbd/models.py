@@ -713,7 +713,10 @@ class AICcEntry(BaseModel):
     dist_type: str
     aicc:      float
     ad:        float         # estatística Anderson-Darling
-    ad_warn:   bool          # True se AD indica ajuste questionável
+    ad_warn:   bool
+    ad_p: float | None = None
+    ad_reason: str | None = None
+    ad_replicates: int = 0
     selected:  bool
 
 
