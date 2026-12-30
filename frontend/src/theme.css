@@ -1329,9 +1329,10 @@ textarea::placeholder {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  border-top: 1px solid #536786;
-  background: #0a111f;
-  color: #dce7fb;
+  border-top: 1px solid #d7e1ee;
+  background: #fff;
+  color: #183453;
+  color-scheme: light;
   font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .command-console-header,
@@ -1343,22 +1344,49 @@ textarea::placeholder {
 .command-console-header {
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid #34435b;
-  background: #17243b;
+  border-bottom: 1px solid #d7e1ee;
+  background: #f1f6fd;
   padding: 7px 12px;
 }
 .command-console-header > div { gap: 8px; min-width: 0; }
-.command-console-header svg { color: #9db1ff; }
-.command-console-header span { overflow: hidden; color: #9eabc3; text-overflow: ellipsis; white-space: nowrap; }
-.command-console-header button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; }
-.command-console-output { flex: 1; overflow: auto; padding: 12px 14px; }
+.command-console-header svg { color: #2878e7; }
+.command-console-header span { overflow: hidden; color: #627695; text-overflow: ellipsis; white-space: nowrap; }
+.command-console-header button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #d7e1ee;
+  background: #fff;
+  color: #526987;
+  padding: 0;
+}
+.command-console-header button:hover:not(:disabled) { background: #e7f1ff; transform: none; }
+.command-console-output { flex: 1; overflow: auto; background: #fff; padding: 12px 14px; }
 .command-line { margin: 0 0 8px; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.command-line-command { color: #91aaff; }
-.command-line-error { color: #ff9fa7; }
-.command-console-form { gap: 9px; border-top: 1px solid #34435b; padding: 9px 12px; }
-.command-console-form > span { color: #69d9ad; font-weight: 800; }
-.command-console-form input { flex: 1; min-width: 0; border: 0; background: transparent; color: #f0f5ff; font: inherit; padding: 5px 0; outline: none; }
-.command-console-form button { flex: 0 0 auto; padding: 7px 11px; }
+.command-line-command { color: #1556a1; }
+.command-line-error { color: #b42330; }
+.command-console-form { gap: 9px; border-top: 1px solid #d7e1ee; background: #f8fbff; padding: 9px 12px; }
+.command-console-form > span { color: #07847c; font-weight: 800; }
+.command-console-form input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #cddbea;
+  border-radius: 8px;
+  background: #fff;
+  color: #102344;
+  font: inherit;
+  padding: 8px 10px;
+}
+.command-console-form input::placeholder { color: #70839d; }
+.command-console-form button {
+  flex: 0 0 auto;
+  border: 1px solid #07847c;
+  background: #07847c;
+  color: #fff;
+  padding: 7px 11px;
+}
+.command-console-form button:hover:not(:disabled) { background: #096d68; transform: none; }
 .toolbar-actions button[aria-pressed="true"] { border-color: #8aa3ff; color: #d9e2ff; }
 
 
