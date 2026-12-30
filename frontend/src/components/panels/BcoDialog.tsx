@@ -25,6 +25,8 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
   const modal = useRef<HTMLDialogElement>(null);
   const [rows,setRows] = useState<Record<string,Row>>({});
   const [goal,setGoal] = useState("98");
+  const [missionHours,setMissionHours] = useState(String(hours));
+  const [evaluatedHours,setEvaluatedHours] = useState(hours);
   const [result,setResult] = useState<Result>();
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
@@ -43,7 +45,7 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
   const byName=new Map(sources?.map(s=>[s.name,s]));
   const blocked=names.some(n=>!byName.has(n)||byName.get(n)?.error);
   function payload(){
-    return {hours,target:Number(goal)/100,...(manual?{components:components()}:
+    return {hours:Number(missionHours),target:Number(goal)/100,...(manual?{components:components()}:
       {ages:Object.fromEntries(names.map(n=>[n,rows[n]?.age?Number(rows[n].age):null]))})};
   }
   function components(){
@@ -59,6 +61,7 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
       await save();
       const response = await api.post<Result>(url,payload());
       if(response.data.inputs)setSources(response.data.inputs);
+      setEvaluatedHours(Number(missionHours));
       setResult(response.data);
     } catch(e) { setError(getErrorMessage(e)); }
     finally { setBusy(false); }
@@ -73,11 +76,13 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
   async function read(file:File) {
     try {
       const data=JSON.parse(await file.text());
+      if(!Number.isFinite(data.hours) || data.hours<=0 || data.hours>1e12) throw Error();
       if(data.ages && data.target>0 && data.target<=1 && names.every(n=>Object.prototype.hasOwnProperty.call(data.ages,n))){
         setManual(false);
         setRows(Object.fromEntries(names.map(n=>[n,{age:String(data.ages[n]??"")} as Row])));
         setGoal(String(Number((data.target*100).toFixed(8))));
-        setResult(undefined); setError(data.hours===hours?"":"Será usada a missão do editor, em horas.");
+        setMissionHours(String(data.hours));
+        setResult(undefined); setError("");
         return;
       }
       if (!Array.isArray(data.components) || data.components.length!==names.length ||
@@ -85,20 +90,21 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
           !(data.target>0 && data.target<=1)) throw Error();
       const next=Object.fromEntries(data.components.map((c:Record<string,unknown>)=>[c.name,
         Object.fromEntries(fields.map(k=>[k,c[k]==null?"":String(c[k])]))]));
-      setManual(true); setRows(next); setGoal(String(Number((data.target*100).toFixed(8)))); setResult(undefined);
-      setError(data.hours===hours?"":"Será usada a missão do editor, em horas.");
+      setManual(true); setRows(next); setGoal(String(Number((data.target*100).toFixed(8)))); setMissionHours(String(data.hours)); setResult(undefined);
+      setError("");
     } catch { setError("Confira o formato do cenário e se as TAGs coincidem com o RBD."); }
   }
   return <dialog className="bco-dialog" ref={modal} aria-label="Alocação BCO"
     onCancel={e=>{e.preventDefault(); if(!busy)close();}}>
-    <header><div><small>{system} · {hours.toLocaleString("pt-BR")} h</small>
+    <header><div><small>{system} · cenário de parada</small>
       <h2>Alocação de confiabilidade · BCO</h2></div>
       <button disabled={busy} onClick={close}>Fechar</button></header>
     <p>{manual?"Simulação manual independente do cadastro. A revisão conserva a fração q da idade e a troca zera a idade.":
       "Ajuste dos TTFs e suspensões dos blocos. Informe a idade virtual atual. A preventiva custa Cp e conserva a fração q da idade (0 renova). Sem Cp, só é possível manter. Cf é o custo de falha, apenas para consulta."}</p>
     <form onSubmit={submit} onChange={()=>setResult(undefined)}>
       <fieldset disabled={busy}>
-        <div className="bco-line"><label>Meta (%) <input required value={goal} type="number" min="0.000001" max="100" step="any" onChange={e=>setGoal(e.target.value)}/></label>
+        <div className="bco-line"><label>Missão (h) <input required value={missionHours} type="number" min="0.001" max="1000000000000" step="any" onChange={e=>setMissionHours(e.target.value)}/></label>
+        <label>Meta (%) <input required value={goal} type="number" min="0.000001" max="100" step="any" onChange={e=>setGoal(e.target.value)}/></label>
         <label><input type="checkbox" checked={manual} onChange={e=>{setManual(e.target.checked);setError("");}}/> Simulação manual</label>
         <label>Abrir cenário <input type="file" accept=".json" onChange={e=>{const f=e.target.files?.[0];if(f)void read(f);e.target.value="";}}/></label></div>
         {!manual ? (loadError?<p role="alert">{loadError}</p>:!sources?<p>Ajustando distribuições…</p>:
@@ -125,7 +131,8 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
     {error&&<p role="alert">{error}</p>}
     {result&&<section aria-live="polite">
       <h3>{methods[result.method]}</h3>
-      <p>Atual {pct(result.initial)} · Máxima {pct(result.maximum)} · {BigInt(result.combinations).toLocaleString("pt-BR")} planos</p>
+      <p>Missão {evaluatedHours.toLocaleString("pt-BR")} h · meta {goal}% · atual {pct(result.initial)} · máxima {pct(result.maximum)} · {BigInt(result.combinations).toLocaleString("pt-BR")} planos</p>
+      {result.method==="infeasible"&&<p className="bco-feasibility-note">Mesmo com todas as intervenções disponíveis, a confiabilidade máxima fica abaixo da meta nessa missão. {result.maximum===0?"O valor é tão pequeno que aparece como zero na precisão do cálculo. ":""}Tente uma missão mais curta ou revise os TTFs, ajustes e custos dos ativos.</p>}
       {result.cost!=null&&result.achieved!=null&&<>
         <h2>{money(result.cost)} · {pct(result.achieved)}</h2>
         {result.bco_cost!=null&&<p>BCO com semente {result.seed} · {money(result.bco_cost)} · {pct(result.bco_reliability!)}</p>}

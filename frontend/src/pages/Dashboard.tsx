@@ -10,6 +10,7 @@ import { useResultsStore } from "../store/results";
 import { logout as revokeSession } from "../api/auth";
 import type { System } from "../types/api";
 import { equipmentTemplates, type EquipmentTemplate } from "../data/equipment-templates";
+import { ArrowUpRight, Boxes, ChevronRight, FolderOpen, LogOut, Plus, Workflow } from "lucide-react";
 
 export function Dashboard() {
   const navigate = useNavigate();
@@ -121,24 +122,26 @@ export function Dashboard() {
 
   return (
     <main className="dashboard-page">
-      <header className="topbar">
-        <div>
-          <p className="eyebrow">workspace</p>
-          <h1>Sistemas</h1>
-          <p className="muted">Selecione um RBD ou crie um novo estudo.</p>
-        </div>
+      <header className="dashboard-header">
+        <div className="dashboard-brand"><Workflow size={23} aria-hidden="true" /><strong>RBD Studio</strong><ChevronRight size={17} aria-hidden="true" /><span>Sistemas</span></div>
         <div className="user-area">
           <span className="user-pill">{username}</span>
           <button type="button" onClick={() => void revokeSession().finally(logout)}>
-            Sair
+            <LogOut size={16} aria-hidden="true" /> Sair
           </button>
         </div>
       </header>
 
+      <div className="dashboard-content">
+        <div className="dashboard-intro">
+          <div><p className="eyebrow">ÁREA DE TRABALHO</p><h1>Sistemas</h1><p className="muted">Abra um diagrama existente ou comece um novo estudo de confiabilidade.</p></div>
+          <span className="dashboard-count">{systems.length} {systems.length === 1 ? "sistema" : "sistemas"}</span>
+        </div>
+
       <section className="dashboard-command">
-        <div>
-          <p className="eyebrow">novo estudo</p>
-          <h2>Sistema RBD vazio</h2>
+        <div className="dashboard-command-copy">
+          <span className="dashboard-command-icon"><Plus size={25} aria-hidden="true" /></span>
+          <div><p className="eyebrow">NOVO ESTUDO</p><h2>Crie um sistema RBD</h2><p>Monte o diagrama, cadastre os ativos e explore as análises no editor.</p></div>
         </div>
         <div className="dashboard-command-actions">
           <button
@@ -150,15 +153,16 @@ export function Dashboard() {
               setIsCreateDialogOpen(true);
             }}
           >
-            Criar sistema RBD
+            <Plus size={17} aria-hidden="true" /> Criar sistema
           </button>
         </div>
       </section>
 
       <section className="template-strip" aria-label="Templates de equipamentos e topologias">
         <div>
-          <p className="eyebrow">templates</p>
-          <h2>Exemplos de equipamentos e topologias</h2>
+          <p className="eyebrow">COMECE COM UM MODELO</p>
+          <h2>Exemplos prontos</h2>
+          <p>Crie um sistema com a estrutura inicial preenchida.</p>
         </div>
         <div className="template-actions">
           {equipmentTemplates.map((template) => (
@@ -169,7 +173,7 @@ export function Dashboard() {
               onClick={() => void handleCreateTemplate(template)}
               disabled={templateCreating !== null}
             >
-              {templateCreating === template.id ? "Criando..." : template.label}
+              {templateCreating === template.id ? "Criando..." : template.label}<ArrowUpRight size={15} aria-hidden="true" />
             </button>
           ))}
         </div>
@@ -222,12 +226,13 @@ export function Dashboard() {
         </div>
       )}
 
-      {error && <p className="form-error">{error}</p>}
-      {isLoading ? <p className="muted">Carregando sistemas...</p> : null}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="dashboard-section-heading"><div><p className="eyebrow">BIBLIOTECA</p><h2>Seus sistemas</h2></div></div>
+      {isLoading ? <p className="muted" role="status">Carregando sistemas...</p> : null}
 
       {!isLoading && systems.length === 0 ? (
         <section className="empty-state">
-          <h2>Nenhum sistema ainda</h2>
+          <Boxes size={28} aria-hidden="true" /><h2>Nenhum sistema ainda</h2>
           <p>Crie um sistema para iniciar o editor RBD.</p>
         </section>
       ) : null}
@@ -236,7 +241,7 @@ export function Dashboard() {
         {systems.map((system) => (
           <article className="system-card" key={system.id}>
             <div className="system-card-header">
-              <span className="system-icon">RBD</span>
+              <span className="system-icon"><Boxes size={21} aria-hidden="true" /></span>
               {renamingId === system.id ? (
                 <form
                   className="rename-system-form"
@@ -252,13 +257,13 @@ export function Dashboard() {
                 <h2>{system.name}</h2>
               )}
             </div>
-            <p className="muted">Metricas aparecem apos o primeiro calculo.</p>
+            <p className="muted">Diagrama de blocos de confiabilidade</p>
             <div className="system-meta">
-              <span>R(t) pendente</span>
-              <span>Canvas pronto</span>
+              <span>RBD</span>
+              <span>Editor e análises</span>
             </div>
             <div className="card-actions">
-              <Link className="primary-link" to={`/systems/${encodeURIComponent(system.name)}`}>Abrir</Link>
+              <Link className="primary-link" to={`/systems/${encodeURIComponent(system.name)}`}><FolderOpen size={16} aria-hidden="true" /> Abrir sistema</Link>
               <button
                 type="button"
                 onClick={() => {
@@ -275,6 +280,7 @@ export function Dashboard() {
           </article>
         ))}
       </section>
+      </div>
     </main>
   );
 }

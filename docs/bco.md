@@ -4,12 +4,14 @@ O objetivo é minimizar o custo incremental de uma única parada, sujeito a uma 
 
 ## Executar pelo editor
 
-1. Abra um RBD conectado, informe a missão em horas e escolha **Mais análises → Otimizar BCO**.
+1. Abra um RBD conectado e escolha **Mais análises → Otimizar BCO**. A missão começa com o valor do editor e pode ser alterada no diálogo para testar outros horizontes sem mudar o editor.
 2. Informe a meta e a idade virtual atual por TAG. O cadastro não registra a idade atual. O último TTF e as suspensões não a determinam.
 3. Confira a distribuição selecionada pelo motor por AICc a partir dos TTFs e suspensões. Para Weibull, a tela mostra β e η. Também são aceitas normal, lognormal e exponencial. Blocos sem ajuste, com modos concorrentes ou Crow-AMSAA impedem a execução automática.
 4. Manter custa zero. A preventiva usa custo_pmm (Cp) e conserva a fração repair_effectiveness_q da idade. Para blocos sem reparo, assume-se renovação preventiva com q = 0. Valide essa hipótese antes de decidir. Sem Cp, só é possível manter. Cp igual a zero permite preventiva gratuita. O custo corretivo (Cf) aparece como referência e não entra no orçamento da parada.
 5. **Salvar RBD e otimizar** salva o canvas e consulta novamente os dados dos ativos. A análise não altera o cadastro.
-6. Exporte o JSON antes de fechar. Na reabertura, o modo automático recupera a meta e as idades e atualiza os ajustes e custos pelo cadastro. **Simulação manual** permite hipóteses alternativas de Weibull, revisão e troca. Importar o exemplo abaixo ativa esse modo.
+6. Exporte o JSON antes de fechar. Na reabertura, o modo automático recupera a missão, a meta e as idades e atualiza os ajustes e custos pelo cadastro. **Simulação manual** permite hipóteses alternativas de Weibull, revisão e troca. Importar o exemplo abaixo ativa esse modo.
+
+Se a tela mostrar **Meta inviável**, o melhor plano disponível ainda fica abaixo da meta para a missão informada. Em missões muito longas, a sobrevivência pode ser tão pequena que aparece como 0,000%; isso não indica falha de convergência. Teste uma missão menor ou revise os dados de vida e a meta.
 
 ## Exemplo de bombeamento
 

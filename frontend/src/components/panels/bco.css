@@ -13,3 +13,4 @@
 .bco-dialog thead {position:sticky;top:0;background:#eff5fa}
 .bco-dialog section {border-top:2px solid #008476;margin-top:16px;padding-top:12px}
 .bco-dialog [role=alert] {color:#992415}
+.bco-dialog .bco-feasibility-note { border:1px solid #f1c1a8; border-radius:8px; background:#fff5ed; color:#784021; padding:10px 12px; white-space:normal; }
