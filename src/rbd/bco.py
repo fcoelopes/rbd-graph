@@ -1,4 +1,7 @@
 """Discrete bee colony search for one planned shutdown, with an exact cross-check."""
+from dataclasses import dataclass
+from typing import Annotated
+from scipy.special import log_ndtr
 from itertools import islice, product
 import math
 
@@ -36,13 +39,86 @@ class Allocation(Inputs):
     components: list[Component] = Field(min_length=1, max_length=100)
 
 
+class BlockAllocation(Inputs):
+    hours: float = Field(gt=0, le=1e12)
+    target: float = Field(gt=0, le=1)
+    seed: int = Field(default=42, ge=0, le=2**32-1)
+    ages: dict[str, Annotated[float, Field(ge=0, le=1e12)]] = Field(min_length=1, max_length=100)
+
+
+def block_inputs(blocks):
+    from rbd.engine import fit_best
+
+    rows = []
+    for block in blocks:
+        cp = block.get("custo_pmm")
+        row = dict(name=block["name"], cp=cp, cf=block.get("corrective_cost"),
+                   q=block.get("repair_effectiveness_q", 0.0))
+        rows.append(row)
+        if block.get("model_type") not in ("non_repairable", "replaceable") or block.get("failure_modes"):
+            row["error"] = "Modelo incompatível com uma única distribuição de vida."
+        elif not block.get("ttf"):
+            row["error"] = "Cadastre os TTFs no bloco."
+        else:
+            try:
+                dist, _, warn = fit_best(block["ttf"], block.get("suspended"))
+                if not all(map(math.isfinite, dist.params.values())):
+                    raise ValueError
+                row.update(model=dist.dist_type, params=dist.params, ad_warn=warn)
+            except (RuntimeError, ValueError, ArithmeticError):
+                row["error"] = "Não foi possível ajustar os TTFs e suspensões."
+        if cp is not None and not 0 <= cp <= 1e10:
+            row["error"] = "Confira o custo preventivo."
+    return rows
+
+
+@dataclass
+class Fitted:
+    name: str
+    age: float
+    overhaul: float | None
+    q: float
+    model: str
+    params: dict
+    replacement: None = None
+
+
+def allocate_blocks(raw, request: BlockAllocation, blocks):
+    inputs = block_inputs([b for b in blocks if b["name"] in request.ages])
+    if {b["name"] for b in inputs} != set(request.ages):
+        raise ValueError("Reabra a análise para atualizar os blocos.")
+    rows = []
+    for b in inputs:
+        if "error" in b:
+            raise ValueError(f"{b['name']}: {b['error']}")
+        rows.append(Fitted(b["name"], request.ages[b["name"]], b["cp"], b["q"],
+                           b["model"], b["params"]))
+    return dict(_search(raw, request, rows), inputs=inputs)
+
+
 def survival(item, hours, q):
     age = item.age * q
+    if isinstance(item, Fitted):
+        p = item.params
+        if item.model == "exponential":
+            return math.exp(-hours * p["lambda_"])
+        if item.model in ("normal", "lognormal"):
+            def log_sf(t):
+                if item.model == "normal":
+                    return log_ndtr((p["mu"] - t) / p["sigma"])
+                return log_ndtr((p["mu_ln"] - math.log(t)) / p["sigma_ln"]) if t else 0
+            change = log_sf(age + hours) - log_sf(age)
+            if not math.isfinite(change):
+                raise ValueError(f"{item.name}: sobrevivência fora da faixa numérica.")
+            return math.exp(change)
+        beta, eta = p["beta"], p["eta"]
+    else:
+        beta, eta = item.beta, item.eta
     # Difference of cumulative hazards, stable also for short missions.
     try:
-        increment = ((age+hours)/item.eta)**item.beta
+        increment = ((age+hours)/eta)**beta
         if age:
-            increment *= -math.expm1(-item.beta * math.log1p(hours/age))
+            increment *= -math.expm1(-beta * math.log1p(hours/age))
         if not math.isfinite(increment):
             raise ValueError("Revise a escala e a forma Weibull.")
         return math.exp(-increment)
@@ -95,11 +171,15 @@ def evaluator(raw, names):
 
 
 def allocate(raw, request: Allocation):
-    rows = request.components
+    return _search(raw, request, request.components)
+
+
+def _search(raw, request, rows):
     evaluate = evaluator(raw, [b.name for b in rows])
     options = []
     for b in rows:
-        choices = [("Manter", 0, 1), ("Revisar", b.overhaul, b.q), ("Trocar", b.replacement, 0)]
+        action = "Preventiva" if isinstance(b, Fitted) else "Revisar"
+        choices = [("Manter", 0, 1), (action, b.overhaul, b.q), ("Trocar", b.replacement, 0)]
         options.append([(a, round(c*100), survival(b, request.hours, q))
                         for a, c, q in choices if c is not None])
     sizes = np.array(list(map(len, options)))

@@ -81,3 +81,34 @@ def test_heuristic_only():
     result = allocate(raw,request)
     assert result["method"]=="bco" and result["achieved"]>=.91
     assert result==allocate(raw,request)
+
+
+def test_saved_inputs(monkeypatch):
+    from rbd import engine
+    from rbd.bco import BlockAllocation, allocate_blocks, block_inputs
+
+    def fit(ttf, suspended):
+        assert ttf == [1, 2, 3, 4] and suspended == [5]
+        return engine.Distribution("weibull", {"beta": 2, "eta": 100}, 1), [], False
+
+    monkeypatch.setattr(engine, "fit_best", fit)
+    block = dict(name="A", model_type="non_repairable", ttf=[1, 2, 3, 4],
+                 suspended=[5], custo_pmm=250, corrective_cost=10)
+    raw = dict(root_gate={"name":"g"}, gates={"g":dict(type="series", children=[
+        dict(kind="block", name="A")])})
+    request = BlockAllocation(hours=10, target=.95, ages={"A":100})
+    result = allocate_blocks(raw, request, [block])
+    assert result["cost"] == 250 and result["inputs"][0]["cf"] == 10
+    assert result["achieved"] == pytest.approx(0.99004983375)
+    block["custo_pmm"] = None
+    assert allocate_blocks(raw, request, [block])["method"] == "infeasible"
+    block.update(custo_pmm=0, repair_effectiveness_q=1)
+    assert allocate_blocks(raw, request, [block])["method"] == "infeasible"
+    block.update(repair_effectiveness_q=0)
+    assert allocate_blocks(raw, request, [block])["cost"] == 0
+    for bad in [dict(block, ttf=[]), dict(block, model_type="failure_modes")]:
+        assert block_inputs([bad])[0]["error"]
+        with pytest.raises(ValueError):
+            allocate_blocks(raw, request, [bad])
+    with pytest.raises(ValueError):
+        BlockAllocation(**request.model_dump(), components=[])

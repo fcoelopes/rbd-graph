@@ -5,10 +5,11 @@ O objetivo é minimizar o custo incremental de uma única parada, sujeito a uma 
 ## Executar pelo editor
 
 1. Abra um RBD conectado, informe a missão em horas e escolha **Mais análises → Otimizar BCO**.
-2. Informe a meta em percentual. Para cada TAG, preencha idade virtual em horas, forma β e escala η em horas. Estime ou valide esses parâmetros fora desta análise. Não há ajuste automático aos TTF.
-3. Manter custa zero. Informe o custo da revisão e a fração q de idade que permanece após a revisão. Exemplo: q = 0,45 deixa 45% da idade anterior. Trocar zera a idade e mantém β e η. Custo vazio exclui uma ação, zero indica ação gratuita. CP e CF não são copiados automaticamente.
-4. **Salvar RBD e otimizar** salva o canvas antes de analisar. A simulação não cria ordens nem altera os parâmetros reais dos ativos.
-5. Exporte o JSON antes de fechar. A importação exige as mesmas TAGs, reaproveita as premissas e recalcula com a missão e a topologia do editor. O JSON não contém as conexões do RBD.
+2. Informe a meta e a idade virtual atual por TAG. O cadastro não registra a idade atual. O último TTF e as suspensões não a determinam.
+3. Confira a distribuição selecionada pelo motor por AICc a partir dos TTFs e suspensões. Para Weibull, a tela mostra β e η. Também são aceitas normal, lognormal e exponencial. Blocos sem ajuste, com modos concorrentes ou Crow-AMSAA impedem a execução automática.
+4. Manter custa zero. A preventiva usa custo_pmm (Cp) e conserva a fração repair_effectiveness_q da idade. Para blocos sem reparo, assume-se renovação preventiva com q = 0. Valide essa hipótese antes de decidir. Sem Cp, só é possível manter. Cp igual a zero permite preventiva gratuita. O custo corretivo (Cf) aparece como referência e não entra no orçamento da parada.
+5. **Salvar RBD e otimizar** salva o canvas e consulta novamente os dados dos ativos. A análise não altera o cadastro.
+6. Exporte o JSON antes de fechar. Na reabertura, o modo automático recupera a meta e as idades e atualiza os ajustes e custos pelo cadastro. **Simulação manual** permite hipóteses alternativas de Weibull, revisão e troca. Importar o exemplo abaixo ativa esse modo.
 
 ## Exemplo de bombeamento
 
@@ -21,9 +22,11 @@ Importe [bco-pumping.json](examples/bco-pumping.json). Os dados são simulados. 
 
 ## API e validação
 
-POST /systems/{system}/bco recebe o formato do [exemplo](examples/bco-pumping.json), com meta entre 0 e 1 e seed opcional (42). Use a autenticação e o cabeçalho Idempotency-Key já adotados pela API. Para chamadas diretas com JSON exportado pela tela, envie apenas hours, target, components e opcionalmente seed. Os custos são comparados em centavos.
+GET /systems/{system}/bco/inputs apresenta os ajustes e custos. POST /systems/{system}/bco no modo automático recebe, por exemplo, `{"hours":360,"target":0.98,"ages":{"A":1200,"B":300}}`. O servidor lê novamente os blocos e devolve as premissas usadas em inputs. A sobrevivência condicional é S(v+H)/S(v).
 
-O motor calcula R(H|v) = exp((v/η)^β − ((v+H)/η)^β). Avalia série, paralelo e votação k de n com probabilidades distintas. Aceita até 100 componentes e 256 gates numa árvore sem repetições. A tela usa os ativos do diagrama atual. Para subsistemas externos expandidos com nomes qualificados, use a API com as TAGs expandidas. Redes não redutíveis a árvore exigem outro modelo.
+No modo manual, POST /systems/{system}/bco recebe o formato do [exemplo](examples/bco-pumping.json), com meta entre 0 e 1 e seed opcional (42). Use a autenticação e o cabeçalho Idempotency-Key já adotados pela API. Para chamadas diretas com JSON exportado pela tela, envie apenas hours, target, components e opcionalmente seed. Os custos são comparados em centavos.
+
+Para Weibull, o motor calcula R(H|v) = exp((v/η)^β − ((v+H)/η)^β). Avalia série, paralelo e votação k de n com probabilidades distintas. Aceita até 100 componentes e 256 gates numa árvore sem repetições. A tela usa os ativos do diagrama atual. Para subsistemas externos expandidos com nomes qualificados, use a API com as TAGs expandidas. Redes não redutíveis a árvore exigem outro modelo.
 
 A variante discreta BCO usa 48 abelhas e 120 ciclos. Cada abelha tenta alterar a ação de um componente. Ordenação por déficit de meta, custo e confiabilidade, seguida de retenção da elite, recrutamento e exploração. O plano de máxima confiabilidade inicializa a busca e permite detectar metas inviáveis.
 
