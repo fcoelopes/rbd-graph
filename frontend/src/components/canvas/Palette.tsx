@@ -12,13 +12,14 @@ const items: Array<{ id: PaletteItemKind; label: string; hint: string }> = [
 ];
 
 type PaletteProps = {
+  direct?: boolean;
   onCreate: (kind: PaletteItemKind) => void;
   onToggle: () => void;
   collapsed: boolean;
   disabled?: boolean;
 };
 
-export function Palette({ onCreate, onToggle, collapsed, disabled = false }: PaletteProps) {
+export function Palette({ direct, onCreate, onToggle, collapsed, disabled = false }: PaletteProps) {
   return (
     <aside className="palette" aria-label="Paleta RBD">
       <div className="palette-brand">
@@ -40,7 +41,7 @@ export function Palette({ onCreate, onToggle, collapsed, disabled = false }: Pal
         <p>Adicione elementos ao diagrama</p>
       </div>
       <div className="palette-list">
-        {items.map(({ id, label, hint }) => (
+        {items.filter(item=>!direct || (item.id!=="composition" && item.id!=="series")).map(({ id, label, hint }) => (
           <button
             key={id}
             type="button"

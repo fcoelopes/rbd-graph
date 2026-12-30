@@ -40,7 +40,9 @@ import { ResultsPanel } from "../components/panels/ResultsPanel";
 import { RamSimulationDialog } from "../components/panels/RamSimulationDialog";
 import { MaintenanceCostDialog } from "../components/panels/MaintenanceCostDialog";
 import { useResultsStore } from "../store/results";
-import { CompactDiagram } from "../components/canvas/CompactDiagram";
+import { Terminal, Join } from "../components/canvas/DirectNodes";
+import { directNode, restoreDirect, start, end, terminal, wire, canWire, freeSlot, organize } from "../utils/direct-flow";
+import { graphToFlow } from "../utils/graph-to-flow";
 import type { Block, Gate, System, SystemTopology } from "../types/api";
 import { flowToCanvas } from "../utils/flow-to-canvas";
 import { nextSeriesInsertionSource, type RbdFlowNode, type RbdNodeData } from "../utils/graph-to-flow";
@@ -62,6 +64,7 @@ function readPaneSize(key: string, fallback: number, min: number, max: number) {
 }
 
 const nodeTypes: NodeTypes = {
+  terminal: Terminal, join: Join,
   block: BlockNode,
   gate: GateNode,
   gateFrame: GateFrameNode,
@@ -137,6 +140,7 @@ function EditorContent() {
     .map((node) => node.data.raw as Block);
   const missionMetric = readMissionMetric(lastSystem === system ? lastResult : null);
 
+  const direct = nodes.some(n => n.type === "terminal");
   const [diagramTopology, setDiagramTopology] = useState<SystemTopology | null>(null);
   const loadEditor = useCallback(async () => {
     const generation = ++loadGenerationRef.current;
@@ -146,21 +150,17 @@ function EditorContent() {
     setIsBusy(true);
     try {
       let topologyWarningMessage = "";
-      const [blocks, gates, canvas, topology] = await Promise.all([
-        listBlocks(system),
-        listGates(system),
-        getCanvas(system),
-        getTopology(system, { expanded: false }).catch((err) => {
-          topologyWarningMessage = getErrorMessage(err);
-          return null;
-        }),
+      const [blocks, gates, canvas] = await Promise.all([
+        listBlocks(system), listGates(system), getCanvas(system),
       ]);
+      const useDirect = canvas.version === 4 || gates.length === 0;
+      const topology = useDirect ? null : await getTopology(system, { expanded: false }).catch((err) => {
+        topologyWarningMessage = getErrorMessage(err);
+        return null;
+      });
       if (generation !== loadGenerationRef.current) return null;
-      const isEmptySystem = blocks.length === 0 && gates.length === 0;
-      if (isEmptySystem && isMissingRootGateWarning(topologyWarningMessage)) {
-        topologyWarningMessage = "";
-      }
-      const flow = graphToGroupedFlow(system, blocks, gates, canvas, topology);
+      const flow = useDirect ? restoreDirect(blocks, gates, canvas)
+        : graphToGroupedFlow(system, blocks, gates, canvas, topology);
       setCanvasInterpretation(canvas.interpretation ?? "canvas");
       setLastRamParams(null);
       setLastArincParams(null);
@@ -168,7 +168,7 @@ function EditorContent() {
       setDiagramTopology(topology);
       setNodes(flow.nodes);
       setEdges(flow.edges);
-      const savedViewport = canvas.version >= 3 && canvas.nodes.some((node) => node.type === "systemFrame")
+      const savedViewport = canvas.version === 4 || (canvas.version >= 3 && canvas.nodes.some((node) => node.type === "systemFrame"))
         ? readViewport(canvas.viewport) : null;
       if (savedViewport) {
         requestAnimationFrame(() => {
@@ -357,6 +357,12 @@ function EditorContent() {
     function handleKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (direct && !isBusy && ["Delete","Backspace"].includes(event.key) && edges.some(e=>e.selected)) {
+        event.preventDefault();
+        setEdges(current=>current.filter(e=>!e.selected));
+        clearResults();
+        return;
+      }
       if ((event.key === "Delete" || event.key === "Backspace") && selectedNode && !isBusy) {
         event.preventDefault();
         void handleDeleteSelected();
@@ -367,7 +373,44 @@ function EditorContent() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [selectedNode, isBusy, nodes, edges, system]);
 
+  function editDirectly() {
+    if (!diagramTopology || nodes.some(n => n.data.entityType === "systemRef")) {
+      setError("A edição livre exige uma topologia sem referências externas.");
+      return;
+    }
+    if (!window.confirm("Converter para edição direta? Ao salvar, as ligações desenhadas passam a definir o cálculo. As posições serão reorganizadas.")) return;
+    const gates = nodes.filter(n=>n.data.entityType==="gate").map(n=>n.data.raw as Gate);
+    const flow = graphToFlow(system, canvasBlocks, gates, undefined, diagramTopology, "compact");
+    if (flow.nodes.some(n=>n.type==="systemRef") || new Set(flow.nodes.map(n=>n.id)).size!==flow.nodes.length) {
+      setError("Mantenha o editor hierárquico para referências ou componentes repetidos.");
+      return;
+    }
+    const items = flow.nodes.map(n=>directNode(n.data.raw as Gate | Block, n.position));
+    const links = flow.edges.map(e=>wire(e.source,e.target));
+    const left = terminal(start,0,110);
+    const right = terminal(end,Math.max(...items.map(n=>n.position.x),120)+240,110);
+    for (const n of items) {
+      if (!flow.edges.some(e=>e.target===n.id) && flow.edges.some(e=>e.source===n.id)) links.push(wire(start,n.id));
+      if (!flow.edges.some(e=>e.source===n.id) && flow.edges.some(e=>e.target===n.id)) links.push(wire(n.id,end));
+    }
+    if (items.length===1) links.push(wire(start,items[0].id),wire(items[0].id,end));
+    setNodes(organize([left,...items,right],links));
+    setEdges(links);
+    setSelectedNode(null);
+    clearResults();
+    setStatus("Confira as ligações antes de salvar.");
+    requestAnimationFrame(()=>void reactFlow.fitView({padding:0.12}));
+  }
+
   async function handleSave() {
+    if (direct) {
+      setIsBusy(true);
+      setError("");
+      try { await saveCurrentCanvas(); setStatus("Diagrama salvo."); }
+      catch(err) { setError(getErrorMessage(err)); }
+      finally { setIsBusy(false); }
+      return;
+    }
     setSaveSystemName(system);
     setIsSaveDialogOpen(true);
   }
@@ -411,7 +454,8 @@ function EditorContent() {
     setTopologyWarning("");
     setIsBusy(true);
     try {
-      const position = explicitPosition || nextNodePosition(nodes.length);
+      const position = explicitPosition || (direct ? freeSlot(nodes) : nextNodePosition(nodes.length));
+      if (direct && kind === "composition") throw new Error("União de sistemas disponível no editor hierárquico.");
       let nextNodes = nodes;
       let nextEdges = edges;
 
@@ -443,8 +487,12 @@ function EditorContent() {
           feasibility: 0.5,
           r_max: 1,
         });
-        const node = blockToNode(created, position);
+        const node = direct ? directNode(created, position) : blockToNode(created, position);
         nextNodes = [...nodes, node];
+        if (direct) {
+          await addDirectNode(node);
+          return;
+        }
 
         const targetGateName = selectedGate?.name || singleGateName(nodes);
         if (targetGateName) {
@@ -478,6 +526,10 @@ function EditorContent() {
         type: kind,
         k: kind === "koon" ? 2 : 1,
       });
+      if (direct) {
+        await addDirectNode(directNode(created, position));
+        return;
+      }
       const node = gateToNode(created, position);
       nextNodes = [...nodes, node];
 
@@ -549,7 +601,29 @@ function EditorContent() {
     }
   }
 
+  async function addDirectNode(node: RbdFlowNode) {
+    const next = [...nodes,node];
+    setNodes(next);
+    setSelectedNode(node);
+    setIsRightPanelVisible(true);
+    clearResults();
+    requestAnimationFrame(()=>void reactFlow.fitView({padding:0.12,maxZoom:1.3}));
+    await saveCanvas(system, flowToCanvas(next, edges, reactFlow.getViewport(), canvasInterpretation));
+  }
+
   async function handleConnect(connection: Connection) {
+    if (direct) {
+      const {source,target} = connection;
+      if (!source || !target || !canWire(edges,source,target)) {
+        setError("Ligação inválida, duplicada ou cíclica.");
+        return;
+      }
+      setError("");
+      clearResults();
+      setEdges(current=>[...current,wire(source,target)]);
+      setSelectedNode(null);
+      return;
+    }
     if (!connection.source || !connection.target || connection.source === connection.target) return;
     const source = parseEntityId(connection.source);
     const target = parseEntityId(connection.target);
@@ -630,6 +704,17 @@ function EditorContent() {
     setIsBusy(true);
     try {
       await action();
+      if (direct && selectedNode) {
+        const remaining = nodes.filter(n=>n.id!==selectedNode.id);
+        const kept = edges.filter(e=>e.source!==selectedNode.id && e.target!==selectedNode.id);
+        setNodes(remaining);
+        setEdges(kept);
+        setSelectedNode(null);
+        clearResults();
+        await saveCanvas(system, flowToCanvas(remaining,kept,reactFlow.getViewport(),canvasInterpretation));
+        setStatus(successMessage);
+        return;
+      }
       setSelectedNode(null);
       const refreshed = await loadEditor();
       if (refreshed) {
@@ -800,8 +885,12 @@ function EditorContent() {
     setTopologyWarning("");
     setIsBusy(true);
     const dataOnlyBlockCommand = command.kind === "block-append-ttf" || command.kind === "block-append-suspended" || command.kind === "block-update-observations";
+    if (direct && !dataOnlyBlockCommand && command.kind !== "mode-append" && command.kind !== "mode") {
+      setIsBusy(false);
+      throw new Error("Neste modo, altere a estrutura diretamente no canvas.");
+    }
     const commandInterpretation: "canvas" | "graph" =
-      dataOnlyBlockCommand || command.kind === "mode-append"
+      direct || dataOnlyBlockCommand || command.kind === "mode-append"
         ? canvasInterpretation
         : ("cliSyntax" in command && command.cliSyntax) || ("system" in command && Boolean(command.system))
           ? "graph" : canvasInterpretation;
@@ -925,6 +1014,7 @@ function EditorContent() {
         } else throw new Error("Origem " + command.source + " não existe.");
         message = command.source + " conectado a " + command.target + ".";
       }
+      if (direct) await saveCurrentCanvas();
       clearResults();
       setSelectedNode(null);
       const refreshed = await loadEditor();
@@ -976,10 +1066,24 @@ function EditorContent() {
     }
   }
 
+  function renameDirect(updated: Block | Gate) {
+    if (!selectedNode) return;
+    const next = directNode(updated, selectedNode.position);
+    const replace = (id:string) => id===selectedNode.id ? next.id : id;
+    const renamed = nodes.map(n=>n.id===selectedNode.id ? next : n);
+    const links = edges.map(e=>wire(replace(e.source),replace(e.target)));
+    setNodes(renamed);
+    setEdges(links);
+    setSelectedNode(next);
+    void saveCanvas(system,flowToCanvas(renamed,links,reactFlow.getViewport(),canvasInterpretation))
+      .catch(err=>setError(getErrorMessage(err)));
+  }
+
   function handleBlockSaved(updatedBlock: Block) {
     clearResults();
     setLastMaintenanceParams(null);
     if (selectedBlock && updatedBlock.name !== selectedBlock.name) {
+      if (direct) return renameDirect(updatedBlock);
       setSelectedNode(null);
       void loadEditor();
       return;
@@ -1013,6 +1117,7 @@ function EditorContent() {
   function handleGateSaved(updatedGate: Gate) {
     clearResults();
     if (selectedGate && updatedGate.name !== selectedGate.name) {
+      if (direct) return renameDirect(updatedGate);
       setSelectedNode(null);
       void loadEditor();
       return;
@@ -1058,6 +1163,7 @@ function EditorContent() {
   const canvasNodes = useMemo(
     () =>
       nodes.map((node) => {
+        if (node.type === "join") return {...node,data:{...node.data,inputCount:edges.filter(e=>e.target===node.id).length}};
         if (node.type === "systemFrame" && node.data.entityType === "system") {
           return {
             ...node,
@@ -1102,7 +1208,7 @@ function EditorContent() {
 
   return (
     <main style={paneStyle} className={["editor-page", !isPaletteOpen && isPaletteVisible ? "palette-collapsed" : "", !isPaletteVisible ? "left-hidden" : "", !isRightPanelVisible ? "right-hidden" : "", isConsoleOpen ? "bottom-open" : ""].filter(Boolean).join(" ")}>
-      {isPaletteVisible && <Palette onCreate={handlePaletteCreate} onToggle={() => setIsPaletteOpen((current) => !current)} collapsed={!isPaletteOpen} disabled={isBusy || !system} />}
+      {isPaletteVisible && <Palette direct={direct} onCreate={handlePaletteCreate} onToggle={() => setIsPaletteOpen((current) => !current)} collapsed={!isPaletteOpen} disabled={isBusy || !system} />}
 
       <header className="editor-header studio-header">
         <div className="studio-identity">
@@ -1154,6 +1260,7 @@ function EditorContent() {
         </div>
 
         <div className="editor-messages">
+          {direct && !error && <div className="direct-guide">Ligue Início aos ativos e termine em Fim. Arraste do ponto direito de um cartão até o ponto esquerdo do próximo. Entradas múltiplas em um ativo formam paralelo. Selecione um fio e pressione Delete para removê-lo.</div>}
           {error && <p className="form-error editor-message">{error}</p>}
           {topologyWarning && !error && <p className="warning-message editor-message">{topologyWarning}</p>}
         </div>
@@ -1180,7 +1287,15 @@ function EditorContent() {
             edges={edges}
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
+            onEdgesChange={(changes)=>{
+              if (direct && changes.some(c=>c.type==="remove")) clearResults();
+              onEdgesChange(changes);
+            }}
+            deleteKeyCode={direct ? null : "Backspace"}
+            onEdgeClick={()=>setSelectedNode(null)}
+            nodesConnectable={!isBusy}
+            nodesDraggable={!isBusy}
+            edgesReconnectable={false}
             onConnect={(connection) => void handleConnect(connection)}
             onNodeClick={(_, node) => {
               if (node.data.entityType === "system" || node.data.entityType === "systemRef") {
@@ -1201,8 +1316,12 @@ function EditorContent() {
         </div>
         <section className="studio-summary" aria-label="Confiabilidade da missão">
           <div className="studio-summary-heading"><h2><Activity size={21} /> Confiabilidade da missão</h2>
-            {diagramTopology && !isBusy && nodes.length > 0 && (
-              <CompactDiagram system={system} nodes={nodes} topology={diagramTopology} />
+            {direct && <button className="compact-button" type="button" disabled={isBusy} onClick={()=>{
+              setNodes(organize(nodes,edges));
+              requestAnimationFrame(()=>void reactFlow.fitView({padding:0.14,maxZoom:1.3}));
+            }}>Organizar</button>}
+            {!direct && diagramTopology && !isBusy && nodes.length > 0 && (
+              <button type="button" className="compact-button" onClick={editDirectly}>Editar livremente</button>
             )}<span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
           <div className="studio-summary-metrics">
             <div><span>Atual</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
@@ -1223,7 +1342,7 @@ function EditorContent() {
         defaultValue={DEFAULT_PROPERTIES_WIDTH}
         onResize={setPropertiesWidth}
       />}
-      {isRightPanelVisible && <aside className="right-panel" id="studio-properties-panel">
+      {isRightPanelVisible && <aside className={direct ? "right-panel direct-mode" : "right-panel"} id="studio-properties-panel">
         <div className="studio-properties-heading"><Settings2 size={20} /><h2>Propriedades</h2></div>
         {selectedBlock ? (
           <BlockProperties

@@ -944,6 +944,33 @@ def _prefixed_name(prefix: str, name: str) -> str:
 
 
 def _load_single(s, system_name: str) -> dict:
+    # Layout v4 owns its wiring. Read the component data from this system only.
+    canvas = get_canvas(system_name)
+    if canvas.get("version") == 4:
+        from rbd.direct_canvas import compile_canvas
+        blocks = list_blocks(system_name)
+        modes = {}
+        for row in s.run("""
+            MATCH (fm:FailureMode {system: $system})
+            RETURN fm.block AS block, fm.name AS name, fm.ttf AS ttf,
+                   fm.suspended AS suspended, fm.prior_params AS prior
+            ORDER BY fm.name
+        """, system=system_name):
+            modes.setdefault(row["block"], []).append({
+                "name": row["name"], "ttf": row["ttf"] or [],
+                "suspended": row["suspended"] or [],
+                "prior_params": json.loads(row["prior"]) if row["prior"] else None,
+            })
+        for block in blocks:
+            block["failure_modes"] = modes.get(block["name"], [])
+            for key in ("ttf", "suspended", "repair_times"):
+                block[key] = block.get(key) or []
+        visible = {n.get("id") for n in canvas["nodes"] if isinstance(n.get("id"), str)}
+        # Hierarchical series groups are implicit in the direct wiring.
+        gates = [g for g in list_gates(system_name)
+                 if g["type"] != "series" or "gate:" + g["name"] in visible]
+        return compile_canvas(canvas, blocks, gates)
+
     # Gate raiz = gate com INPUT direto para o System
     root_result = s.run("""
         MATCH (g:Gate {system: $system})-[:INPUT]->(:System {name: $system})

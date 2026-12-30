@@ -1183,7 +1183,7 @@ def _canvas_analysis_raw(system: str, raw: dict) -> dict:
     from rbd.diagram import raw_ordered_by_canvas
 
     canvas = db.get_canvas(system)
-    if canvas.get("interpretation") == "graph":
+    if canvas.get("version") == 4 or canvas.get("interpretation") == "graph":
         return raw
     return raw_ordered_by_canvas(raw, canvas) or raw
 

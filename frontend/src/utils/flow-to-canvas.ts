@@ -6,7 +6,7 @@ export function flowToCanvas(nodes: Node<RbdNodeData>[], edges: Edge[], viewport
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
 
   return {
-    version: 3,
+    version: nodes.some(n => n.type === "terminal") ? 4 : 3,
     interpretation,
     nodes: nodes.map((node) => ({
         id: node.id,
