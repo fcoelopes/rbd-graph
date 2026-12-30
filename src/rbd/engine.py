@@ -12,6 +12,7 @@ import numpy as np
 from scipy.integrate import quad
 from scipy.optimize import brentq, minimize
 
+from rbd.ad_bootstrap import diagnose
 from rbd.models import (
     AICcEntry, ARINCAllocationResult, ARINCICBlockResult,
     ARINCICResponse, ARINCResponse, BlockAllocationResult,
@@ -30,7 +31,6 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 # FITTING — não reparável
 # ─────────────────────────────────────────────────────────────────────────────
 
-AD_WARN_THRESHOLD = 0.752
 LIFETIME_FIT_METHOD = "MLE"
 
 
@@ -50,7 +50,7 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
         print_results=False,
         method=LIFETIME_FIT_METHOD,
     )
-    candidates: list[tuple[float, Distribution, float]] = []
+    candidates: list[tuple[float, Distribution, float, bool]] = []
 
     for cls, build in [
         (Fit_Weibull_2P,     lambda r: Distribution("weibull",     {"beta": r.beta,  "eta": r.alpha},  float(r.AICc))),
@@ -60,23 +60,23 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
     ]:
         try:
             r = cls(**kw)
-            candidates.append((float(r.AICc), build(r), float(r.AD)))
+            candidates.append((float(r.AICc), build(r), float(r.AD), "MLE" in r.method))
         except Exception:
             pass
 
     if not candidates:
         raise RuntimeError("Nenhuma distribuição convergiu para os TTFs fornecidos.")
 
-    best_aicc, best_dist, best_ad = min(candidates, key=lambda x: x[0])
+    _, best_dist, _, _ = min(candidates, key=lambda x: x[0])
     aicc_table = [
         AICcEntry(
             dist_type=d.dist_type, aicc=d.aicc, ad=ad,
-            ad_warn=ad > AD_WARN_THRESHOLD,
+            **diagnose(d.dist_type, ad, ttf, suspended, mle),
             selected=(d.dist_type == best_dist.dist_type),
         )
-        for _, d, ad in sorted(candidates, key=lambda x: x[0])
+        for _, d, ad, mle in sorted(candidates, key=lambda x: x[0])
     ]
-    return best_dist, aicc_table, best_ad > AD_WARN_THRESHOLD
+    return best_dist, aicc_table, aicc_table[0].ad_warn
 
 
 # ─────────────────────────────────────────────────────────────────────────────

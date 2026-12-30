@@ -61,10 +61,12 @@ def block_inputs(blocks):
             row["error"] = "Cadastre os TTFs no bloco."
         else:
             try:
-                dist, _, warn = fit_best(block["ttf"], block.get("suspended"))
+                dist, table, warn = fit_best(block["ttf"], block.get("suspended"))
                 if not all(map(math.isfinite, dist.params.values())):
                     raise ValueError
                 row.update(model=dist.dist_type, params=dist.params, ad_warn=warn)
+                if table:
+                    row.update(table[0].model_dump(include={"ad", "ad_p", "ad_reason", "ad_replicates"}))
             except (RuntimeError, ValueError, ArithmeticError):
                 row["error"] = "Não foi possível ajustar os TTFs e suspensões."
         if cp is not None and not 0 <= cp <= 1e10:

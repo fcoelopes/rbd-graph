@@ -6,7 +6,7 @@ const fields = ["age", "beta", "eta", "overhaul", "q", "replacement"] as const;
 const labels = ["Idade (h)", "Forma β", "Escala η (h)", "Revisão (R$)", "q (0–1)", "Troca (R$)"];
 type Row = Record<typeof fields[number], string>;
 type Source = {name:string; cp:number|null; cf:number|null; q:number; model:string;
-  params:Record<string,number>; error?:string; ad_warn?:boolean};
+  params:Record<string,number>; error?:string; ad_warn?:boolean; ad_p?:number|null; ad_reason?:string|null};
 const models:Record<string,string>={weibull:"Weibull",normal:"Normal",lognormal:"Lognormal",exponential:"Exponencial"};
 const symbols:Record<string,string>={beta:"β",eta:"η (h)",lambda_:"λ",mu:"μ",sigma:"σ",mu_ln:"μ ln",sigma_ln:"σ ln"};
 type Result = {
@@ -107,7 +107,8 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
             const b=byName.get(name);
             return <tr key={name}><th>{name}</th><td>{!b?"Bloco não encontrado":b.error||<>
               {models[b.model]} · {Object.entries(b.params).map(([k,v])=>symbols[k]+" = "+v.toLocaleString("pt-BR",{maximumSignificantDigits:6})).join(" · ")}
-              {b.ad_warn&&" · Verifique a qualidade do ajuste"}</>}</td>
+              {b.ad_reason ? " · AD* inconclusivo · "+b.ad_reason :
+                b.ad_p!=null && (" · AD* p = "+b.ad_p.toFixed(4)+(b.ad_warn?" · Rejeitado a 5%":" · Sem rejeição a 5%"))}</>}</td>
               <td>{b?.cp==null?"Sem Cp":money(b.cp)}</td><td>{b?.cf==null?"—":money(b.cf)}</td><td>{b?.q}</td>
               <td><input type="number" required min={0} max={1e12} step="any" aria-label={name+" Idade (h)"}
                 value={rows[name]?.age??""} onChange={e=>setRows({...rows,[name]:{...rows[name],age:e.target.value}})}/></td></tr>;
