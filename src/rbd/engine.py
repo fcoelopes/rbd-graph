@@ -13,6 +13,7 @@ from scipy.integrate import quad
 from scipy.optimize import brentq, minimize
 
 from rbd.ad_bootstrap import diagnose
+from rbd.confidence import attach
 from rbd.models import (
     ImportancePair, AICcEntry, ARINCAllocationResult, ARINCICBlockResult,
     ARINCICResponse, ARINCResponse, BlockAllocationResult,
@@ -60,7 +61,9 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
     ]:
         try:
             r = cls(**kw)
-            candidates.append((float(r.AICc), build(r), float(r.AD), "MLE" in r.method))
+            fitted = build(r)
+            fitted._mle = "MLE" in r.method
+            candidates.append((float(r.AICc), fitted, float(r.AD), "MLE" in r.method))
         except Exception:
             pass
 
@@ -803,6 +806,7 @@ def calc(
             ),
             curve=curve,
         )
+        attach(response, root, all_nr + all_r)
         response._prior_updates = _collect_prior_updates(all_nr)
         return response
 
@@ -815,6 +819,7 @@ def calc(
                               availability_method="current_intensity_proxy"),
         curve=[(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None,
     )
+    attach(response, root, all_nr + all_r)
     response._prior_updates = _collect_prior_updates(all_nr)
     return response
 

@@ -145,6 +145,7 @@ def test_sys_nhpp_transient(monkeypatch):
         T_missao=240, n_sim=6000, n_points=24, n_workers=1, seed=42, confidence=.95))
     assert response.status_code == 200, response.text
     data = response.json()
+    assert data["A_mean_ci"][0] < data["A_mean"] < data["A_mean_ci"][1]
     a, b, c = data["blocks"]
     assert [a["name"], b["name"], c["name"]] == list("abc")
     assert a["initial_operating_age"] == pytest.approx(sum(blocks[0]["ttf"]))

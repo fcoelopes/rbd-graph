@@ -33,6 +33,7 @@ type FitModel = {
   adRejected?: boolean;
   name: string;
   lifeCurve: LifePoint[];
+  ci: Record<string,unknown>;
   repairable: boolean;
   modelType: string;
   distribution: string;
@@ -110,6 +111,9 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
   const metric = paired && basis === "reliability"
     ? {label:"Confiabilidade", caption:"R(t) sem restauração", value:numberValue(result.R)}
     : systemMetric(result);
+  const ci = asRecord(result.confidence);
+  const availabilityBasis = paired && basis==="availability";
+  const series = asArray(ci.curve).map(asArray);
   const components = componentMetrics(result, basis);
   const worstComponent = components[0] ?? null;
   const currentTone = toneFor(metric.value);
@@ -185,6 +189,16 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
                 <StatusBadge tone={currentTone} />
               </div>
 
+              {ci.level===.95 && <div className="fit-section">
+                <strong>IC 95% · {availabilityBasis?"A aprox.":"R(t)"} · {limits(availabilityBasis?ci.availability:ci.R)}</strong>
+                <small style={{display:"block"}}>Método delta · ajuste selecionado{availabilityBasis?" · MTTR fixo":""}</small>
+                {ci.small_sample===true && <small>Amostra pequena em pelo menos um ativo. Limites aproximados.</small>}
+                {!availabilityBasis && <p>F(t) · {formatPercent(numberValue(result.F))} · IC {limits(ci.F)}</p>}
+                {!availabilityBasis && series.length>1 && <LifeCurveChart title="Confiabilidade do sistema" subtitle="Sem restauração"
+                  points={series.map(p=>({time:Number(p[0]),reliability:Number(p[1]),hazard:null}))}
+                  bands={series.map(p=>numberArray(p[2]))} field="reliability" missionTime={t}/>}
+              </div>}
+              {typeof ci.reason==="string" && <p>{ci.reason}</p>}
               <div className="result-summary-grid">
                 <SummaryTile label="Gap da meta" value={formatPercentPoints(gap)} />
                 <SummaryTile label="Componentes" value={formatCount(components.length)} />
@@ -404,6 +418,7 @@ function RamReportView({
         <table className="ram-kpi-table">
           <tbody>
             <RamMetricRow label="Disponibilidade média na missão" value={formatPercent(aMean)} />
+            {result.A_mean_ci!=null && <RamMetricRow label={`IC ${confidence} · média (Hoeffding)`} value={limits(result.A_mean_ci)} />}
             <RamMetricRow label="Faixa das trajetórias" value={`${formatPercent(numberValue(result.A_p_lo))} a ${formatPercent(numberValue(result.A_p_hi))}`} />
             <RamMetricRow label={`Disponibilidade em ${formatHours(mission)}`} value={formatPercent(aFinal)} />
             <RamMetricRow label={`IC ${confidence} · disponibilidade`} value={interval(result.A_p_lo_curve,result.A_p_hi_curve)} />
@@ -481,6 +496,11 @@ function RamCurveChart({ result, curve }: { result: Record<string, unknown>; cur
   const tMax = curve.times[curve.times.length - 1];
   const x = (time: number) => left + ((time - tMin) / Math.max(tMax - tMin, 1)) * plotWidth;
   const y = (value: number) => top + ((1 - value) / 1) * plotHeight;
+  const band=(low:number[],high:number[],color:string)=>{
+    if(low.length!==curve.times.length||high.length!==low.length)return null;
+    const edge=(values:number[])=>values.map((v,i)=>[x(curve.times[i]),y(v)]);
+    return <polygon fill={color} opacity=".24" points={[...edge(low),...edge(high).reverse()].join(" ")}/>;
+  };
   const aPoints = curve.times.map((time, index) => `${x(time)},${y(curve.mean[index])}`).join(" ");
   const rPoints = rMean.length === curve.times.length
     ? curve.times.map((time, index) => `${x(time)},${y(rMean[index])}`).join(" ")
@@ -489,6 +509,7 @@ function RamCurveChart({ result, curve }: { result: Record<string, unknown>; cur
   return (
     <section className="ram-chart" aria-label="Disponibilidade e confiabilidade por tempo">
       <strong>Disponibilidade e missão sem interrupção</strong>
+      <small>Faixas de Wilson · IC pontual {formatPercent(numberValue(result.confidence))} · erro de Monte Carlo com parâmetros fixos</small>
       <div><span style={{color:"#1d4ed8"}}>Azul · A(t)</span> / <span style={{color:"#14532d"}}>Verde · Sem parada</span></div>
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Disponibilidade e missão sem parada">
         <title>Disponibilidade e missão sem interrupção</title>
@@ -507,6 +528,8 @@ function RamCurveChart({ result, curve }: { result: Record<string, unknown>; cur
             </g>
           );
         })}
+        {band(curve.low,curve.high,"#1d4ed8")}
+        {band(numberArray(result.R_p_lo),numberArray(result.R_p_hi),"#14532d")}
         {rPoints ? <polyline className="ram-r-line" points={rPoints} /> : null}
         <polyline className="ram-a-line" points={aPoints} />
         <text className="ram-chart-axis" x={(left + width - right) / 2} y={height - 1} textAnchor="middle">Tempo (h)</text>
@@ -547,6 +570,12 @@ function ComponentCompactRow({
       </div>
     </article>
   );
+}
+
+function limits(raw:unknown, rate=false) {
+  const pair=numberArray(raw);
+  if(pair.length!==2)return "indisponível";
+  return pair.map(v=>rate?v.toLocaleString("pt-BR",{maximumSignificantDigits:4}):formatPercent(v)).join(" a ");
 }
 
 function FitPanel({
@@ -619,6 +648,14 @@ function FitPanel({
         </div>
       </div>
 
+      {fit.ci.level===.95 && <div className="fit-section">
+        <strong>IC 95% · método delta · {Number(fit.ci.events)} falhas</strong>
+        <div>R(t) · {limits(fit.ci.R)}</div>
+        <div>{fit.repairable?"ρ":"h"}(t) · {limits(fit.ci.hazard,true)} /h</div>
+        {fit.repairable && <div>A aprox. · {limits(fit.ci.availability)} · MTTR fixo</div>}
+        {Number(fit.ci.events)<10 && <small>Poucas falhas. Interprete os limites com cautela.</small>}
+      </div>}
+      {typeof fit.ci.reason==="string" && <p>{fit.ci.reason}</p>}
       <div className="fit-curves">
         {fit.lifeCurve.length > 1 ? (
           <>
@@ -626,6 +663,7 @@ function FitPanel({
               title="Confiabilidade R(t)"
               subtitle={fit.repairable ? "Sem falhas nos próximos t h" : "Probabilidade de sobrevivência"}
               points={fit.lifeCurve}
+              bands={asArray(fit.ci.bands).map(pair=>numberArray(asArray(pair)[0]))}
               field="reliability"
               missionTime={missionTime}
             />
@@ -633,6 +671,7 @@ function FitPanel({
               title={fit.repairable ? "Intensidade de falha ρ(t)" : "Taxa de risco h(t)"}
               subtitle="Falhas por hora"
               points={fit.lifeCurve}
+              bands={asArray(fit.ci.bands).map(pair=>numberArray(asArray(pair)[1]))}
               field="hazard"
               missionTime={missionTime}
             />
@@ -644,11 +683,12 @@ function FitPanel({
 }
 
 function LifeCurveChart({
-  title, subtitle, points, field, missionTime,
+  title, subtitle, points, field, missionTime, bands=[],
 }: {
   title: string;
   subtitle: string;
   points: LifePoint[];
+  bands?: number[][];
   field: "reliability" | "hazard";
   missionTime: number | null;
 }) {
@@ -662,7 +702,7 @@ function LifeCurveChart({
   const plotHeight = height - top - bottom;
   const end = points[points.length - 1].time;
   const values = points.map((point) => point[field]).filter((value): value is number => value !== null && Number.isFinite(value));
-  const maximum = field === "reliability" ? 1 : Math.max(...values, 0) * 1.1 || 1;
+  const maximum = field === "reliability" ? 1 : Math.max(...values,...bands.flat(), 0) * 1.1 || 1;
   const x = (time: number) => left + (time / end) * plotWidth;
   const y = (value: number) => top + (1 - value / maximum) * plotHeight;
   const path = points.reduce((commands, point) => {
@@ -670,6 +710,12 @@ function LifeCurveChart({
     if (value === null || !Number.isFinite(value)) return commands;
     return commands + `${commands ? " L" : "M"}${x(point.time).toFixed(1)} ${y(value).toFixed(1)}`;
   }, "");
+  const shading = points.slice(1).map((point,i)=>{
+    const a=bands[i], b=bands[i+1];
+    if(a?.length!==2||b?.length!==2)return null;
+    const l=x(points[i].time), r=x(point.time);
+    return <polygon key={i} fill="#0d9488" opacity=".21" points={[[l,y(a[0])],[l,y(a[1])],[r,y(b[1])],[r,y(b[0])]].join(" ")} />;
+  });
   const marker = missionTime !== null && missionTime >= 0 && missionTime <= end ? missionTime : null;
 
   return (
@@ -686,10 +732,12 @@ function LifeCurveChart({
           </g>
         ))}
         {marker !== null ? <line className="fit-curve-marker" x1={x(marker)} x2={x(marker)} y1={top} y2={height - bottom} /> : null}
+        {shading}
         <path className="fit-curve-line" d={path} />
         <text className="fit-curve-axis" x={left} y={height - 7}>0</text>
         <text className="fit-curve-axis" x={width - right} y={height - 7} textAnchor="end">{formatCompactHours(end)}</text>
       </svg>
+      {shading.some(Boolean)&&<small className="fit-curve-caption">Faixa sombreada · IC pontual de 95%</small>}
       {marker !== null ? <small className="fit-curve-caption">Linha tracejada: t = {formatCompactHours(marker)}</small> : null}
     </section>
   );
@@ -864,6 +912,7 @@ function nonRepairableFit(block: Record<string, unknown>, sourceBlock?: Block): 
   const chosen = alternatives.find(a => a.selected);
   return {
     name,
+    ci: asRecord(block.confidence),
     lifeCurve: parseLifeCurve(block.life_curve),
     repairable: false,
     modelType: stringValue(block.model_type, "-"),
@@ -897,6 +946,7 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
 
   return {
     name,
+    ci: asRecord(block.confidence),
     lifeCurve: parseLifeCurve(block.life_curve),
     repairable: true,
     modelType: stringValue(block.model_type, "-"),
