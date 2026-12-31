@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, getErrorMessage } from "../../api/client";
 import "./bco.css";
+import {ImprovementCatalog,type Catalog} from "./ImprovementCatalog";
 
 const fields = ["age", "beta", "eta", "overhaul", "q", "replacement"] as const;
 const labels = ["Idade (h)", "Forma β", "Escala η (h)", "Revisão (R$)", "q (0–1)", "Troca (R$)"];
 type Row = Record<typeof fields[number], string>;
-type Source = {feasibility:number|null; r_max:number|null; name:string; cp:number|null; cf:number|null; q:number; model:string;
+type Source = {catalog?:Catalog; predictions?:Record<string,number>; feasibility:number|null; r_max:number|null; name:string; cp:number|null; cf:number|null; q:number; model:string;
   params:Record<string,number>; error?:string; ad_warn?:boolean; ad_p?:number|null; ad_reason?:string|null};
 const models:Record<string,string>={weibull:"Weibull",normal:"Normal",lognormal:"Lognormal",exponential:"Exponencial"};
 const symbols:Record<string,string>={beta:"β",eta:"η (h)",lambda_:"λ",mu:"μ",sigma:"σ",mu_ln:"μ ln",sigma_ln:"σ ln"};
@@ -33,6 +34,10 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
   useEffect(()=>{const el=modal.current!; el.showModal(); return ()=>el.close();},[]);
   const [mode,setMode]=useState("maintenance");
   const [scale,setScale]=useState("relative");
+  const portfolio=mode==="portfolio";
+  const [dirty,setDirty]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const dismiss=()=>{if(!busy&&!saving&&(!dirty||window.confirm("Descartar as alterações nas propostas?")))close();};
   const manual=mode==="manual";
   const continuous=mode==="continuous";
   const price=(v:number)=>continuous&&scale==="relative"
@@ -51,6 +56,7 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
   const blocked=names.some(n=>!byName.has(n)||byName.get(n)?.error);
   function payload(){
     const duration=Number(missionHours);
+    if(portfolio)return {mode,hours:duration,target:Number(goal)/100,revisions:Object.fromEntries(names.map(n=>[n,byName.get(n)?.catalog?.revision??0]))};
     if(continuous)return {mode,scale,hours:duration,target:Number(goal)/100};
     return {hours:duration,target:Number(goal)/100,...(manual?{components:components()}:
       {ages:Object.fromEntries(names.map(n=>[n,rows[n]?.age?Number(rows[n].age):null]))})};
@@ -84,13 +90,13 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
     try {
       const data=JSON.parse(await file.text());
       if(!Number.isFinite(data.hours) || data.hours<=0 || data.hours>1e12) throw Error();
-      if(data.mode==="continuous" && data.target>0 && data.target<=1 &&
+      if((data.mode==="continuous"||data.mode==="portfolio") && data.target>0 && data.target<=1 &&
           Array.isArray(data.inputs) && data.inputs.length===names.length &&
           names.every(n=>data.inputs.some((b:Source)=>b.name===n))){
-        setMode("continuous");setScale(data.scale==="cp"?"cp":"relative");
+        setMode(data.mode);setScale(data.scale==="ci"?"ci":"relative");
         setGoal(String(Number((data.target*100).toFixed(8))));
         setMissionHours(String(data.hours));
-        setResult(undefined);setError("");return;
+        setResult(undefined);setError(data.scale==="cp"?"Escala antiga com Cp retirada. Usando unidades relativas.":data.mode==="portfolio"?"Serão usadas as propostas salvas atualmente nos blocos.":"");return;
       }
       if(data.ages && data.target>0 && data.target<=1 && names.every(n=>Object.prototype.hasOwnProperty.call(data.ages,n))){
         setMode("maintenance");
@@ -110,36 +116,42 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
     } catch { setError("Confira o formato do cenário e se as TAGs coincidem com o RBD."); }
   }
   return <dialog className="bco-dialog" ref={modal} aria-label="Alocação BCO"
-    onCancel={e=>{e.preventDefault(); if(!busy)close();}}>
+    onCancel={e=>{e.preventDefault(); dismiss();}}>
     <header><div><small>{system} · cenário de parada</small>
       <h2>Alocação de confiabilidade · BCO</h2></div>
-      <button disabled={busy} onClick={close}>Fechar</button></header>
-    <p>{continuous?"Melhoria de engenharia a partir da referência de idade zero. Quanto maior a Feasibility, menor o custo para o mesmo ganho. R Max limita a meta de cada ativo. A análise não inclui o custo de restaurar os ativos." : manual?"Simulação manual independente do cadastro. A revisão conserva a fração q da idade e a troca zera a idade.":
+      <button disabled={busy||saving} onClick={dismiss}>Fechar</button></header>
+    <p>{portfolio?"Cadastre propostas por bloco. O BCO escolhe no máximo uma por ativo, ou mantém o projeto por R$ 0. Informe o custo total de melhoria (Ci) e a distribuição após a intervenção, com tempos em horas. A comparação usa idade zero e a missão escolhida.":continuous?"Melhoria de engenharia a partir da referência de idade zero. Quanto maior a Feasibility, menor o custo para o mesmo ganho. R Max limita a meta de cada ativo. A análise não inclui o custo de restaurar os ativos." : manual?"Simulação manual independente do cadastro. A revisão conserva a fração q da idade e a troca zera a idade.":
       "Ajuste dos TTFs e suspensões dos blocos. Informe a idade virtual atual. A preventiva custa Cp e conserva a fração q da idade (0 renova). Sem Cp, só é possível manter. Cf é o custo de falha, apenas para consulta."}</p>
+    {portfolio&&sources&&sources.length>0&&<ImprovementCatalog system={system} blocks={sources}
+      busy={busy||saving} dirty={dirty} saving={setSaving}
+      change={d=>{setDirty(d);setResult(undefined);}}
+      saved={(name,catalog)=>{setSources(sources.map(b=>b.name===name?{...b,catalog,predictions:undefined}:b));setError("");}}/>}
     <form onSubmit={submit} onChange={()=>setResult(undefined)}>
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy||dirty||saving}>
         <div className="bco-line"><label>Missão (h) <input required value={missionHours} type="number" min="0.001" max="1000000000000" step="any" onChange={e=>setMissionHours(e.target.value)}/></label>
         <label>Meta (%) <input required value={goal} type="number" min="0.000001" max="100" step="any" onChange={e=>setGoal(e.target.value)}/></label>
         <label>Modalidade <select value={mode} onChange={e=>{setMode(e.target.value);setError("");}}>
           <option value="maintenance">Manutenção</option>
+          <option value="portfolio">Alternativas de melhoria · Ci</option>
           <option value="continuous">BCO contínuo · Melhorias</option>
           <option value="manual">Simulação manual</option>
         </select></label>
         {continuous&&<label>Escala <select value={scale} onChange={e=>setScale(e.target.value)}>
           <option value="relative">Custo relativo (u.c.)</option>
-          <option value="cp">Estimativa em R$ com Cp</option>
+          <option value="ci">Escala de melhoria (R$)</option>
         </select></label>}
         <label>Abrir cenário <input type="file" accept=".json" onChange={e=>{const f=e.target.files?.[0];if(f)void read(f);e.target.value="";}}/></label></div>
-        {continuous&&<p>{scale==="cp"?"Cp é uma hipótese de escala por ativo. Valide os custos com a engenharia antes de orçar.":"Uma unidade de custo por ativo como escala. Os resultados mostram o custo incremental em unidades relativas."}</p>}
+        {continuous&&<p>{scale==="ci"?"Defina a escala da curva de cada bloco em Alternativas de melhoria. Ela é independente do Cp.":"Uma unidade de custo por ativo como escala. Os resultados mostram o custo incremental em unidades relativas."}</p>}
         {!manual ? (loadError?<p role="alert">{loadError}</p>:!sources?<p>Ajustando distribuições…</p>:
-          <div className="bco-grid"><table><thead><tr><th>Ativo</th><th>Distribuição do bloco</th><th>Cp</th>{continuous?<><th>Feasibility</th><th>R Max</th></>:<><th>Cf</th><th>q</th><th>Idade (h)</th></>}</tr></thead>
+          portfolio?<p>{sources.map(b=>b.name+" · "+(b.error??((b.catalog?.alternatives?.length??0)+" propostas"))).join("  |  ")}</p>:
+          <div className="bco-grid"><table><thead><tr><th>Ativo</th><th>Distribuição do bloco</th><th>{continuous?"Escala":"Cp"}</th>{continuous?<><th>Feasibility</th><th>R Max</th></>:<><th>Cf</th><th>q</th><th>Idade (h)</th></>}</tr></thead>
           <tbody>{names.map(name=>{
             const b=byName.get(name);
             return <tr key={name}><th>{name}</th><td>{!b?"Bloco não encontrado":b.error||<>
               {models[b.model]} · {Object.entries(b.params).map(([k,v])=>symbols[k]+" = "+v.toLocaleString("pt-BR",{maximumSignificantDigits:6})).join(" · ")}
               {b.ad_reason ? " · AD* inconclusivo · "+b.ad_reason :
                 b.ad_p!=null && (" · AD* p = "+b.ad_p.toFixed(4)+(b.ad_warn?" · Rejeitado a 5%":" · Sem rejeição a 5%"))}</>}</td>
-              <td>{b?.cp==null?"Sem Cp":money(b.cp)}</td>{continuous?<><td>{b?.feasibility??"Ausente"}</td><td>{b?.r_max==null?"Ausente":pct(b.r_max)}</td></>:<><td>{b?.cf==null?"—":money(b.cf)}</td><td>{b?.q}</td>
+              <td>{continuous?(b?.catalog?.ci_scale?money(b.catalog.ci_scale):"—"):b?.cp==null?"Sem Cp":money(b.cp)}</td>{continuous?<><td>{b?.feasibility??"Ausente"}</td><td>{b?.r_max==null?"Ausente":pct(b.r_max)}</td></>:<><td>{b?.cf==null?"—":money(b.cf)}</td><td>{b?.q}</td>
               <td><input type="number" required min={0} max={1e12} step="any" aria-label={name+" Idade (h)"}
                 value={rows[name]?.age??""} onChange={e=>setRows({...rows,[name]:{...rows[name],age:e.target.value}})}/></td></>}</tr>;
           })}</tbody></table></div>) :
@@ -157,8 +169,8 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
     {result&&<section aria-live="polite">
       <h3>{methods[result.method]}</h3>
       {continuous?<p>Missão {evaluatedHours.toLocaleString("pt-BR")} h · meta {goal}% · referência {pct(result.initial)} · limite teórico {pct(result.maximum)}</p>:
-      <p>Missão {evaluatedHours.toLocaleString("pt-BR")} h · meta {goal}% · atual {pct(result.initial)} · máxima {pct(result.maximum)} · {BigInt(result.combinations!).toLocaleString("pt-BR")} planos</p>}
-      {result.method==="infeasible"&&<p className="bco-feasibility-note">{continuous?"A meta supera o limite do sistema definido por R Max. Revise os limites dos ativos ou a arquitetura.":"Mesmo com todas as intervenções disponíveis, a confiabilidade máxima fica abaixo da meta nessa missão. Tente uma missão mais curta ou revise os TTFs, ajustes e custos dos ativos."} {result.maximum===0?"A confiabilidade é tão pequena que aparece como zero na precisão do cálculo.":""}</p>}
+      <p>Missão {evaluatedHours.toLocaleString("pt-BR")} h · meta {goal}% · {portfolio?"referência":"atual"} {pct(result.initial)} · máxima {pct(result.maximum)} · {BigInt(result.combinations!).toLocaleString("pt-BR")} planos</p>}
+      {result.method==="infeasible"&&<p className="bco-feasibility-note">{portfolio?"As propostas salvas não atingem a meta. Cadastre alternativas de maior confiabilidade.":continuous?"A meta supera o limite do sistema definido por R Max. Revise os limites dos ativos ou a arquitetura.":"Mesmo com todas as intervenções disponíveis, a confiabilidade máxima fica abaixo da meta nessa missão. Tente uma missão mais curta ou revise os TTFs, ajustes e custos dos ativos."} {result.maximum===0?"A confiabilidade é tão pequena que aparece como zero na precisão do cálculo.":""}</p>}
       {result.cost!=null&&result.achieved!=null&&<>
         <h2>{price(result.cost)} · {pct(result.achieved)}</h2>
         {result.bco_cost!=null&&<p>BCO com semente {result.seed} · {money(result.bco_cost)} · {pct(result.bco_reliability!)}</p>}
@@ -166,6 +178,6 @@ export function BcoDialog({system,names,hours,save,close}:Props) {
         <tbody>{result.plan.map(r=><tr key={r.name}><th>{r.name}</th><td>{r.action}</td><td>{pct(r.before)}</td><td>{pct(r.after)}</td><td>{price(r.cost)}</td></tr>)}</tbody></table></div>
       </>}
     </section>}
-    <p>Exporte para preservar as premissas antes de fechar. A análise não altera o cadastro dos ativos.</p>
+    {!portfolio&&<p>Exporte para preservar as premissas antes de fechar. A análise não altera o cadastro dos ativos.</p>}
   </dialog>;
 }

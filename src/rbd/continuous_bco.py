@@ -15,7 +15,7 @@ class Improvement(Inputs):
     hours: float = Field(gt=0, le=1e12)
     target: float = Field(gt=0, le=1)
     seed: int = Field(default=42, ge=0, le=2**32-1)
-    scale: Literal["relative", "cp"] = "relative"
+    scale: Literal["relative", "ci"] = "relative"
 
 
 def improve(raw, request, blocks):
@@ -36,14 +36,14 @@ def solve(raw, request, rows):
             raise ValueError(f"{b['name']}: Feasibility deve estar em [0,1).")
         if b.get("r_max") is None or not 0 < b["r_max"] <= 1:
             raise ValueError(f"{b['name']}: R Max deve estar em (0,1].")
-        if request.scale == "cp" and not (b.get("cp") or 0) > 0:
-            raise ValueError(f"{b['name']}: informe Cp positivo ou use custo relativo.")
+        if request.scale == "ci" and not (b.get("catalog", {}).get("ci_scale") or 0) > 0:
+            raise ValueError(f"{b['name']}: informe a escala de melhoria positiva ou use custo relativo.")
     base = np.array([b["reference"] for b in rows], dtype=float)
     limits = np.array([b["r_max"] for b in rows])
     # Existing performance is never reduced if a saved limit is below reference.
     span = np.maximum(limits - base, 0)
     active = np.flatnonzero(span > 0)
-    weights = np.array([b["cp"] if request.scale == "cp" else 1. for b in rows])
+    weights = np.array([b["catalog"]["ci_scale"] if request.scale == "ci" else 1. for b in rows])
     difficulty = 1 - np.array([b["feasibility"] for b in rows])[active]
     target = request.target
     initial, ceiling = map(float, evaluate(np.stack([base, base + span])))

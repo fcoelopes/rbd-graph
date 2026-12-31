@@ -52,7 +52,8 @@ def block_inputs(blocks):
     rows = []
     for block in blocks:
         cp = block.get("custo_pmm")
-        row = dict(name=block["name"], feasibility=block.get("feasibility"),
+        row = dict(name=block["name"], catalog=block.get("catalog", {}),
+                   feasibility=block.get("feasibility"),
                    r_max=block.get("r_max"), cp=cp, cf=block.get("corrective_cost"),
                    q=block.get("repair_effectiveness_q", 0.0))
         rows.append(row)
@@ -70,8 +71,6 @@ def block_inputs(blocks):
                     row.update(table[0].model_dump(include={"ad", "ad_p", "ad_reason", "ad_replicates"}))
             except (RuntimeError, ValueError, ArithmeticError):
                 row["error"] = "Não foi possível ajustar os TTFs e suspensões."
-        if cp is not None and not 0 <= cp <= 1e10:
-            row["error"] = "Confira o custo preventivo."
     return rows
 
 
@@ -94,6 +93,8 @@ def allocate_blocks(raw, request: BlockAllocation, blocks):
     for b in inputs:
         if "error" in b:
             raise ValueError(f"{b['name']}: {b['error']}")
+        if b["cp"] is not None and not 0 <= b["cp"] <= 1e10:
+            raise ValueError(f"{b['name']}: confira o custo preventivo.")
         rows.append(Fitted(b["name"], request.ages[b["name"]], b["cp"], b["q"],
                            b["model"], b["params"]))
     return dict(_search(raw, request, rows), inputs=inputs)
@@ -178,22 +179,26 @@ def allocate(raw, request: Allocation):
 
 
 def _search(raw, request, rows):
-    evaluate = evaluator(raw, [b.name for b in rows])
     options = []
     for b in rows:
         action = "Preventiva" if isinstance(b, Fitted) else "Revisar"
         choices = [("Manter", 0, 1), (action, b.overhaul, b.q), ("Trocar", b.replacement, 0)]
         options.append([(a, round(c*100), survival(b, request.hours, q))
                         for a, c, q in choices if c is not None])
+    return search_options(raw, request, [b.name for b in rows], options)
+
+
+def search_options(raw, request, names, options):
+    evaluate = evaluator(raw, names)
     sizes = np.array(list(map(len, options)))
     total = math.prod(map(int, sizes))
-    cost = np.zeros((len(rows), 3), dtype=np.int64)
+    cost = np.zeros((len(names), int(sizes.max())), dtype=np.int64)
     prob = np.zeros_like(cost, dtype=float)
     for i, choices in enumerate(options):
         for j, (_, cents, r) in enumerate(choices):
             cost[i, j], prob[i, j] = cents, r
-    ids = np.arange(len(rows))
-    initial = np.zeros(len(rows), dtype=int)
+    ids = np.arange(len(names))
+    initial = np.zeros(len(names), dtype=int)
     maximum = prob.argmax(axis=1)
 
     def score(plans):
@@ -213,14 +218,14 @@ def _search(raw, request, rows):
     else:
         rng = np.random.default_rng(request.seed)
         def scouts(n):
-            return rng.integers(0, sizes, size=(n, len(rows)))
+            return rng.integers(0, sizes, size=(n, len(names)))
 
         bees = scouts(48)
         bees[0], bees[1] = maximum, initial
         for _ in range(120):
             # Forward pass: test one intervention per bee.
             trial = bees.copy()
-            col = rng.integers(len(rows), size=len(bees))
+            col = rng.integers(len(names), size=len(bees))
             trial[np.arange(len(bees)), col] = rng.integers(0, sizes[col])
             ranked, values, cents = score(np.vstack((bees, trial)))
             # Backward pass: elite retention, recruitment and exploration.
@@ -237,6 +242,6 @@ def _search(raw, request, rows):
     plan = []
     for i, j in enumerate(best):
         action, cents, after = options[i][j]
-        plan.append(dict(name=rows[i].name, action=action, cost=cents/100,
+        plan.append(dict(name=names[i], action=action, cost=cents/100,
                          before=options[i][0][2], after=after))
     return dict(result, achieved=float(achieved), cost=int(amount)/100, plan=plan)

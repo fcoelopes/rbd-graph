@@ -2,7 +2,34 @@
 
 O objetivo é minimizar o custo incremental de uma única parada, sujeito a uma meta de confiabilidade para a missão. Os componentes são binários e independentes. Não há reparo durante a missão, efeito de carga, custos compartilhados nem limites de equipe. Para ativos reparáveis, o cenário representa a sobrevivência até a primeira falha após a parada. Essa métrica não mede disponibilidade.
 
-## Executar pelo editor
+## Alternativas de melhoria por bloco
+
+Em **Mais análises → Otimizar BCO → Modalidade → Alternativas de melhoria · Ci**, escolha o bloco. Use **+ Alternativa** para cadastrar até 50 propostas por ativo. Informe nome único, Ci total em reais e distribuição pós-intervenção. Salve as propostas antes de trocar de bloco. Para editar ou remover uma proposta, altere a linha ou use **Remover** e salve novamente.
+
+- Weibull usa forma β e escala η em horas.
+- Exponencial usa taxa λ por hora.
+- Normal usa média e desvio padrão em horas.
+- Lognormal usa média e desvio padrão do logaritmo natural do tempo em horas.
+
+Informe a missão e a meta e clique em **Salvar RBD e otimizar**. Cada ativo pode receber uma proposta ou manter o projeto de referência por R$ 0. Para um pacote de ações no mesmo ativo, cadastre uma única proposta com custo e desempenho conjuntos. Compare a sobrevivência de idade zero na mesma missão. As previsões são hipóteses de engenharia e não alteram os TTFs. Propostas que não elevam a confiabilidade nesta missão ficam fora da busca. Os limites da curva contínua não restringem o desempenho informado das propostas.
+
+O BCO minimiza a soma dos custos de melhoria (Ci) em centavos. O custo preventivo (Cp) e o corretivo (Cf) não entram nessa soma. Até 100.000 combinações a enumeração verifica a solução. Acima disso o resultado é heurístico. A coluna de ação indica o projeto escolhido. Alterar a missão recalcula todas as probabilidades.
+
+A API salva o conjunto do bloco em PUT /systems/{system}/blocks/{block}/improvements. Exemplo de primeira gravação
+
+```json
+{"revision":0,"alternatives":[{"name":"Retrofit","ci":12500,"model":"exponential","params":{"lambda_":0.00015}}]}
+```
+
+Consulte catalog em GET /systems/{system}/bco/inputs. A ausência de revisão equivale a zero. A gravação incrementa revision e rejeita edição desatualizada com HTTP 409. POST /systems/{system}/bco usa as revisões dos blocos salvos, por exemplo
+
+```json
+{"mode":"portfolio","hours":120,"target":0.98,"revisions":{"A":1,"B":0}}
+```
+
+O JSON exportado registra as premissas. Reabrir o cenário recupera missão e meta e usa o cadastro vigente, sem sobrescrever as propostas.
+
+## Manutenção pelo editor
 
 1. Abra um RBD conectado e escolha **Mais análises → Otimizar BCO**. A missão começa com o valor do editor e pode ser alterada no diálogo para testar outros horizontes sem mudar o editor.
 2. Informe a meta e a idade virtual atual por TAG. O cadastro não registra a idade atual. O último TTF e as suspensões não a determinam.
@@ -58,7 +85,7 @@ O modelo segue [Abdullah e Hassan (2021)](https://doi.org/10.1088/1742-6596/1999
 Subtrair a constante a zera o custo sem melhoria e preserva o minimizador. Quanto maior f, menor o custo para o mesmo ganho. O cadastro aceita 0 ≤ f < 1. Com U ≤ L, preserva-se L e o bloco fica sem margem. Para U > L, atingir U exigiria custo infinito. O limite sistêmico é teórico. A meta já satisfeita custa zero.
 
 - relative usa a = 1 em unidades de custo.
-- cp usa a = Cp positivo cadastrado, em reais. Essa escala é uma hipótese do aplicativo e precisa de calibração econômica. O artigo não identifica Cp como preço de melhoria. Cf não entra na função.
+- ci usa a escala opcional ci_scale em reais de cada bloco, calibrada separadamente no cadastro de propostas. O antigo scale=cp foi retirado. O editor abre esses cenários em escala relativa com aviso. Clientes da API devem usar relative ou ci.
 
 A implementação usa 40 abelhas, 50 ciclos, recrutamento entre as 10 melhores, exploração, projeção na meta por bisseção e refinamento local SLSQP. Esses parâmetros são escolhas de implementação. A solução é heurística, sem prova de mínimo global. A fórmula é aplicável à árvore suportada pelo editor, incluindo votação. Não há reprodução do grafo em ponte do artigo nem otimização da arquitetura.
 

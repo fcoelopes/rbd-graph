@@ -414,6 +414,21 @@ def append_block_suspended(system: str, name: str, new_suspended: list[float]) -
         return data
 
 
+def save_catalog(system: str, name: str, catalog: dict) -> bool:
+    # Take a write lock before checking the version to prevent lost updates.
+    with session() as s:
+        result = s.run("""
+            MATCH (b:Block {system:$system, name:$name})
+            SET b._catalog_lock = true
+            REMOVE b._catalog_lock
+            WITH b WHERE coalesce(b.catalog_revision, 0) = $revision
+            SET b.catalog_revision = $revision + 1, b.improvement_catalog = $payload
+            RETURN b.name AS name
+        """, system=system, name=name, revision=catalog["revision"],
+                       payload=json.dumps({**catalog, "revision": catalog["revision"] + 1}))
+        return result.single() is not None
+
+
 def list_blocks(system: str) -> list[dict]:
     with session() as s:
         result = s.run("""
@@ -433,6 +448,7 @@ def list_blocks(system: str) -> list[dict]:
                    b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
                    b.system AS system,
+                   b.improvement_catalog AS catalog_json,
                    count(fm) AS failure_mode_count
             ORDER BY b.name
         """, system=system)
@@ -440,6 +456,7 @@ def list_blocks(system: str) -> list[dict]:
         for r in result:
             data = dict(r)
             failure_mode_count = int(data.pop("failure_mode_count") or 0)
+            data["catalog"] = json.loads(data.pop("catalog_json", None) or "{}")
             _infer_block_fields(data, failure_modes=[None] * failure_mode_count)
             rows.append(data)
         return rows

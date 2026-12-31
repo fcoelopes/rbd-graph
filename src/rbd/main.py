@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
+from rbd.portfolio import Catalog, Portfolio, optimize_portfolio
 from rbd.continuous_bco import Improvement, improve
 from rbd.bco import Allocation, BlockAllocation, allocate, allocate_blocks, block_inputs
 from rbd import auth as auth_utils
@@ -532,6 +533,16 @@ def importance_curve(
         raise HTTPException(400, str(e))
 
 
+@app.put("/systems/{system}/blocks/{block}/improvements", response_model=Catalog)
+def update_improvements(system: str, block: str, body: Catalog):
+    _require_system(system)
+    if not db.block_exists(system, block):
+        raise HTTPException(404, "Bloco não encontrado.")
+    if not db.save_catalog(system, block, body.model_dump()):
+        raise HTTPException(409, "Cadastro alterado em outra sessão. Reabra o BCO.")
+    return body.model_copy(update={"revision": body.revision + 1})
+
+
 @app.get("/systems/{system}/bco/inputs")
 def bco_inputs(system: str):
     _require_system(system)
@@ -539,10 +550,12 @@ def bco_inputs(system: str):
 
 
 @app.post("/systems/{system}/bco")
-def optimize_interventions(system: str, body: Allocation | BlockAllocation | Improvement):
+def optimize_interventions(system: str, body: Allocation | BlockAllocation | Improvement | Portfolio):
     """Compare intervention portfolios without modifying asset records."""
     raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
+        if isinstance(body, Portfolio):
+            return optimize_portfolio(raw, body, db.list_blocks(system))
         if isinstance(body, Improvement):
             return improve(raw, body, db.list_blocks(system))
         if isinstance(body, BlockAllocation):
