@@ -841,6 +841,23 @@ class SystemMetrics(BaseModel):
 
 # ── Resposta completa ─────────────────────────────────────────────────────────
 
+class ConfidenceRequest(BaseModel):
+    model_config = {"extra":"forbid", "allow_inf_nan":False}
+    t: float = Field(gt=0)
+    bx: float = Field(default=10., gt=0, lt=100)
+    method: Literal["fisher", "lr"] = "fisher"
+    level: float = Field(default=.95, gt=.5, lt=1.)
+    side: Literal["both","lower","upper"] = "both"
+    exposures: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("exposures")
+    @classmethod
+    def valid_times(cls, times):
+        if any(not math.isfinite(t) or t <= 0 for t in times.values()):
+            raise ValueError("Informe exposições positivas e finitas.")
+        return times
+
+
 class CalcResponse(BaseModel):
     confidence: dict[str, Any] | None = None
     _prior_updates: list[dict] = PrivateAttr(default_factory=list)

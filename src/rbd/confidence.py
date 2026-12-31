@@ -1,22 +1,23 @@
-"""Pointwise first-order confidence bounds, conditional on selected models."""
+"""Pointwise Fisher and profile likelihood bounds, conditional on selected models."""
 import math
 import numpy as np
 from scipy.special import expit, logit, log_ndtr
 
-Z = 1.959963984540054
+from scipy.stats import chi2, norm
+from rbd.profile import Likelihood, Profile
 
 
-def _bounds(value, variance, probability=True):
+def _bounds(value, variance, probability=True, z=1.959963984540054):
     if not math.isfinite(variance) or variance < 0:
         return None
     if probability:
         if not 0 < value < 1:
             return None  # rounded tail or unsupported boundary
-        half = Z * math.sqrt(variance) / (value * (1-value))
+        half = z * math.sqrt(variance) / (value * (1-value))
         return [float(expit(logit(value)+s*half)) for s in (-1, 1)]
     if value <= 0 or not math.isfinite(value):
         return None
-    half = Z * math.sqrt(variance) / value
+    half = z * math.sqrt(variance) / value
     if math.log(value)+half > 709:
         return None
     return [math.exp(math.log(value)+s*half) for s in (-1, 1)]
@@ -59,7 +60,7 @@ def _leaf(block, cov, t):
     """Return R, Var(R), rate and Var(rate) at one time."""
     r = float(block.R(t))
     if hasattr(block, "model"):
-        age = sum(block.ttf)
+        age = block.exposure
         b = block.model.beta
         z = b*math.log1p(t/age)
         rate = block.model.intensity(age+t)
@@ -103,54 +104,96 @@ def _system(node, leaves):
     return node._combine(values), variance
 
 
-def attach(response, root, blocks):
+def crow_bounds(block, tail):
+    """Gamma pivot at last event, or Garwood count limits at fixed exposure."""
+    n = len(block.ttf)
+    fixed = block.observation_end is not None
+    df = 2*n if fixed else 2*(n-1)
+    def bounds(alpha):
+        beta = block.model.beta * chi2.ppf([alpha,1-alpha],df)/(2*n)
+        mean = chi2.ppf([alpha,1-alpha],[2*n,2*(n+int(fixed))])/2
+        return beta, mean
+    beta, mean = bounds(tail)
+    # Simultaneous marginal limits via Bonferroni give conservative intensity limits.
+    b, m = bounds(tail/2)
+    return dict(beta=beta.tolist(), cumulative=mean.tolist(),
+                intensity=(b*m/block.exposure).tolist(), exposure=block.exposure,
+                last_failure=sum(block.ttf), termination="time" if fixed else "failure")
+
+
+def attach(response, root, blocks, method="fisher", level=.95, side="both"):
     records = {row.name:row for row in response.blocks_nr+response.blocks_r}
-    leaves, availability = {}, {}
+    tail = (1-level)/(2 if side=="both" else 1)
+    z = norm.isf(tail)
+    meta = dict(level=level, side=side, method=method, bx=response.metrics.bx or 10.)
     errors = (ValueError, ArithmeticError, np.linalg.LinAlgError)
-    small = False
-    matrices = {}
+    matrices, models = {}, []
+    small = any(len(b.ttf)<10 for b in blocks)
     for b in blocks:
         row = records[b.name]
+        row.confidence = dict(meta, events=len(b.ttf))
+        if hasattr(b,"model"):
+            row.confidence["crow"] = crow_bounds(b,tail)
         try:
-            info = _information(b)
-            np.linalg.cholesky(info)
-            if not np.isfinite(info).all() or np.linalg.cond(info)>1e12:
-                raise ValueError
-            cov = np.linalg.inv(info)
-            matrices[b.name] = cov
-            r, vr, h, vh = _leaf(b, cov, response.t)
-            bands = []
-            for time, *_ in row.life_curve:
-                p, v, rate, var = _leaf(b, cov, time)
-                bands.append([[1.,1.] if not time else _bounds(p,v), _bounds(rate,var,False)])
-            small |= len(b.ttf)<10
-            row.confidence = dict(level=.95, method="delta", R=_bounds(r,vr),
-                                  hazard=_bounds(h,vh,False), bands=bands, events=len(b.ttf))
-            leaves[b.name] = availability[b.name] = (r,vr)
-            if hasattr(b, "model"):
-                a = b.availability
-                va = (a*(1-a))**2 * float(cov.sum())
-                availability[b.name] = (a,va)
-                row.confidence["availability"] = _bounds(a,va)
+            if method=="lr":
+                model = Likelihood(b)
+                fit = Profile([model],z*z/2)
+            else:
+                info = _information(b)
+                np.linalg.cholesky(info)
+                if not np.isfinite(info).all() or np.linalg.cond(info)>1e12:
+                    raise ValueError
+                cov = np.linalg.inv(info)
+            def point(time):
+                if method=="lr":
+                    return [fit.interval(time,"R"),fit.interval(time,"rate")]
+                r,v,h,w = _leaf(b,cov,time)
+                return [[1.,1.] if not time else _bounds(r,v,z=z),_bounds(h,w,False,z)]
+            bands = [point(time) for time,*_ in row.life_curve]
+            r, rate = point(response.t)
+            row.confidence.update(R=r,hazard=rate,bands=bands)
+            if hasattr(b,"model"):
+                a=b.availability
+                row.confidence["availability"] = (fit.interval(0,"A") if method=="lr" else
+                    _bounds(a,(a*(1-a))**2*float(cov.sum()),z=z))
+            if method=="lr":
+                models.append(model)
+            else:
+                matrices[b.name]=cov
         except errors:
-            row.confidence = {"reason":"Informação insuficiente, ajuste incompatível ou instável."}
-    if len(leaves)!=len(blocks):
-        response.confidence = {"reason":"IC do sistema indisponível. Confira os ajustes dos ativos."}
+            row.confidence["reason"]="Informação insuficiente, ajuste incompatível ou instável."
+    response.confidence = dict(meta,small_sample=small)
+    if len(models)+len(matrices)!=len(blocks) or len(records)!=len(blocks):
+        response.confidence["reason"]="IC do sistema indisponível. Confira os ajustes dos ativos."
         return
-    r, v = _system(root, leaves)
-    response.confidence = dict(level=.95, method="delta", R=_bounds(r,v),
-                               F=_bounds(1-r,v), small_sample=small)
+    if method=="lr":
+        joint=Profile(models,z*z/2,root)
+
+    def system(time,metric):
+        if method=="lr":
+            return joint.interval(time,metric)
+        pairs={}
+        for b in blocks:
+            matrix=matrices[b.name]
+            if metric=="A" and hasattr(b,"model"):
+                a=b.availability
+                pairs[b.name]=(a,(a*(1-a))**2*float(matrix.sum()))
+            else:
+                pairs[b.name]=_leaf(b,matrix,time)[:2]
+        return _bounds(*_system(root,pairs),z=z)
+
+    r=system(response.t,"R")
+    response.confidence.update(R=r,F=[1-r[1],1-r[0]] if r else None)
     if response.availability is not None:
-        response.confidence["availability"] = _bounds(*_system(root, availability))
-    if response.t<=0 or response.t>1e300:
+        response.confidence["availability"]=system(response.t,"A")
+    if not 0<response.t<1e300:
         return
-    times = np.linspace(0., 2*response.t, 41)
-    points = []
-    for time in times:
+    points=[]
+    for i in range(41):
+        t=response.t*i/20
         try:
-            pairs = {b.name:_leaf(b, matrices[b.name], float(time))[:2] for b in blocks}
-            p, var = _system(root, pairs)
-            points.append([float(time), p, [1.,1.] if not time else _bounds(p,var)])
+            band = [1.,1.] if not i else r if i==20 else system(t,"R")
+            points.append([t,root.R(t),band])
         except errors:
             return
-    response.confidence["curve"] = points
+    response.confidence["curve"]=points

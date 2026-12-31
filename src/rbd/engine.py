@@ -160,17 +160,19 @@ def _repair_dist_str(rd: RepairDistribution) -> str:
 # FITTING — Crow-AMSAA
 # ─────────────────────────────────────────────────────────────────────────────
 
-def fit_crow_amsaa(times_between_failures: list[float]) -> CrowAMSAA:
+def fit_crow_amsaa(times_between_failures: list[float], exposure: float | None = None) -> CrowAMSAA:
     tbf = list(times_between_failures)
     n   = len(tbf)
     if n < 2:
         raise ValueError("Crow-AMSAA requer ao menos 2 tempos entre falhas.")
 
     T   = np.cumsum(tbf)
-    T_n = float(T[-1])
+    T_n = float(T[-1]) if exposure is None else exposure
+    if not math.isfinite(T_n) or T_n < float(T[-1]):
+        raise ValueError("A exposição deve alcançar pelo menos a última falha.")
 
     try:
-        sum_ln = float(np.sum(np.log(T_n / T[:-1])))
+        sum_ln = float(np.sum(np.log(T_n / T)))
         if sum_ln <= 0:
             raise ValueError
         beta    = n / sum_ln
@@ -487,6 +489,12 @@ class RepairableBlockNode:
     repair_effectiveness_q: float = 0.0
     model:        CrowAMSAA | None = None
     repair_dist:  RepairDistribution | None = None
+    observation_end: float | None = None
+
+    @property
+    def exposure(self):
+        return self.observation_end or sum(self.ttf)
+
     _override_a:  float | None = field(default=None, repr=False)
 
     def fit(self):
@@ -502,7 +510,7 @@ class RepairableBlockNode:
 
     @property
     def mttf_current(self) -> float:
-        return self.model.mttf_at(sum(self.ttf))
+        return self.model.mttf_at(self.exposure)
 
     @property
     def availability(self) -> float:
@@ -519,7 +527,7 @@ class RepairableBlockNode:
         """Confiabilidade de missão condicional: probabilidade de zero falhas nos próximos t."""
         if t <= 0:
             return 1.0
-        current_age = sum(self.ttf)
+        current_age = self.exposure
         expected_now = self.model.expected_failures(current_age)
         expected_end = self.model.expected_failures(current_age + t)
         return math.exp(-max(expected_end - expected_now, 0.0))
@@ -666,12 +674,21 @@ def calc(
     t:           float,
     bx:          float = 10.0,
     curve_ts:    list[float] | None = None,
+    *, method="fisher", level=.95, side="both", exposures=None,
 ) -> CalcResponse:
 
     root     = build_tree_analytic(raw)
     all_nr: list[BlockNode]           = []
     all_r:  list[RepairableBlockNode] = []
     _collect_nodes(root, all_nr, all_r)
+
+    if exposures:
+        if set(exposures) - {b.name for b in all_r}:
+            raise ValueError("Exposição permitida apenas para blocos Crow-AMSAA presentes.")
+        for b in all_r:
+            if b.name in exposures:
+                b.observation_end = exposures[b.name]
+                b.model = fit_crow_amsaa(b.ttf, b.exposure)
 
     def life_curve(horizon: float, reliability: Callable[[float], float],
                    hazard: Callable[[float], float]) -> list[tuple[float, float, float | None]]:
@@ -765,7 +782,7 @@ def calc(
     def repairable_results() -> list[BlockRGAResult]:
         results = []
         for b in all_r:
-            t_op = sum(b.ttf)
+            t_op = b.exposure
             horizon = max(2 * t, 1.25 * t_op, 1.0)
             results.append(BlockRGAResult(
                 R_t=b.R(t), name=b.name, model_type=b.model_type,
@@ -806,7 +823,7 @@ def calc(
             ),
             curve=curve,
         )
-        attach(response, root, all_nr + all_r)
+        attach(response, root, all_nr + all_r, method, level, side)
         response._prior_updates = _collect_prior_updates(all_nr)
         return response
 
@@ -819,7 +836,7 @@ def calc(
                               availability_method="current_intensity_proxy"),
         curve=[(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None,
     )
-    attach(response, root, all_nr + all_r)
+    attach(response, root, all_nr + all_r, method, level, side)
     response._prior_updates = _collect_prior_updates(all_nr)
     return response
 

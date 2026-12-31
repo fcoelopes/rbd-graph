@@ -26,7 +26,7 @@ from rbd import db_tsdb
 from rbd.body_limit import RequestBodyLimitMiddleware
 from rbd.idempotency import IdempotencyMiddleware
 from rbd.models import (
-    ARINCResponse, ARINCICResponse, SimulationResponse, BlockConnectRequest, BlockCreate, BlockUpdate, BlockCostUpdate, BlockFeasibilityUpdate, BlockResponse,
+    ConfidenceRequest, ARINCResponse, ARINCICResponse, SimulationResponse, BlockConnectRequest, BlockCreate, BlockUpdate, BlockCostUpdate, BlockFeasibilityUpdate, BlockResponse,
     CanvasPayload,
     BlockTTFAppend, BlockSuspendedAppend, CriteriaResponse, ComponentCriteria,
     FailureModeCreate, FailureModeUpdate, FailureModeAppend, FailureModeResponse,
@@ -1239,6 +1239,16 @@ def system_summary(
         return engine.summary(system, raw, t)
     except RuntimeError as e:
         raise HTTPException(500, str(e))
+
+
+@app.post("/systems/{system}/confidence", response_model=CalcResponse)
+def confidence_analysis(system: str, body: ConfidenceRequest):
+    """Reanalyse saved data without persisting snapshots or updating priors."""
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
+    try:
+        return engine.calc(system, raw, **body.model_dump())
+    except (ArithmeticError, ValueError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/systems/{system}/calc", response_model=CalcResponse)
