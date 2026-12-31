@@ -3,7 +3,7 @@ import math
 from typing import Literal
 
 from pydantic import Field, model_validator
-from rbd.bco import Inputs, block_inputs, search_options
+from rbd.bco import Inputs, Objective, block_inputs, search_options, reference
 from rbd.models import Distribution
 
 
@@ -41,7 +41,7 @@ class Catalog(Inputs):
         return self
 
 
-class Portfolio(Inputs):
+class Portfolio(Objective):
     mode: Literal["portfolio"]
     hours: float = Field(gt=0, le=1e12)
     target: float = Field(gt=0, le=1)
@@ -59,7 +59,7 @@ def optimize_portfolio(raw, request, blocks):
             raise ValueError(f"{row['name']}: {row['error']}")
         catalog = Catalog.model_validate(row["catalog"])
         try:
-            base = float(Distribution(row["model"], row["params"], 0).R(request.hours))
+            base = reference(row, request.hours)
             choices = [("Manter", 0, base)]
             row["reference"] = base
             row["predictions"] = {}
@@ -69,10 +69,17 @@ def optimize_portfolio(raw, request, blocks):
                     raise ValueError("Probabilidade inválida.")
                 row["predictions"][a.name] = r
                 # A measured proposal is independent of the continuous cost curve.
-                if r > base:
+                if request.objective != "reliability" or r > base:
                     choices.append((a.name, round(a.ci * 100), r))
         except (ArithmeticError, ValueError) as exc:
             raise ValueError(f"{row['name']}: revise parâmetros e missão.") from exc
         options.append(choices)
-    result = search_options(raw, request, [b["name"] for b in rows], options)
-    return dict(result, inputs=rows, mode="portfolio")
+    if request.objective == "reliability":
+        result = search_options(raw, request, [b["name"] for b in rows], options)
+    else:
+        from rbd.bco_ram import optimize_ram
+        result = optimize_ram(raw, request, rows, options)
+        for row in rows:
+            row.pop("predictions", None)
+            row.pop("reference", None)
+    return dict(result, inputs=rows, mode="portfolio", objective=request.objective)

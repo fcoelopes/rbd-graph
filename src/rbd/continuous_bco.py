@@ -6,8 +6,7 @@ from pydantic import Field
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from rbd.bco import Inputs, block_inputs, evaluator
-from rbd.models import Distribution
+from rbd.bco import Inputs, block_inputs, evaluator, reference
 
 
 class Improvement(Inputs):
@@ -25,7 +24,7 @@ def improve(raw, request, blocks):
     for row in rows:
         if row.get("error"):
             raise ValueError(f"{row['name']}: {row['error']}")
-        row["reference"] = float(Distribution(row["model"], row["params"], 0).R(request.hours))
+        row["reference"] = reference(row, request.hours)
     return solve(raw, request, rows)
 
 

@@ -196,3 +196,58 @@ def test_crow_beta_one_against_two_state_solution():
     for j,t in enumerate(times):
         assert out["avail"][:,j].mean() == pytest.approx(.5+.5*exp(-.2*t),abs=.015)
         assert 1-out["sys_fail"][:,j].mean() == pytest.approx(exp(-.1*t),abs=.015)
+
+
+def test_sys_nhpp_bco_objectives(monkeypatch):
+    from rbd import bco_ram
+    monkeypatch.setenv("AUTH_REQUIRED", "false")
+    monkeypatch.setattr(bco_ram, "SCREEN", 300)
+    monkeypatch.setattr(bco_ram, "VALIDATE", 2000)
+    monkeypatch.setattr(engine.BlockNode, "fit", weibull)
+    monkeypatch.setattr(engine, "fit_best", lambda *_: (
+        Distribution("weibull", dict(beta=3.4179, eta=130.3896), 0), [], False))
+    canvas, blocks, gates = fixture()
+    for block, cost in zip(blocks, [2000, 1000, 3500]):
+        if block["repairable"]:
+            block.update(repair_policy="minimal_repair", repair_effectiveness_q=1.)
+        block.update(catalog=dict(revision=1, alternatives=[dict(
+            name="Retrofit "+block["name"], ci=cost, model="exponential", params={"lambda_":.0002})]))
+    raw = compile_canvas(canvas, blocks, gates)
+    monkeypatch.setattr(main, "_load_graph_or_400", lambda s: raw)
+    monkeypatch.setattr(main, "_canvas_analysis_raw", lambda s, r: r)
+    monkeypatch.setattr(main.db, "list_blocks", lambda s: blocks)
+    client = TestClient(main.app)
+    url = "/systems/SYS_NHPP/bco"
+    data = dict(hours=240, target=.90, mode="portfolio", revisions=dict.fromkeys("abc", 1))
+    for metric, expected, cost in [
+        ("reliability", .001381, 3000), ("availability", .80, 2000),
+        ("availability_mean", .898, 1000), ("continuity", .033, 3000)
+    ]:
+        response = client.post(url, json=dict(data, objective=metric))
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["objective"] == metric
+        assert result["initial"] == pytest.approx(expected, abs=.00001 if metric=="reliability" else .03)
+        assert result["cost"] == cost
+        assert result["achieved"] >= data["target"]
+        if metric != "reliability":
+            assert result["interval"][0] >= data["target"]
+        else:
+            assert client.post(url, json=data).json() == result
+    assert client.post(url, json=dict(data, objective="invalid")).status_code == 422
+    maintenance = dict(hours=240, target=.99, ages=dict(a=230,b=170,c=0), objective="continuity")
+    result = client.post(url, json=maintenance).json()
+    assert result["method"] == "unconfirmed" and not result["plan"]
+    maintenance.update(target=.5, objective="availability")
+    assert client.post(url, json=maintenance).json()["cost"] == 0
+
+
+def test_ram_bee_budget():
+    import numpy as np
+    from rbd.bco_ram import _candidates, LIMIT
+    def search():
+        return _candidates([2]*10, sum, np.random.default_rng(42))
+    plans = search()
+    assert plans == search()
+    assert 2 < len(plans) <= LIMIT
+    assert (0,)*10 in plans and (1,)*10 in plans
