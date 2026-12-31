@@ -1,5 +1,6 @@
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 import type { Gate } from "../../types/api";
-import { Box, GitBranch, GitMerge, Grid2X2, Info, Layers3 } from "lucide-react";
+import { Box, GitMerge, Layers3, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 
 export type PaletteItemKind = "composition" | "block" | Gate["type"];
 
@@ -7,47 +8,42 @@ const items: Array<{ id: PaletteItemKind; label: string; hint: string }> = [
   { id: "composition", label: "União", hint: "Compor sistemas" },
   { id: "block", label: "Bloco", hint: "Componente físico" },
   { id: "series", label: "Gate série", hint: "Falha encadeada" },
-  { id: "parallel", label: "Gate paralelo", hint: "Redundância" },
-  { id: "koon", label: "Gate k/n", hint: "Votação" },
 ];
 
 type PaletteProps = {
   direct?: boolean;
   onCreate: (kind: PaletteItemKind) => void;
-  onToggle: () => void;
-  collapsed: boolean;
   disabled?: boolean;
+  analysisActions: ReactNode;
+  collapsed: boolean;
+  onToggle: () => void;
 };
 
-export function Palette({ direct, onCreate, onToggle, collapsed, disabled = false }: PaletteProps) {
+export function Palette({ direct, onCreate, disabled = false, analysisActions, collapsed, onToggle }: PaletteProps) {
   return (
-    <aside className="palette" aria-label="Paleta RBD">
-      <div className="palette-brand">
-        <button
-          type="button"
-          className="palette-brand-button"
-          onClick={onToggle}
-          aria-label={collapsed ? "Expandir menu de componentes" : "Recolher menu de componentes"}
-          aria-expanded={!collapsed}
-          title={collapsed ? "Expandir menu" : "Recolher menu"}
-        >
-          <span className="palette-brand-mark"><Grid2X2 size={19} strokeWidth={2.2} aria-hidden="true" /></span>
-          <span className="palette-brand-copy"><strong>RBD Studio</strong><small>Editor de confiabilidade</small></span>
+    <aside className="palette" id="studio-analysis-panel" aria-label="Ferramentas do RBD">
+      <div className="palette-toggle-row">
+        <button type="button" className="palette-toggle" onClick={onToggle}
+          aria-label={collapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
+          title={collapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
+          aria-expanded={!collapsed}>
+          {collapsed ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
         </button>
       </div>
       <div className="palette-heading">
         <p className="eyebrow">Construção</p>
         <h2>Componentes</h2>
-        <p>Adicione elementos ao diagrama</p>
       </div>
       <div className="palette-list">
-        {items.filter(item=>!direct || (item.id!=="composition" && item.id!=="series")).map(({ id, label, hint }) => (
-          <button
+        {items.filter((item) => !direct || item.id === "block").map(({ id, label, hint }) => (
+          <PaletteEntry
             key={id}
-            type="button"
-            className="palette-item"
-            aria-label={collapsed ? `${label}: ${hint}` : undefined}
-            title={collapsed ? `${label} · ${hint}` : undefined}
+            label={label}
+            hint={hint}
+            icon={paletteIcon(id)}
+            iconClass={`palette-icon-${id}`}
+            aria-label={collapsed ? label : undefined}
+            title={collapsed ? label : undefined}
             onClick={() => onCreate(id)}
             draggable={!disabled}
             onDragStart={(event) => {
@@ -55,15 +51,31 @@ export function Palette({ direct, onCreate, onToggle, collapsed, disabled = fals
               event.dataTransfer.effectAllowed = "copy";
             }}
             disabled={disabled}
-          >
-            <span className={`palette-icon palette-icon-${id}`}>{paletteIcon(id)}</span>
-            <span className="palette-item-copy"><strong>{label}</strong><small>{hint}</small></span>
-            <span className="palette-item-add" aria-hidden="true">+</span>
-          </button>
+          />
         ))}
       </div>
-      <div className="palette-tip"><Info size={16} /><p>Clique para adicionar ou arraste para o canvas. Depois, conecte os elementos.</p></div>
+      <div className="palette-analysis">
+        <div className="palette-heading"><p className="eyebrow">Resultados</p><h2>Análises</h2></div>
+        {analysisActions}
+      </div>
     </aside>
+  );
+}
+
+type PaletteEntryProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  label: string;
+  hint: string;
+  icon: ReactNode;
+  iconClass?: string;
+};
+
+export function PaletteEntry({ label, hint, icon, iconClass = "", ...buttonProps }: PaletteEntryProps) {
+  return (
+    <button type="button" {...buttonProps} className="palette-item">
+      <span className={`palette-icon ${iconClass}`}>{icon}</span>
+      <span className="palette-item-copy"><strong>{label}</strong><small>{hint}</small></span>
+      <span className="palette-item-add" aria-hidden="true">+</span>
+    </button>
   );
 }
 
@@ -71,6 +83,5 @@ function paletteIcon(id: PaletteItemKind) {
   if (id === "composition") return <Layers3 size={18} />;
   if (id === "block") return <Box size={18} />;
   if (id === "series") return <GitMerge size={18} />;
-  if (id === "parallel") return <GitBranch size={18} />;
-  return <Grid2X2 size={18} />;
+  return <GitMerge size={18} />;
 }

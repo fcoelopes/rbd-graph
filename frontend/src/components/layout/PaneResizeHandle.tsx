@@ -9,9 +9,10 @@ type PaneResizeHandleProps = {
   max: number;
   defaultValue: number;
   onResize: (value: number) => void;
+  reverse?: boolean;
 };
 
-export function PaneResizeHandle({ axis, label, controls, value, min, max, defaultValue, onResize }: PaneResizeHandleProps) {
+export function PaneResizeHandle({ axis, label, controls, value, min, max, defaultValue, onResize, reverse = false }: PaneResizeHandleProps) {
   const drag = useRef<{ pointerId: number; coordinate: number; size: number } | null>(null);
   const clamp = (size: number) => Math.min(max, Math.max(min, size));
   const coordinate = (event: PointerEvent<HTMLDivElement>) => axis === "vertical" ? event.clientX : event.clientY;
@@ -25,7 +26,8 @@ export function PaneResizeHandle({ axis, label, controls, value, min, max, defau
 
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
     if (drag.current?.pointerId !== event.pointerId) return;
-    onResize(clamp(drag.current.size + drag.current.coordinate - coordinate(event)));
+    const delta = coordinate(event) - drag.current.coordinate;
+    onResize(clamp(drag.current.size + (reverse ? delta : -delta)));
   }
 
   function stopDragging(event: PointerEvent<HTMLDivElement>) {
@@ -43,7 +45,7 @@ export function PaneResizeHandle({ axis, label, controls, value, min, max, defau
       : event.key === "ArrowUp" ? step : event.key === "ArrowDown" ? -step : null;
     if (delta !== null) {
       event.preventDefault();
-      onResize(clamp(value + delta));
+      onResize(clamp(value + (reverse ? -delta : delta)));
     } else if (event.key === "Home") {
       event.preventDefault();
       onResize(clamp(defaultValue));

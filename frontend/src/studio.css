@@ -634,3 +634,140 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+
+/* The analysis menu shares the viewport with the canvas and can be resized. */
+@media (min-width: 761px) {
+  .editor-page,
+  .editor-page.palette-collapsed,
+  .editor-page.left-hidden,
+  .editor-page.right-hidden {
+    grid-template-columns: var(--studio-left-width) var(--studio-left-divider-width) minmax(0, 1fr) var(--studio-divider-width) var(--studio-right-width);
+  }
+  .editor-page > .editor-main { grid-column: 3; }
+  .editor-page > .studio-pane-separator-vertical[aria-controls="studio-analysis-panel"] { grid-column: 2; grid-row: 2; }
+  .editor-page > .studio-pane-separator-vertical[aria-controls="studio-properties-panel"] { grid-column: 4; grid-row: 2; }
+  .editor-page > .right-panel { grid-column: 5; }
+}
+.editor-page > .palette { display: flex; flex-direction: column; overflow-y: auto; }
+.editor-page .palette-heading { padding: 22px 16px 10px; }
+.editor-page .palette-heading h2 { font-size: 17px; }
+.editor-page .palette-list { padding: 0 10px 16px; }
+.editor-page .palette-item { min-height: 56px; }
+.editor-page .palette-analysis { border-top: 1px solid var(--studio-line); }
+.editor-page .palette-analysis .palette-heading { padding-bottom: 4px; }
+.editor-page .palette-analysis-list { padding-top: 5px; padding-bottom: 18px; }
+.editor-page .studio-organize {
+  height: 46px;
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--studio-ink);
+  padding: 0 13px;
+  font-weight: 700;
+}
+.editor-page .studio-organize:hover:not(:disabled) { background: #f2f7ff; border-color: #9bbde9; }
+.editor-page .system-score .system-score-interval {
+  display: block;
+  margin-top: 8px;
+  color: var(--studio-ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.editor-page .palette-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+  border-bottom: 1px solid var(--studio-line);
+  padding: 7px 10px;
+}
+.editor-page .palette-toggle {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--studio-ink);
+  padding: 0;
+}
+.editor-page .palette-toggle:hover { background: #eff6ff; border-color: #9bbde9; }
+.editor-page.palette-collapsed .palette-toggle-row { justify-content: center; padding: 7px 4px; }
+.editor-page.palette-collapsed .palette-list { padding: 10px 7px; }
+.editor-page.palette-collapsed .palette-analysis { border-top: 1px solid var(--studio-line); }
+
+/* Analysis parameter dialogs follow the editor's light surfaces. */
+.editor-page .dialog-backdrop { background: rgba(10, 28, 53, .5); }
+.editor-page .parameter-dialog {
+  color-scheme: light;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  border: 1px solid var(--studio-line);
+  border-radius: 15px;
+  background: #fff;
+  color: var(--studio-ink);
+  box-shadow: 0 22px 60px rgba(10, 28, 53, .2);
+}
+.editor-page .parameter-dialog-header h2 { color: var(--studio-ink); }
+.editor-page .parameter-dialog .panel-kicker { color: #4075b4; }
+.editor-page .parameter-dialog .muted,
+.editor-page .parameter-grid label { color: var(--studio-muted); }
+.editor-page .parameter-dialog input,
+.editor-page .parameter-dialog select,
+.editor-page .parameter-dialog textarea {
+  border: 1px solid #cddbea;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--studio-ink);
+}
+.editor-page .parameter-dialog input::placeholder,
+.editor-page .parameter-dialog textarea::placeholder { color: #8294ad; }
+.editor-page .parameter-dialog input:focus,
+.editor-page .parameter-dialog select:focus,
+.editor-page .parameter-dialog textarea:focus {
+  border-color: #4a91e8;
+  box-shadow: 0 0 0 3px rgba(40, 120, 231, .14);
+}
+.editor-page .parameter-dialog-header > button,
+.editor-page .parameter-dialog-actions > button:not(.primary-action) {
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
+  background: #f8fbff;
+  color: var(--studio-ink);
+  box-shadow: none;
+}
+.editor-page .parameter-dialog-header > button:hover:not(:disabled),
+.editor-page .parameter-dialog-actions > button:not(.primary-action):hover:not(:disabled) {
+  border-color: #9bbde9;
+  background: #edf5ff;
+  transform: none;
+}
+.editor-page .parameter-dialog .primary-action {
+  border: 1px solid var(--studio-teal);
+  border-radius: 8px;
+  background: var(--studio-teal);
+  color: #fff;
+  box-shadow: none;
+}
+.editor-page .parameter-dialog .primary-action:hover:not(:disabled) {
+  border-color: #096d68;
+  background: #096d68;
+  transform: none;
+}
+.editor-page .parameter-dialog .warning-message {
+  border-color: #eacb84;
+  background: #fff8e7;
+  color: #805600;
+}
+.editor-page > .palette {
+  scrollbar-width: thin;
+  scrollbar-color: #aeb8c2 #f7f9fc;
+}
+.editor-page > .palette::-webkit-scrollbar { width: 7px; }
+.editor-page > .palette::-webkit-scrollbar-track { background: #f7f9fc; }
+.editor-page > .palette::-webkit-scrollbar-thumb {
+  border: 1px solid #f7f9fc;
+  border-radius: 999px;
+  background: #aeb8c2;
+}

@@ -1,4 +1,5 @@
-import { Activity, BarChart3, Clock3, FileDown, Wrench } from "lucide-react";
+import { Activity, BarChart3, FileDown, Grid2X2, Target, Wrench } from "lucide-react";
+import { PaletteEntry } from "./Palette";
 
 type CanvasToolbarProps = {
   onBco: () => void;
@@ -7,9 +8,8 @@ type CanvasToolbarProps = {
   onArincIC: () => void;
   onMaintenanceCost: () => void;
   onReport: () => void;
-  analysisTime: string;
-  onAnalysisTimeChange: (value: string) => void;
   isBusy: boolean;
+  collapsed: boolean;
   reportIncludesRam: boolean;
   reportIncludesArinc: boolean;
 };
@@ -21,36 +21,35 @@ export function CanvasToolbar({
   onArincIC,
   onMaintenanceCost,
   onReport,
-  analysisTime,
-  onAnalysisTimeChange,
   isBusy,
+  collapsed,
   reportIncludesRam,
   reportIncludesArinc,
 }: CanvasToolbarProps) {
+  const reportLabel = reportIncludesRam && reportIncludesArinc ? "PDF RAM + ARINC" : reportIncludesRam ? "PDF com RAM" : reportIncludesArinc ? "PDF com ARINC" : "Relatório PDF";
+  const actions = [
+    { label: "Resumo", hint: "Visão geral", icon: <BarChart3 size={18} />, onClick: onSummary },
+    { label: "Simular RAM", hint: "Disponibilidade", icon: <Activity size={18} />, onClick: onSimulate },
+    { label: "Otimizar BCO", hint: "Alocação ótima", icon: <Target size={18} />, onClick: onBco },
+    { label: "ARINC-IC", hint: "Metas por ativo", icon: <Grid2X2 size={18} />, onClick: onArincIC },
+    { label: "Custo ótimo", hint: "Manutenção", icon: <Wrench size={18} />, onClick: onMaintenanceCost },
+    { label: reportLabel, hint: "Exportar análise", icon: <FileDown size={18} />, onClick: onReport },
+  ];
+
   return (
-    <div className="canvas-toolbar" role="toolbar" aria-label="Ferramentas do RBD">
-      <label className="toolbar-time-control">
-        <span><Clock3 size={14} /> Tempo de análise <em>(h)</em></span>
-        <input
-          type="number"
-          min="0.001"
-          step="any"
-          value={analysisTime}
-          onChange={(event) => onAnalysisTimeChange(event.target.value)}
+    <div className="palette-list palette-analysis-list" role="toolbar" aria-label="Análises">
+      {actions.map(({ label, hint, icon, onClick }) => (
+        <PaletteEntry
+          key={label}
+          label={label}
+          hint={hint}
+          icon={icon}
+          onClick={onClick}
           disabled={isBusy}
-          placeholder="Ex.: 8760"
+          title={collapsed ? label : undefined}
+          aria-label={collapsed ? label : undefined}
         />
-      </label>
-      <div className="toolbar-actions" aria-label="Ações do sistema">
-        <div className="toolbar-action-group" role="group" aria-label="Análise">
-          <button type="button" onClick={onSummary} disabled={isBusy} title="Ver resumo"><BarChart3 size={16} /> Resumo</button>
-          <button type="button" onClick={onSimulate} disabled={isBusy} title="Simular disponibilidade RAM"><Activity size={16} /> Simular RAM</button>
-          <button type="button" onClick={onBco} disabled={isBusy}>Otimizar BCO</button>
-          <button type="button" onClick={onArincIC} disabled={isBusy} title="Alocar metas ARINC-IC">ARINC-IC</button>
-          <button type="button" onClick={onMaintenanceCost} disabled={isBusy} title="Calcular custo ótimo de substituição preventiva"><Wrench size={16} /> Custo ótimo</button>
-        </div>
-        <button type="button" className="toolbar-report" onClick={onReport} disabled={isBusy} title="Gerar relatório PDF"><FileDown size={16} /> {reportIncludesRam && reportIncludesArinc ? "PDF RAM + ARINC" : reportIncludesRam ? "PDF com RAM" : reportIncludesArinc ? "PDF com ARINC" : "Relatório PDF"}</button>
-      </div>
+      ))}
     </div>
   );
 }

@@ -50,6 +50,8 @@ import { nextSeriesInsertionSource, type RbdFlowNode, type RbdNodeData } from ".
 import { graphToGroupedFlow } from "../utils/graph-to-grouped-flow";
 import type { RbdCommand } from "../utils/rbd-command";
 
+const DEFAULT_PALETTE_WIDTH = 250;
+const MIN_PALETTE_WIDTH = 190;
 const DEFAULT_PROPERTIES_WIDTH = 280;
 const DEFAULT_CONSOLE_HEIGHT = 300;
 const MIN_PROPERTIES_WIDTH = 220;
@@ -100,18 +102,23 @@ function EditorContent() {
   const [bcoHours,setBcoHours] = useState<number | null>(null);
   const [analysisTime, setAnalysisTime] = useState("8760");
   const [canvasInterpretation, setCanvasInterpretation] = useState<"canvas" | "graph">("canvas");
-  const [isPaletteOpen, setIsPaletteOpen] = useState(true);
-  const [isPaletteVisible, setIsPaletteVisible] = useState(false);
+  const [isPaletteVisible, setIsPaletteVisible] = useState(true);
+  const [isPaletteOpen, setIsPaletteOpen] = useState(() => {
+    try { return window.localStorage.getItem("rbd-studio-palette-collapsed") !== "true"; }
+    catch { return true; }
+  });
   const [isRightPanelVisible, setIsRightPanelVisible] = useState(true);
   const [isRamDialogOpen, setIsRamDialogOpen] = useState(false);
   const [isArincDialogOpen, setIsArincDialogOpen] = useState(false);
   const [isMaintenanceDialogOpen, setIsMaintenanceDialogOpen] = useState(false);
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
+  const [paletteWidth, setPaletteWidth] = useState(() => readPaneSize("rbd-studio-palette-width", DEFAULT_PALETTE_WIDTH, MIN_PALETTE_WIDTH, 440));
   const [propertiesWidth, setPropertiesWidth] = useState(() => readPaneSize("rbd-studio-properties-width", DEFAULT_PROPERTIES_WIDTH, MIN_PROPERTIES_WIDTH, 560));
   const [consoleHeight, setConsoleHeight] = useState(() => readPaneSize("rbd-studio-console-height", DEFAULT_CONSOLE_HEIGHT, MIN_CONSOLE_HEIGHT, 600));
   const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  const maxPropertiesWidth = viewportSize.width <= 760 ? 560 : Math.max(MIN_PROPERTIES_WIDTH, Math.min(560, viewportSize.width - 400));
+  const maxPaletteWidth = viewportSize.width <= 760 ? 440 : Math.max(MIN_PALETTE_WIDTH, Math.min(440, viewportSize.width - (isRightPanelVisible ? propertiesWidth : 0) - 336));
+  const maxPropertiesWidth = viewportSize.width <= 760 ? 560 : Math.max(MIN_PROPERTIES_WIDTH, Math.min(560, viewportSize.width - (isPaletteVisible ? (isPaletteOpen ? Math.min(paletteWidth, maxPaletteWidth) : 68) : 0) - 336));
   const maxConsoleHeight = viewportSize.width <= 760 ? 600 : Math.max(MIN_CONSOLE_HEIGHT, Math.min(600, viewportSize.height - 64 - 240));
   const [saveSystemName, setSaveSystemName] = useState(system);
   const [lastRamParams, setLastRamParams] = useState<SimulationParams | null>(null);
@@ -1292,6 +1299,14 @@ function EditorContent() {
   }, []);
 
   useEffect(() => {
+    try { window.localStorage.setItem("rbd-studio-palette-collapsed", String(!isPaletteOpen)); } catch { /* Storage may be disabled. */ }
+  }, [isPaletteOpen]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem("rbd-studio-palette-width", String(paletteWidth)); } catch { /* Storage may be disabled. */ }
+  }, [paletteWidth]);
+
+  useEffect(() => {
     try { window.localStorage.setItem("rbd-studio-properties-width", String(propertiesWidth)); } catch { /* Storage may be disabled. */ }
   }, [propertiesWidth]);
 
@@ -1300,13 +1315,47 @@ function EditorContent() {
   }, [consoleHeight]);
 
   const paneStyle = {
+    "--studio-left-width": `${isPaletteVisible ? (isPaletteOpen ? Math.min(paletteWidth, maxPaletteWidth) : 68) : 0}px`,
+    "--studio-left-divider-width": `${isPaletteVisible && isPaletteOpen ? 8 : 0}px`,
     "--studio-right-width": `${isRightPanelVisible ? Math.min(propertiesWidth, maxPropertiesWidth) : 0}px`,
     "--studio-console-height": `${Math.min(consoleHeight, maxConsoleHeight)}px`,
   } as CSSProperties;
 
   return (
-    <main style={paneStyle} className={["editor-page", !isPaletteOpen && isPaletteVisible ? "palette-collapsed" : "", !isPaletteVisible ? "left-hidden" : "", !isRightPanelVisible ? "right-hidden" : "", isConsoleOpen ? "bottom-open" : ""].filter(Boolean).join(" ")}>
-      {isPaletteVisible && <Palette direct={direct} onCreate={handlePaletteCreate} onToggle={() => setIsPaletteOpen((current) => !current)} collapsed={!isPaletteOpen} disabled={isBusy || !system} />}
+    <main style={paneStyle} className={["editor-page", isPaletteVisible && !isPaletteOpen ? "palette-collapsed" : "", !isPaletteVisible ? "left-hidden" : "", !isRightPanelVisible ? "right-hidden" : "", isConsoleOpen ? "bottom-open" : ""].filter(Boolean).join(" ")}>
+      {isPaletteVisible && <Palette direct={direct} onCreate={handlePaletteCreate} disabled={isBusy || !system} collapsed={!isPaletteOpen} onToggle={() => setIsPaletteOpen((open) => !open)} analysisActions={
+        <CanvasToolbar
+          onBco={() => {
+            const hours = getAnalysisTime();
+            if (hours === null) return;
+            if (!canvasBlocks.length) {
+              setError("Inclua ativos antes de otimizar.");
+              return;
+            }
+            setBcoHours(hours);
+          }}
+          onSummary={handleSummary}
+          onSimulate={() => setIsRamDialogOpen(true)}
+          onArincIC={() => setIsArincDialogOpen(true)}
+          onMaintenanceCost={() => setIsMaintenanceDialogOpen(true)}
+          onReport={handleReport}
+          collapsed={!isPaletteOpen}
+          isBusy={isBusy}
+          reportIncludesRam={lastRamParams !== null}
+          reportIncludesArinc={lastArincParams !== null}
+        />
+      } />}
+      {isPaletteVisible && isPaletteOpen && <PaneResizeHandle
+        axis="vertical"
+        reverse
+        label="Redimensionar menu de análises"
+        controls="studio-analysis-panel"
+        value={Math.min(paletteWidth, maxPaletteWidth)}
+        min={MIN_PALETTE_WIDTH}
+        max={maxPaletteWidth}
+        defaultValue={DEFAULT_PALETTE_WIDTH}
+        onResize={setPaletteWidth}
+      />}
 
       <header className="editor-header studio-header">
         <div className="studio-identity">
@@ -1337,30 +1386,18 @@ function EditorContent() {
               <input type="number" min="0.001" step="any" value={analysisTime} onChange={(event) => setAnalysisTime(event.target.value)} disabled={isBusy} placeholder="8760" />
             </label>
             <button className="studio-calculate" type="button" onClick={handleCalc} disabled={isBusy}><Activity size={18} /> Calcular</button>
-            <details className="studio-more">
-              <summary>Mais análises</summary>
-              <CanvasToolbar
-                onBco={() => {
-                  const hours = getAnalysisTime();
-                  if (hours === null) return;
-                  if (!canvasBlocks.length) {
-                    setError("Inclua ativos antes de otimizar.");
-                    return;
-                  }
-                  setBcoHours(hours);
-                }}
-                onSummary={handleSummary}
-                onSimulate={() => setIsRamDialogOpen(true)}
-                onArincIC={() => setIsArincDialogOpen(true)}
-                onMaintenanceCost={() => setIsMaintenanceDialogOpen(true)}
-                onReport={handleReport}
-                analysisTime={analysisTime}
-                onAnalysisTimeChange={setAnalysisTime}
-                isBusy={isBusy}
-                reportIncludesRam={lastRamParams !== null}
-                reportIncludesArinc={lastArincParams !== null}
-              />
-            </details>
+            {direct && <button className="studio-organize" type="button" disabled={isBusy} onClick={() => {
+              const arranged = organize(nodes, edges);
+              setIsBusy(true);
+              void saveCanvas(system, { ...flowToCanvas(arranged, edges, reactFlow.getViewport(), canvasInterpretation), viewport: null })
+                .then(() => {
+                  setNodes(arranged);
+                  requestAnimationFrame(() => void reactFlow.fitView({ padding: 0.14, maxZoom: 1.3 }));
+                })
+                .catch((err) => setError(getErrorMessage(err)))
+                .finally(() => setIsBusy(false));
+            }}>Organizar</button>}
+
           </div>
         </div>
 
@@ -1431,17 +1468,6 @@ function EditorContent() {
         <section className="studio-summary" aria-label="Indicadores da missão">
           <div className="studio-summary-heading"><h2><Activity size={21} /> Indicadores da missão</h2>
             {direct && canSimplifyParallel && <button className="compact-button" type="button" disabled={isBusy} onClick={() => void handleSimplifyParallel()}>Simplificar ligações</button>}
-            {direct && <button className="compact-button" type="button" disabled={isBusy} onClick={()=>{
-              const arranged = organize(nodes, edges);
-              setIsBusy(true);
-              void saveCanvas(system, { ...flowToCanvas(arranged, edges, reactFlow.getViewport(), canvasInterpretation), viewport: null })
-                .then(() => {
-                  setNodes(arranged);
-                  requestAnimationFrame(() => void reactFlow.fitView({ padding: 0.14, maxZoom: 1.3 }));
-                })
-                .catch((err) => setError(getErrorMessage(err)))
-                .finally(() => setIsBusy(false));
-            }}>Organizar</button>}
             {!direct && diagramTopology && !isBusy && nodes.length > 0 && (
               <button type="button" className="compact-button" onClick={editDirectly}>Editar livremente</button>
             )}<span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>

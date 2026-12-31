@@ -137,9 +137,6 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
             <option value="reliability">Confiabilidade</option>
           </select>
         </label>
-        <p className="muted">{basis==="availability"
-          ? "A estimada pela intensidade atual de falhas e pelo MTTR. Sem reparo, A(t) = R(t)."
-          : "R(t) considera que os componentes que falham não retornam durante a missão."}</p>
       </>}
       <div className="results-tabs" role="tablist" aria-label="Resultados">
         <button
@@ -185,16 +182,14 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
                   <span>{metric.label}</span>
                   <strong>{formatPercent(metric.value)}</strong>
                   <small>{metric.caption} · meta 95,00%</small>
+                  {ci.level === .95 && <small className="system-score-interval">IC 95% · {availabilityBasis ? "A aprox." : "R(t)"} · {limits(availabilityBasis ? ci.availability : ci.R)}</small>}
                 </div>
                 <StatusBadge tone={currentTone} />
               </div>
 
-              {ci.level===.95 && <div className="fit-section">
-                <strong>IC 95% · {availabilityBasis?"A aprox.":"R(t)"} · {limits(availabilityBasis?ci.availability:ci.R)}</strong>
-                <small style={{display:"block"}}>Método delta · ajuste selecionado{availabilityBasis?" · MTTR fixo":""}</small>
-                {ci.small_sample===true && <small>Amostra pequena em pelo menos um ativo. Limites aproximados.</small>}
-                {!availabilityBasis && <p>F(t) · {formatPercent(numberValue(result.F))} · IC {limits(ci.F)}</p>}
-                {!availabilityBasis && series.length>1 && <LifeCurveChart title="Confiabilidade do sistema" subtitle="Sem restauração"
+              {ci.level===.95 && !availabilityBasis && <div className="fit-section">
+                <p>F(t) · {formatPercent(numberValue(result.F))} · IC {limits(ci.F)}</p>
+                {series.length>1 && <LifeCurveChart title="Confiabilidade do sistema" subtitle="Sem restauração"
                   points={series.map(p=>({time:Number(p[0]),reliability:Number(p[1]),hazard:null}))}
                   bands={series.map(p=>numberArray(p[2]))} field="reliability" missionTime={t}/>}
               </div>}
