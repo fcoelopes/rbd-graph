@@ -59,7 +59,7 @@ type RamAvailabilityCurve = {
 };
 
 export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
-  const { lastType, lastSystem, lastResult } = useResultsStore();
+  const { lastType, lastSystem, lastResult, basis, setBasis } = useResultsStore();
   const belongsToCurrentSystem = lastSystem === system;
   const visibleResult = belongsToCurrentSystem ? lastResult : null;
   const result = asRecord(visibleResult);
@@ -106,8 +106,11 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
 
   const systemName = stringValue(result.system, "Sistema");
   const t = numberValue(result.t);
-  const metric = systemMetric(result);
-  const components = componentMetrics(result);
+  const paired = !isRamResult && numberValue(result.availability) !== null && numberValue(result.R) !== null;
+  const metric = paired && basis === "reliability"
+    ? {label:"Confiabilidade", caption:"R(t) sem restauração", value:numberValue(result.R)}
+    : systemMetric(result);
+  const components = componentMetrics(result, basis);
   const worstComponent = components[0] ?? null;
   const currentTone = toneFor(metric.value);
   const gap = metric.value !== null ? metric.value - 0.95 : null;
@@ -122,6 +125,18 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
         {t !== null ? <span className="time-pill">t = {formatHours(t)}</span> : null}
       </div>
 
+      {paired && <>
+        <label className="ranking-title">Base dos cartões e da criticidade
+          <select aria-label="Base de criticidade" value={basis}
+            onChange={e=>setBasis(e.target.value==="reliability"?"reliability":"availability")}>
+            <option value="availability">Disponibilidade</option>
+            <option value="reliability">Confiabilidade</option>
+          </select>
+        </label>
+        <p className="muted">{basis==="availability"
+          ? "A estimada pela intensidade atual de falhas e pelo MTTR. Sem reparo, A(t) = R(t)."
+          : "R(t) considera que os componentes que falham não retornam durante a missão."}</p>
+      </>}
       <div className="results-tabs" role="tablist" aria-label="Resultados">
         <button
           type="button"
@@ -173,7 +188,7 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
               <div className="result-summary-grid">
                 <SummaryTile label="Gap da meta" value={formatPercentPoints(gap)} />
                 <SummaryTile label="Componentes" value={formatCount(components.length)} />
-                <SummaryTile label="Pior componente" value={worstComponent?.name ?? "-"} />
+                <SummaryTile label="Maior criticidade" value={worstComponent?.name ?? "-"} />
                 <SummaryTile label="Status" value={statusLabel(currentTone)} />
               </div>
             </>
@@ -518,6 +533,7 @@ function ComponentCompactRow({
       </div>
       <div className="component-row-metric">
         <strong>{component.label} {formatPercent(component.value)}</strong>
+        {component.ib!==null && <small>IB {formatNumber(component.ib)}</small>}
         <small>CI {formatNumber(component.ci)}</small>
         <button type="button" onClick={onOpenLife} disabled={!hasFit}>Life Data</button>
       </div>
@@ -683,7 +699,7 @@ function systemMetric(result: Record<string, unknown>) {
     0;
 
   if (metricType === "availability" || numberValue(result.availability) !== null || numberValue(result.A_mean) !== null) {
-    return { label: "Disponibilidade", caption: "A(t)", value };
+    return { label: "Disponibilidade estimada", caption: "A aprox.", value: numberValue(result.availability) ?? value };
   }
 
   return { label: "Confiabilidade", caption: "R(t)", value };
@@ -716,7 +732,9 @@ function formatPercentPoints(value: number | null) {
   return `${sign}${(value * 100).toFixed(2).replace(".", ",")} p.p.`;
 }
 
-export function componentMetrics(result: Record<string, unknown>) {
+export function componentMetrics(result: Record<string, unknown>, basis = "availability") {
+  const availability = numberValue(result.availability)!==null &&
+    (basis==="availability" || numberValue(result.R)===null);
   const simulationBlocks = asArray(result.blocks)
     .map((item) => simulationBlockMetric(asRecord(item)))
     .filter(Boolean) as ComponentMetric[];
@@ -725,8 +743,8 @@ export function componentMetrics(result: Record<string, unknown>) {
   }
 
   const calcBlocks = [
-    ...asArray(result.blocks_nr).map((item) => calcBlockMetric(asRecord(item), false)),
-    ...asArray(result.blocks_r).map((item) => calcBlockMetric(asRecord(item), true)),
+    ...asArray(result.blocks_nr).map((item) => calcBlockMetric(asRecord(item), false, availability)),
+    ...asArray(result.blocks_r).map((item) => calcBlockMetric(asRecord(item), true, availability)),
   ].filter(Boolean) as ComponentMetric[];
 
   if (calcBlocks.length > 0) {
@@ -884,31 +902,32 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
     ],
     summary: [
       { label: "Tendencia", value: stringValue(metrics.trend, "-") },
-      { label: "MTTF atual", value: formatHours(numberValue(metrics.mttf_at_t)) },
+      { label: "1/ρ atual", value: formatHours(numberValue(metrics.mttf_at_t)) },
       { label: "Intensidade t", value: formatNumber(numberValue(metrics.intensity_at_t)) },
       { label: "Falhas esp.", value: formatNumber(numberValue(metrics.expected_failures)) },
       { label: "MTTR", value: formatHours(numberValue(metrics.mttr)) },
       { label: "Reparo", value: repairDist },
-      { label: "A(t)", value: formatPercent(numberValue(metrics.availability)) },
+      { label: "A estimada", value: formatPercent(numberValue(metrics.availability)) },
     ],
     alternatives: [],
     warning: null,
   };
 }
 
-function calcBlockMetric(block: Record<string, unknown>, repairable: boolean): ComponentMetric | null {
+function calcBlockMetric(block: Record<string, unknown>, repairable: boolean, availability: boolean): ComponentMetric | null {
   const metrics = asRecord(block.metrics);
   const name = stringValue(block.name, "");
   if (!name) return null;
 
-  const value = repairable
+  const pair = asRecord(availability ? metrics.availability_importance : metrics.reliability_importance);
+  const value = repairable && availability
     ? numberValue(metrics.availability) ?? numberValue(block.R_t) ?? 0
     : numberValue(block.R_t) ?? 0;
   const mttf = repairable ? numberValue(metrics.mttf_at_t) : numberValue(metrics.mttf);
   const mttr = numberValue(metrics.mttr);
   const beta = numberValue(metrics.beta);
   const detail = repairable
-    ? `MTTF ${formatHours(mttf)} · MTTR ${formatHours(mttr)}${beta !== null ? ` · beta ${formatNumber(beta)}` : ""}`
+    ? `1/ρ ${formatHours(mttf)} · MTTR ${formatHours(mttr)}${beta !== null ? ` · beta ${formatNumber(beta)}` : ""}`
     : `MTTF ${formatHours(mttf)} · ${stringValue(block.dist, "-")}`;
 
   return {
@@ -916,10 +935,10 @@ function calcBlockMetric(block: Record<string, unknown>, repairable: boolean): C
     modelType: stringValue(block.model_type, "-"),
     process: processLabel(block),
     value,
-    label: repairable ? "A" : "R",
+    label: availability ? "A" : "R",
     detail,
-    ib: numberValue(metrics.birnbaum_importance),
-    ci: numberValue(metrics.criticality_importance),
+    ib: numberValue(pair.birnbaum) ?? numberValue(metrics.birnbaum_importance),
+    ci: numberValue(pair.criticality) ?? numberValue(metrics.criticality_importance),
   };
 }
 

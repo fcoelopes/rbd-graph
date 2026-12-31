@@ -143,7 +143,11 @@ function EditorContent() {
   const canvasBlocks = nodes
     .filter((node) => node.data.entityType === "block")
     .map((node) => node.data.raw as Block);
-  const missionMetric = readMissionMetric(lastSystem === system ? lastResult : null);
+  const report = lastSystem === system && lastResult && typeof lastResult === "object"
+    ? lastResult as Record<string, unknown> : null;
+  const missionMetric = readMissionMetric(report);
+  const availability = typeof report?.availability === "number" ? report.availability : null;
+  const meanAvailability = typeof report?.A_mean === "number";
 
   const direct = nodes.some(n => n.type === "terminal");
   const [diagramTopology, setDiagramTopology] = useState<SystemTopology | null>(null);
@@ -1422,8 +1426,8 @@ function EditorContent() {
             <Controls />
           </ReactFlow>
         </div>
-        <section className="studio-summary" aria-label="Confiabilidade da missão">
-          <div className="studio-summary-heading"><h2><Activity size={21} /> Confiabilidade da missão</h2>
+        <section className="studio-summary" aria-label="Indicadores da missão">
+          <div className="studio-summary-heading"><h2><Activity size={21} /> Indicadores da missão</h2>
             {direct && canSimplifyParallel && <button className="compact-button" type="button" disabled={isBusy} onClick={() => void handleSimplifyParallel()}>Simplificar ligações</button>}
             {direct && <button className="compact-button" type="button" disabled={isBusy} onClick={()=>{
               const arranged = organize(nodes, edges);
@@ -1440,9 +1444,10 @@ function EditorContent() {
               <button type="button" className="compact-button" onClick={editDirectly}>Editar livremente</button>
             )}<span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
           <div className="studio-summary-metrics">
-            <div><span>Referência da missão</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
+            <div><span>{meanAvailability?"Disponibilidade média":availability!==null?"R sem restauração":"Referência da missão"}</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
             <div><span>Missão</span><strong>{positiveNumber(analysisTime) ? formatHours(positiveNumber(analysisTime)!) : "—"}</strong></div>
-            <div><span>Blocos</span><strong>{canvasBlocks.length}</strong></div>
+            {availability!==null?<div><span>Disponibilidade estimada</span><strong>{formatMissionPercent(availability)}</strong></div>:
+            <div><span>Blocos</span><strong>{canvasBlocks.length}</strong></div>}
             <div><span>Resultado</span><strong>{missionMetric === null ? "Calcule para visualizar" : "Atualizado"}</strong></div>
           </div>
         </section>
@@ -1951,7 +1956,9 @@ function readMissionMetric(value: unknown): number | null {
   const result = value as Record<string, unknown>;
   const metrics = result.metrics && typeof result.metrics === "object" && !Array.isArray(result.metrics)
     ? result.metrics as Record<string, unknown> : {};
-  for (const candidate of [result.R_sistema, result.A_mean, result.availability, result.R, metrics.value]) {
+  if (typeof result.availability==="number" && typeof result.A_mean!=="number")
+    return typeof result.R==="number" ? result.R : null;
+  for (const candidate of [result.A_mean, result.R_sistema, result.R, metrics.value]) {
     if (typeof candidate === "number" && Number.isFinite(candidate)) return candidate;
   }
   return null;

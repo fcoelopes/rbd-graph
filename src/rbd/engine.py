@@ -14,7 +14,7 @@ from scipy.optimize import brentq, minimize
 
 from rbd.ad_bootstrap import diagnose
 from rbd.models import (
-    AICcEntry, ARINCAllocationResult, ARINCICBlockResult,
+    ImportancePair, AICcEntry, ARINCAllocationResult, ARINCICBlockResult,
     ARINCICResponse, ARINCResponse, BlockAllocationResult,
     BlockCalcResult, BlockImportanceCurve, BlockMetrics,
     BlockRGAResult, BlockSummary, CalcResponse, CrowAMSAA,
@@ -684,15 +684,39 @@ def calc(
             ))
         return points
 
-    def non_repairable_results(R_sys: float, F_sys: float) -> list[BlockCalcResult]:
+    # Same basis for every leaf within a ranking. For an independent
+    # tree, Birnbaum is the exact difference between forcing up and down.
+    def importance(leaf, availability, system_probability):
+        def conditional(node, forced):
+            if node is leaf:
+                return forced
+            if isinstance(node, GateNode):
+                return node._combine([conditional(child, forced) for child in node.children])
+            if availability and isinstance(node, RepairableBlockNode):
+                return node.availability
+            return node.R(t)
+
+        ib = conditional(root, 1.) - conditional(root, 0.)
+        value = leaf.availability if availability and isinstance(leaf, RepairableBlockNode) else leaf.R(t)
+        ci = ib * (1 - value) / (1 - system_probability) if system_probability < 1 else 0.
+        return ImportancePair(birnbaum=ib, criticality=ci)
+
+    R_sys = root.R(t)
+    A_sys = root.A(t) if all_r else None
+
+    def indices(leaf):
+        rel = importance(leaf, False, R_sys)
+        avail = importance(leaf, True, A_sys) if A_sys is not None else None
+        primary = avail or rel
+        return dict(reliability_importance=rel, availability_importance=avail,
+                    birnbaum_importance=primary.birnbaum, criticality_importance=primary.criticality)
+
+    def non_repairable_results() -> list[BlockCalcResult]:
         parent_map = _block_parent_map(root)
         results = []
         for b in all_nr:
             def R_b(t_, _b=b):
                 return _b.R(t_)
-            ib = _birnbaum(root, b, t)
-            F_i = 1.0 - b.R(t)
-            ci = (ib * F_i / F_sys) if F_sys > 0 else 0.0
             gate_parent = parent_map.get(b.name)
             R_equip = gate_parent.R(t) if gate_parent else R_sys
             observations = [*b.ttf, *b.suspended]
@@ -726,8 +750,8 @@ def calc(
                 life_curve=life_curve(horizon, R_b, block_hazard),
                 metrics=BlockMetrics(
                     mttf=_mttf(R_b), bx_life=_bx_life(R_b, bx), bx=bx,
-                    hazard_t=_hazard(R_b, t), birnbaum_importance=ib,
-                    criticality_importance=ci, R_equipamento=R_equip,
+                    hazard_t=_hazard(R_b, t), **indices(b),
+                    R_equipamento=R_equip,
                     R_sistema=R_sys, custo_pmm=b.custo_pmm,
                     custo_falha_esperado=(1.0 - b.R(t)) * b.custo_pmm if b.custo_pmm else None,
                 ),
@@ -735,16 +759,13 @@ def calc(
             ))
         return sorted(results, key=lambda item: item.metrics.criticality_importance, reverse=True)
 
-    def repairable_results(A_sys: float, U_sys: float, mixed_time: float | None = None) -> list[BlockRGAResult]:
+    def repairable_results() -> list[BlockRGAResult]:
         results = []
         for b in all_r:
-            ib = _birnbaum_avail(root, b, mixed_time)
-            U_i = 1.0 - b.availability
-            ci = (ib * U_i / U_sys) if U_sys > 0 else 0.0
             t_op = sum(b.ttf)
             horizon = max(2 * t, 1.25 * t_op, 1.0)
             results.append(BlockRGAResult(
-                name=b.name, model_type=b.model_type,
+                R_t=b.R(t), name=b.name, model_type=b.model_type,
                 failure_process=b.failure_process, repair_process=b.repair_process,
                 model=str(b.model),
                 repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
@@ -757,17 +778,15 @@ def calc(
                     mttf_at_t=b.model.mttf_at(t_op), intensity_at_t=b.model.intensity(t_op),
                     expected_failures=b.model.expected_failures(t_op), mttr=b.mttr,
                     mttr_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
-                    availability=b.availability, birnbaum_importance=ib,
-                    criticality_importance=ci,
+                    availability=b.availability, **indices(b),
                 ),
             ))
         return sorted(results, key=lambda item: item.metrics.criticality_importance, reverse=True)
 
     # ── Sistema não reparável ─────────────────────────────────────────────
     if not all_r:
-        R_sys = root.R(t)
         F_sys = 1.0 - R_sys
-        block_results = non_repairable_results(R_sys, F_sys)
+        block_results = non_repairable_results()
 
         def R_sys_func(t_):
             return root.R(t_)
@@ -787,36 +806,14 @@ def calc(
         response._prior_updates = _collect_prior_updates(all_nr)
         return response
 
-    # ── Sistema misto: R de missão + disponibilidade estrutural ──────────
-    if all_nr and all_r:
-        R_sys = root.R(t)
-        F_sys = 1.0 - R_sys
-        A_sys = root.A(t)
-        U_sys = 1.0 - A_sys
-        response = CalcResponse(
-            system=system_name, t=t,
-            R=R_sys, F=F_sys, availability=A_sys,
-            blocks_nr=non_repairable_results(R_sys, F_sys),
-            blocks_r=repairable_results(A_sys, U_sys, t),
-            metrics=SystemMetrics(metric_type="availability", value=A_sys, availability=A_sys),
-            curve=[(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None,
-        )
-        response._prior_updates = _collect_prior_updates(all_nr)
-        return response
-
-    # ── Sistema reparável ─────────────────────────────────────────────────
-    A_sys = root.A()
-    U_sys = 1.0 - A_sys
-
-    rga_results = repairable_results(A_sys, U_sys)
-
+    # Mixed and repairable systems expose both outcomes. The availability
+    # proxy freezes Crow intensity at the observed age, not at mission end.
     response = CalcResponse(
-        system=system_name, t=t,
-        availability=A_sys,
-        blocks_r=rga_results,
-        metrics=SystemMetrics(
-            metric_type="availability", value=A_sys, availability=A_sys,
-        ),
+        system=system_name, t=t, R=R_sys, F=1-R_sys, availability=A_sys,
+        blocks_nr=non_repairable_results(), blocks_r=repairable_results(),
+        metrics=SystemMetrics(metric_type="availability", value=A_sys, availability=A_sys,
+                              availability_method="current_intensity_proxy"),
+        curve=[(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None,
     )
     response._prior_updates = _collect_prior_updates(all_nr)
     return response

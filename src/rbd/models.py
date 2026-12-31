@@ -218,7 +218,7 @@ class CrowAMSAA:
         return self.lambda_ * (t ** self.beta)
 
     def mttf_at(self, t: float) -> float:
-        """MTTF condicional em t: 1/ρ(t)"""
+        """Inverso da intensidade atual, não a média até a próxima falha"""
         rho = self.intensity(t)
         return 1.0 / rho if rho > 0 else float("inf")
 
@@ -722,7 +722,18 @@ class AICcEntry(BaseModel):
 
 # ── Resultado por bloco não reparável ────────────────────────────────────────
 
-class BlockMetrics(BaseModel):
+class ImportancePair(BaseModel):
+    birnbaum: float
+    criticality: float
+
+
+class AnalyticalImportance(BaseModel):
+    # Legacy scalar fields follow the primary system metric.
+    reliability_importance: ImportancePair | None = None
+    availability_importance: ImportancePair | None = None
+
+
+class BlockMetrics(AnalyticalImportance):
     mttf:                    float
     bx_life:                 float
     bx:                      float
@@ -778,7 +789,7 @@ class RepairDistribution:
 
 # ── Resultado por bloco reparável ─────────────────────────────────────────────
 
-class RGAMetrics(BaseModel):
+class RGAMetrics(AnalyticalImportance):
     lambda_:                 float
     beta:                    float
     trend:                   str
@@ -793,6 +804,7 @@ class RGAMetrics(BaseModel):
 
 
 class BlockRGAResult(BaseModel):
+    R_t: float | None = None
     name:         str
     model_type:   BlockModelType = "repairable_crow"
     failure_process: FailureProcess = "crow_amsaa"
@@ -816,6 +828,7 @@ class BlockRGAResult(BaseModel):
 # ── Métricas do sistema ───────────────────────────────────────────────────────
 
 class SystemMetrics(BaseModel):
+    availability_method: Literal["current_intensity_proxy"] | None = None
     metric_type: Literal["reliability", "availability"]
     value:       float   # R(t) ou A conforme metric_type
     mttf:        float | None = None
@@ -831,7 +844,7 @@ class CalcResponse(BaseModel):
 
     system:             str
     t:                  float
-    R:                  float | None = None   # None se sistema for reparável
+    R:                  float | None = None   # missão sem restauração
     F:                  float | None = None
     availability:       float | None = None   # None se sistema for não reparável
     blocks_nr:          list[BlockCalcResult] = []   # não reparáveis
@@ -870,6 +883,7 @@ class ComponentCriteria(BaseModel):
 
 
 class CriteriaResponse(BaseModel):
+    importance_basis: Literal["reliability", "availability"] = "reliability"
     system:     str
     t:          float
     bx:         float

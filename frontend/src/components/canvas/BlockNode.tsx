@@ -7,11 +7,11 @@ import { componentMetrics, formatPercent, statusLabel, toneFor } from "../panels
 
 export function BlockNode({ data, selected }: NodeProps<RbdFlowNode>) {
   const block = data.entityType === "block" ? (data.raw as Block) : null;
-  const { lastResult, lastSystem } = useResultsStore();
+  const { lastResult, lastSystem, basis } = useResultsStore();
   const result = lastSystem === block?.system && lastResult && typeof lastResult === "object" && !Array.isArray(lastResult)
     ? lastResult as Record<string, unknown>
     : null;
-  const metric = block && result ? componentMetrics(result).find((item) => item.name === block.name) : null;
+  const metric = block && result ? componentMetrics(result, basis).find((item) => item.name === block.name) : null;
   const tone = toneFor(metric?.value ?? null);
   const detail = metric?.detail ?? (block?.ttf.length ? `${block.ttf.length} registros TTF` : "TTF pendente");
 
