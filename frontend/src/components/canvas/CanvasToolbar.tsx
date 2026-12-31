@@ -30,7 +30,7 @@ export function CanvasToolbar({
   const actions = [
     { label: "Resumo", hint: "Visão geral", icon: <BarChart3 size={18} />, onClick: onSummary },
     { label: "Simular RAM", hint: "Disponibilidade", icon: <Activity size={18} />, onClick: onSimulate },
-    { label: "Otimizar BCO", hint: "Alocação ótima", icon: <Target size={18} />, onClick: onBco },
+    { label: "Otimizar", hint: "Alocação ótima", icon: <Target size={18} />, onClick: onBco },
     { label: "ARINC-IC", hint: "Metas por ativo", icon: <Grid2X2 size={18} />, onClick: onArincIC },
     { label: "Custo ótimo", hint: "Manutenção", icon: <Wrench size={18} />, onClick: onMaintenanceCost },
     { label: reportLabel, hint: "Exportar análise", icon: <FileDown size={18} />, onClick: onReport },
