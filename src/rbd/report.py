@@ -163,9 +163,12 @@ def _maintenance_cost_chart(data: dict, max_width: float):
     fig, ax = plt.subplots(figsize=(7.2, 3.8))
     ax.plot([point["interval"] for point in points], [point["cost_rate"] for point in points],
             color="#1e3a5f", linewidth=2.4)
-    ax.scatter([data["optimal_interval"]], [data["minimum_cost_rate"]],
-               color="#d4920a", s=50, zorder=5, label="Melhor intervalo no horizonte")
-    ax.axvline(data["optimal_interval"], color="#d4920a", linestyle="--", linewidth=1)
+    ax.axhline(data["run_to_failure_rate"], color="#0f766e", linestyle="--",
+               linewidth=1.5, label="Operar até a falha")
+    if data["optimal_interval"] is not None:
+        ax.scatter([data["optimal_interval"]], [data["minimum_cost_rate"]],
+                   color="#d4920a", s=50, zorder=5, label="Troca preventiva ótima")
+        ax.axvline(data["optimal_interval"], color="#d4920a", linestyle="--", linewidth=1)
     ax.set_title("Custo esperado de manutenção por hora", fontsize=11, fontweight="bold")
     ax.set_xlabel("Intervalo preventivo (h)", fontsize=9)
     ax.set_ylabel("Custo / h (escala log)", fontsize=9)
@@ -1241,9 +1244,11 @@ def generate_report_pdf(
         rows = [
             ["Custo PMM / preventivo (Cp)", f"{cost_data['preventive_cost']:,.2f}"],
             ["Custo corretivo (Cf)", f"{cost_data['corrective_cost']:,.2f}"],
-            ["Horizonte de busca", f"{cost_data['max_interval']:,.2f} h"],
-            ["Melhor intervalo no horizonte", f"{cost_data['optimal_interval']:,.2f} h"],
-            ["Custo esperado mínimo", f"{cost_data['minimum_cost_rate']:,.4f} / h"],
+            ["Política recomendada", "Operar até a falha" if cost_data["optimal_interval"] is None
+             else f"Trocar em {cost_data['optimal_interval']:.3f} h"],
+            ["Operar até a falha", f"{cost_data['run_to_failure_rate']:.8g} / h"],
+            ["Custo mínimo de longo prazo", f"{cost_data['minimum_cost_rate']:.8g} / h"],
+            ["Economia estimada", f"{cost_data['savings_percent']:.2f}%"],
         ]
         table = Table(rows, colWidths=[7*cm, CONTENT_W-7*cm])
         table.setStyle(TableStyle([
@@ -1261,12 +1266,6 @@ def generate_report_pdf(
             story.append(chart)
         story.append(Spacer(1, 0.3*cm))
         story.append(Paragraph(xml_escape(cost_data["method_note"]), s["note"]))
-        if cost_data["at_horizon_limit"]:
-            story.append(Paragraph(
-                "O melhor ponto está no limite do horizonte: amplie a busca antes de definir uma política.",
-                s["note"],
-            ))
-
     # ── Constrói ──────────────────────────────────────────────────────────────
     doc.build(story)
     return buf.getvalue()

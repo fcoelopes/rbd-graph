@@ -875,7 +875,7 @@ function EditorContent() {
 
   async function handleMaintenanceCost(params: MaintenanceCostParams) {
     setIsMaintenanceDialogOpen(false);
-    const completed = await runAnalysis("maintenance-cost", params.max_interval, () => runMaintenanceCost(system, params));
+    const completed = await runAnalysis("maintenance-cost", null, () => runMaintenanceCost(system, params));
     if (completed) {
       setLastMaintenanceParams(params);
       setSelectedNode(null);
@@ -1144,7 +1144,7 @@ function EditorContent() {
     return value;
   }
 
-  async function runAnalysis(type: string, t: number, action: () => Promise<unknown>) {
+  async function runAnalysis(type: string, t: number | null, action: () => Promise<unknown>) {
     const generation = analysisGenerationRef.current;
     setError("");
     setIsBusy(true);
@@ -1153,7 +1153,7 @@ function EditorContent() {
       const result = await action();
       if (generation !== analysisGenerationRef.current) return false;
       setResult(type, system, result);
-      setStatus(`${type} executado em t=${formatHours(t)}.`);
+      setStatus(t === null ? "Custo de longo prazo calculado." : `${type} executado em t=${formatHours(t)}.`);
       return true;
     } catch (err) {
       if (generation === analysisGenerationRef.current) setError(getErrorMessage(err));
@@ -1538,7 +1538,6 @@ function EditorContent() {
         blocks={canvasBlocks}
         defaults={{
           block: (selectedBlock && !selectedBlock.model_type.startsWith("repairable") ? selectedBlock.name : "") || lastMaintenanceParams?.block || canvasBlocks.find((item) => !item.model_type.startsWith("repairable"))?.name || "",
-          max_interval: lastMaintenanceParams?.max_interval || positiveNumber(analysisTime) || 8760,
         }}
         disabled={isBusy}
         onClose={() => setIsMaintenanceDialogOpen(false)}
