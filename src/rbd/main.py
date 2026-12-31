@@ -1284,8 +1284,12 @@ def calc(
                 "mttf":                    b.metrics.mttf,
                 "bx_life":                 b.metrics.bx_life,
                 "hazard_t":                b.metrics.hazard_t,
-                "birnbaum_importance":     b.metrics.reliability_importance.birnbaum,
-                "criticality_importance":  b.metrics.reliability_importance.criticality,
+                "birnbaum_importance":     (b.metrics.reliability_importance.birnbaum
+                                             if b.metrics.reliability_importance is not None
+                                             else b.metrics.birnbaum_importance),
+                "criticality_importance":  (b.metrics.reliability_importance.criticality
+                                             if b.metrics.reliability_importance is not None
+                                             else b.metrics.criticality_importance),
                 "beta_crow":               None,
                 "dist":                    b.dist,
                 "ad_warn":                 b.ad_warn,
@@ -1303,8 +1307,12 @@ def calc(
                 "mttf":                    b.metrics.mttf_at_t,
                 "bx_life":                 None,
                 "hazard_t":                b.metrics.intensity_at_t,
-                "birnbaum_importance":     b.metrics.reliability_importance.birnbaum,
-                "criticality_importance":  b.metrics.reliability_importance.criticality,
+                "birnbaum_importance":     (b.metrics.reliability_importance.birnbaum
+                                             if b.metrics.reliability_importance is not None
+                                             else b.metrics.birnbaum_importance),
+                "criticality_importance":  (b.metrics.reliability_importance.criticality
+                                             if b.metrics.reliability_importance is not None
+                                             else b.metrics.criticality_importance),
                 "beta_crow":               b.metrics.beta,
                 "dist":                    b.model,
                 "ad_warn":                 False,
