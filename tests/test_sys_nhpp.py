@@ -129,3 +129,70 @@ def test_homogeneous_metric_contract(monkeypatch, repairable):
         assert out.availability is None
         assert out.metrics.value == out.R
         assert row.metrics.availability_importance is None
+
+
+def test_sys_nhpp_transient(monkeypatch):
+    """2/3 with minimal repairs. Independent interval-overlap reference in docs."""
+    monkeypatch.setattr(engine.BlockNode, "fit", weibull)
+    canvas, blocks, gates = fixture()
+    for block in blocks[:2]:
+        block.update(repair_policy="minimal_repair", repair_effectiveness_q=1.)
+    raw = compile_canvas(canvas, blocks, gates)
+    monkeypatch.setenv("AUTH_REQUIRED", "false")
+    monkeypatch.setattr(main, "_load_graph_or_400", lambda s: raw)
+    monkeypatch.setattr(main.db, "get_canvas", lambda s: canvas)
+    response = TestClient(main.app).get("/systems/SYS_NHPP/simulate", params=dict(
+        T_missao=240, n_sim=6000, n_points=24, n_workers=1, seed=42, confidence=.95))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    a, b, c = data["blocks"]
+    assert [a["name"], b["name"], c["name"]] == list("abc")
+    assert a["initial_operating_age"] == pytest.approx(sum(blocks[0]["ttf"]))
+    assert b["initial_operating_age"] == pytest.approx(sum(blocks[1]["ttf"]))
+    assert c["enf"] <= 1 and c["availability_curve"][-1] < .003
+    assert data["availability_final"] == pytest.approx(.798, abs=.025)
+    assert data["mission_success"] == pytest.approx(.0314, abs=.011)
+    assert data["mission_success"] == pytest.approx(data["uninterrupted_runs"]/6000, abs=1e-6)
+    assert data["A_mean"] > data["availability_final"] + .06
+    assert data["ENF_system"] == pytest.approx(sum(i["system_stops"] for i in data["blocks"]), abs=.0001)
+    assert data["ENF_system"] < data["enf_individual"]
+    assert data["R_mean"] == sorted(data["R_mean"], reverse=True)
+    for j,(up,success) in enumerate(zip(data["A_mean_curve"],data["R_mean"])):
+        assert success <= up
+        assert up == pytest.approx(vote(*(i["availability_curve"][j] for i in data["blocks"])), abs=.02)
+        for key,v,suffix in [("A",up,"_curve"),("R",success,"")]:
+            assert data[key+"_p_lo"+suffix][j] <= v <= data[key+"_p_hi"+suffix][j]
+
+
+def test_recovery_between_checkpoints(monkeypatch):
+    from rbd import engine_sim as sim
+    # Failure at 2 h and recovery at 3 h are both invisible at 5 h and 10 h.
+    waits = iter([2., 20.])
+    ages = []
+    def wait(age, *args):
+        ages.append(age)
+        return next(waits)
+    monkeypatch.setattr(sim, "_crow_wait", wait)
+    spec = sim._BlockSpec(name="x", repairable=True, failure_process="crow_amsaa",
+                          repair_process="fixed_mttr", repair_mean=1., initial_age=30.,
+                          repair_policy="minimal_repair", repair_effectiveness_q=1.)
+    raw = dict(root_gate={"name":"g"}, gates={"g":dict(type="series",
+               children=[dict(name="x",kind="block")])})
+    out = sim._run_chunk((1,[spec],raw,["x"],10.,[5.,10.],42))
+    assert ages == [30.,32.]
+    assert out["avail"].all() and out["sys_fail"].all()
+    assert out["uptime"][0] == 9 and out["stop_counts"][0] == 1
+
+
+def test_crow_beta_one_against_two_state_solution():
+    from rbd.engine_sim import _BlockSpec, _run_chunk
+    spec = _BlockSpec(name="x", repairable=True, failure_process="crow_amsaa",
+                      repair_process="fitted_ttr", repair_mean=10, initial_age=300,
+                      crow_beta=1., crow_lambda=.1, repair_policy="minimal_repair")
+    raw = dict(root_gate={"name":"g"}, gates={"g":dict(type="series",
+               children=[dict(name="x",kind="block")])})
+    times = [1.,5.,10.,20.]
+    out = _run_chunk((15000,[spec],raw,["x"],20.,times,87))
+    for j,t in enumerate(times):
+        assert out["avail"][:,j].mean() == pytest.approx(.5+.5*exp(-.2*t),abs=.015)
+        assert 1-out["sys_fail"][:,j].mean() == pytest.approx(exp(-.1*t),abs=.015)

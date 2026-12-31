@@ -385,6 +385,7 @@ class _BlockSpec:
     dist_params: dict | None = None
     mode_dists:  list[dict] | None = None
     # Reparável
+    initial_age: float = 0.0
     crow_beta:   float | None = None
     crow_lambda: float | None = None
     # Reparo
@@ -577,6 +578,7 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
             repair_process  = repair_process,
             repair_policy   = getattr(b, "repair_policy", "perfect_repair"),
             repair_effectiveness_q = getattr(b, "repair_effectiveness_q", 0.0),
+            initial_age = float(sum(b.ttf)),
             crow_beta   = b.model.beta,
             crow_lambda = b.model.lambda_,
             repair_dist_type   = rd_type,
@@ -588,6 +590,22 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
     return specs
 
 
+def _crow_wait(age, beta, lam, rng):
+    """Invert M(age + wait) - M(age) = Exp(1) on operating time."""
+    increment = rng.exponential()
+    if age == 0:
+        return (increment / lam) ** (1 / beta)
+    return age * math.expm1(math.log1p(increment / (lam * age**beta)) / beta)
+
+
+def _wilson(prob, n, confidence):
+    z = _scipy_norm.ppf((1 + confidence) / 2)
+    d = 1 + z*z/n
+    center = (prob + z*z/(2*n))/d
+    half = z*np.sqrt(prob*(1-prob)/n + z*z/(4*n*n))/d
+    return np.clip(center-half, 0, 1), np.clip(center+half, 0, 1)
+
+
 def _run_chunk(args: tuple) -> dict:
     """
     Worker stateless — executa n_chunk iterações do MCS.
@@ -596,7 +614,7 @@ def _run_chunk(args: tuple) -> dict:
     Retorna arrays para agregação posterior:
         uptime_total    : (n_chunk,)  — tempo total de operação por iteração
         system_failed   : (n_chunk, n_points) — True se sistema falhou antes do checkpoint
-        availability    : (n_chunk, n_points) — uptime_acumulado/t em cada checkpoint
+        availability    : (n_chunk, n_points) — estado operacional em cada checkpoint
         enf_per_block   : (n_chunk, n_blocks) — número de falhas por bloco
         repair_times_all: list de todos os TTRs observados (para M(t))
         n_blocks        : int
@@ -646,7 +664,10 @@ def _run_chunk(args: tuple) -> dict:
     # Arrays de resultado
     uptime_arr   = np.zeros(n_chunk)
     sys_fail_arr = np.zeros((n_chunk, n_points), dtype=bool)
-    avail_arr    = np.zeros((n_chunk, n_points))
+    avail_arr    = np.zeros((n_chunk, n_points), dtype=bool)
+    block_up_counts = np.zeros((n_blocks, n_points), dtype=np.int64)
+    stop_counts = np.zeros(n_blocks, dtype=np.int64)
+    initial_ages = np.array([sp.initial_age for sp in specs], dtype=float)
     enf_arr      = np.zeros((n_chunk, n_blocks))
     block_uptime_arr = np.zeros((n_chunk, n_blocks))
     repair_times = []
@@ -657,7 +678,7 @@ def _run_chunk(args: tuple) -> dict:
         states     = {name: True for name in block_names}
         t_next_fail = np.full(n_blocks, np.inf)
         t_next_rep  = np.full(n_blocks, np.inf)
-        virtual_age = np.zeros(n_blocks)
+        virtual_age = initial_ages.copy()
         operating_start = np.zeros(n_blocks)
         pending_virtual_age_after_repair = np.zeros(n_blocks)
 
@@ -674,12 +695,7 @@ def _run_chunk(args: tuple) -> dict:
                 t_next_fail[j] = t_sim + ttf
             else:
                 beta, lam = crow_samplers[j]
-                # Para reparáveis: TBF a partir de t=0
-                inv_b    = 1.0 / beta
-                Lambda_0 = lam * (0.0 ** beta) if 0.0 > 0 else 0.0
-                u        = rng.uniform(0, 1)
-                Lambda_T = Lambda_0 - math.log(u)
-                t_next_fail[j] = (Lambda_T / lam) ** inv_b
+                t_next_fail[j] = _crow_wait(virtual_age[j], beta, lam, rng)
 
         uptime_accum  = 0.0
         block_uptime  = np.zeros(n_blocks)
@@ -693,17 +709,19 @@ def _run_chunk(args: tuple) -> dict:
             t_next_any_rep  = np.min(t_next_rep)
             t_event         = min(t_next_any_fail, t_next_any_rep)
 
-            # Avança checkpoints que ficaram entre t_prev e min(t_event, T_missao)
-            t_horizon = min(t_event, T_missao)
-            while chk_idx < n_points and t_arr[chk_idx] <= t_horizon:
-                tc = t_arr[chk_idx]
-                # uptime até tc = uptime_accum + (tc - t_prev) se sistema up
-                up_at_chk = uptime_accum + (tc - t_prev) * (1.0 if system_fn(states) else 0.0)
-                avail_arr[i, chk_idx]    = up_at_chk / tc if tc > 0 else 1.0
-                sys_fail_arr[i, chk_idx] = system_failed
-                chk_idx += 1
+            # State on [previous event, next event). A recovered path can
+            # be up again, but can never regain uninterrupted mission success.
+            was_up = system_fn(states)
+            end = n_points if t_event > T_missao else int(t_arr.searchsorted(t_event, side="left"))
+            if end > chk_idx:
+                avail_arr[i, chk_idx:end] = was_up
+                sys_fail_arr[i, chk_idx:end] = system_failed
+                for j, name in enumerate(block_names):
+                    if states[name]:
+                        block_up_counts[j, chk_idx:end] += 1
+                chk_idx = end
 
-            if t_event >= T_missao:
+            if t_event > T_missao:
                 # Acumula uptime final e encerra
                 dt_final = T_missao - t_prev
                 if system_fn(states):
@@ -740,8 +758,9 @@ def _run_chunk(args: tuple) -> dict:
                 states[block_names[j]] = False
                 enf_arr[i, j]  += 1
                 t_next_fail[j]  = np.inf
-                if not system_fn(states):
+                if was_up and not system_fn(states):
                     system_failed = True
+                    stop_counts[j] += 1
 
                 # Sorteia TTR se o bloco tem processo de reparo/substituição.
                 if specs[j].repair_process != "none":
@@ -754,11 +773,10 @@ def _run_chunk(args: tuple) -> dict:
                 states[block_names[j]] = True
                 t_next_rep[j]  = np.inf
 
-                # Sorteia próximo TTF
                 sp = specs[j]
+                virtual_age[j] = pending_virtual_age_after_repair[j]
+                operating_start[j] = t_sim
                 if sp.failure_process != "crow_amsaa":
-                    virtual_age[j] = pending_virtual_age_after_repair[j]
-                    operating_start[j] = t_sim
                     if sp.failure_process == "competing_modes" and mode_lifetime_dists[j]:
                         ttf = min(
                             _sample_lifetime_from_virtual_age(mode_dist, virtual_age[j], rng)
@@ -769,24 +787,21 @@ def _run_chunk(args: tuple) -> dict:
                     t_next_fail[j] = t_sim + ttf
                 else:
                     beta, lam = crow_samplers[j]
-                    inv_b    = 1.0 / beta
-                    Lambda_t = lam * (t_sim ** beta)
-                    u        = rng.uniform(0, 1)
-                    Lambda_T = Lambda_t - math.log(u)
-                    t_next_fail[j] = (Lambda_T / lam) ** inv_b
+                    t_next_fail[j] = t_sim + _crow_wait(virtual_age[j], beta, lam, rng)
 
-        # Preenche checkpoints restantes (após T_missao)
-        # uptime_accum já está finalizado — sistema no estado final
-        while chk_idx < n_points:
-            tc = t_arr[chk_idx]
-            avail_arr[i, chk_idx]    = min(uptime_accum / tc, 1.0) if tc > 0 else 1.0
-            sys_fail_arr[i, chk_idx] = system_failed
-            chk_idx += 1
+        if chk_idx < n_points:
+            avail_arr[i, chk_idx:] = system_fn(states)
+            sys_fail_arr[i, chk_idx:] = system_failed
+            for j, name in enumerate(block_names):
+                if states[name]:
+                    block_up_counts[j, chk_idx:] += 1
 
         uptime_arr[i] = uptime_accum
         block_uptime_arr[i] = block_uptime
 
     return {
+        "block_up_counts": block_up_counts,
+        "stop_counts": stop_counts,
         "uptime":       uptime_arr,
         "sys_fail":     sys_fail_arr,
         "avail":        avail_arr,
@@ -832,7 +847,7 @@ def simulate_ram(
     seed:           int | None = None,
 ) -> dict:
     """
-    Simulação RAM via Monte Carlo — Fase 1 (renovação perfeita, sem fila).
+    Simulação RAM via Monte Carlo — eventos discretos, sem fila.
 
     Parâmetros:
         system_name : nome do sistema (para o response)
@@ -855,12 +870,18 @@ def simulate_ram(
     specs        = _build_block_specs(raw)
     _, block_names = _make_system_state_fn(raw)
 
+    # The fitter groups components by family, while state lookup uses graph order.
+    by_name = {sp.name: sp for sp in specs}
+    specs = [by_name[name] for name in block_names]
+    block_counts = np.zeros((len(specs), n_points), dtype=np.int64)
+    stops = np.zeros(len(specs), dtype=np.int64)
+
     # Checkpoints uniformes em (0, T_missao]
     t_checkpoints = list(np.linspace(T_missao / n_points, T_missao, n_points))
 
     # Configura paralelismo
     if n_workers == -1:
-        n_workers = os.cpu_count() or 1
+        n_workers = min(8, os.cpu_count() or 1)
     n_workers = max(1, min(n_workers, n_sim))
 
     # Divide iterações em chunks
@@ -890,6 +911,8 @@ def simulate_ram(
         # Single-process para evitar overhead de fork em sistemas pequenos
         for args in chunks:
             r = _run_chunk(args)
+            block_counts += r["block_up_counts"]
+            stops += r["stop_counts"]
             all_uptime.append(r["uptime"])
             all_sys_fail.append(r["sys_fail"])
             all_avail.append(r["avail"])
@@ -901,6 +924,8 @@ def simulate_ram(
             futures = [pool.submit(_run_chunk, args) for args in chunks]
             for f in futures:
                 r = f.result()
+                block_counts += r["block_up_counts"]
+                stops += r["stop_counts"]
                 all_uptime.append(r["uptime"])
                 all_sys_fail.append(r["sys_fail"])
                 all_avail.append(r["avail"])
@@ -925,20 +950,15 @@ def simulate_ram(
     A_p_lo = float(np.percentile(uptime_all / T_missao, p_lo))
     A_p_hi = float(np.percentile(uptime_all / T_missao, p_hi))
 
-    # R(t): fração de iterações sem falha do sistema até t
-    R_mean = (1.0 - sys_fail_all.mean(axis=0)).tolist()
-    R_p_lo = (1.0 - np.percentile(sys_fail_all.astype(float), p_hi, axis=0)).tolist()
-    R_p_hi = (1.0 - np.percentile(sys_fail_all.astype(float), p_lo, axis=0)).tolist()
-
-    # A(t): disponibilidade instantânea
-    A_mean_curve = avail_all.mean(axis=0).tolist()
-    A_p_lo_curve = np.percentile(avail_all, p_lo, axis=0).tolist()
-    A_p_hi_curve = np.percentile(avail_all, p_hi, axis=0).tolist()
+    R_mean = (~sys_fail_all).mean(axis=0)
+    R_p_lo, R_p_hi = _wilson(R_mean, n_sim, confidence)
+    A_mean_curve = avail_all.mean(axis=0)
+    A_p_lo_curve, A_p_hi_curve = _wilson(A_mean_curve, n_sim, confidence)
 
     # ENF
     ENF_per_block   = enf_all.mean(axis=0).tolist()
     A_per_block     = (block_uptime_all / T_missao).mean(axis=0).tolist()
-    ENF_system      = float(np.mean(enf_all.sum(axis=1)))
+    ENF_system      = float(stops.sum()/n_sim)
     enf_individual  = float(np.mean(enf_all.sum(axis=1)))
 
     # M(t) — CDF dos tempos de reparo
@@ -991,6 +1011,9 @@ def simulate_ram(
             "repair_source":   spec_map[name].repair_source,
             "repair_policy":   spec_map[name].repair_policy,
             "repair_effectiveness_q": round(spec_map[name].repair_effectiveness_q, 6),
+            "initial_operating_age": spec_map[name].initial_age,
+            "availability_curve": (block_counts[j]/n_sim).round(6).tolist(),
+            "system_stops": float(stops[j]/n_sim),
             "availability_mean": round(availability_mean, 6),
             "mttf_sim":        round(mttf_sim, 2) if mttf_sim is not None else None,
             "mttf_analytic":   round(mttf_analytic, 2),
@@ -1005,7 +1028,9 @@ def simulate_ram(
         f"MCS RAM — políticas de reparo com idade virtual para distribuições de vida, "
         f"capacidade de reparo ilimitada. "
         f"N={n_sim} iterações, {n_workers} worker(s), T={T_missao:.0f}h. "
-        f"IC {confidence*100:.0f}% (percentis {p_lo:.1f}%/{p_hi:.1f}%). "
+        f"IC pontual de Wilson {confidence*100:.0f}% para A e missão sem interrupção. "
+        f"Disponibilidade média com percentis {p_lo:.1f}%/{p_hi:.1f}% das trajetórias. "
+        "Crow parte da exposição acumulada. A idade fica congelada durante o reparo. "
         f"Distribuições: ajustadas via MLE/Bayesiano dos TTFs do sistema. "
         f"Referência: Zio (2013); Brauning et al. (2025)."
     )
@@ -1028,6 +1053,9 @@ def simulate_ram(
         "elapsed_s":       round(elapsed, 3),
         "confidence":      confidence,
         # Sistema
+        "availability_final": round(float(A_mean_curve[-1]), 6),
+        "mission_success": round(float(R_mean[-1]), 6),
+        "uninterrupted_runs": int((~sys_fail_all[:, -1]).sum()),
         "A_mean":          round(A_mean, 6),
         "A_p_lo":          round(A_p_lo, 6),
         "A_p_hi":          round(A_p_hi, 6),
@@ -1035,7 +1063,7 @@ def simulate_ram(
         "enf_individual":  round(enf_individual, 4),
         "MTTR_sim":        round(MTTR_sim, 2),
         # Curvas temporais
-        "t_points":        [round(t, 1) for t in t_checkpoints],
+        "t_points":        [float(t) for t in t_checkpoints],
         "R_mean":          [round(v, 6) for v in R_mean],
         "R_p_lo":          [round(v, 6) for v in R_p_lo],
         "R_p_hi":          [round(v, 6) for v in R_p_hi],

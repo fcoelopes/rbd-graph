@@ -1106,6 +1106,9 @@ class ARINCICResponse(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────────
 
 class SimBlockResult(BaseModel):
+    initial_operating_age: float = 0.
+    availability_curve: list[float] = Field(default_factory=list)
+    system_stops: float = 0.
     name:                  str
     failure_process:       FailureProcess | None = None
     repair_process:        RepairProcess | None = None
@@ -1121,6 +1124,9 @@ class SimBlockResult(BaseModel):
 
 
 class SimulationResponse(BaseModel):
+    availability_final: float
+    mission_success: float
+    uninterrupted_runs: int
     system:     str
     T_missao:   float
     n_sim:      int

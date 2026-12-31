@@ -626,25 +626,25 @@ def simulate(
     n_sim:          int   = Query(10_000, ge=100, le=100_000, description="Número de iterações MCS (padrão 10.000)"),
     n_points:       int   = Query(50,     ge=10,  le=200,     description="Pontos nas curvas R(t) e A(t)"),
     confidence:     float = Query(0.90,   gt=0,   lt=1.0,     description="Nível do IC (padrão 0.90)"),
-    n_workers:      int   = Query(-1,                          description="Workers paralelos (-1 = todos os cores)"),
+    n_workers:      int   = Query(-1,                          description="Workers paralelos (-1 = automático, até 8)"),
     seed:           int | None = Query(None,                   description="Semente para reprodutibilidade"),
 ):
     """
-    Simulação RAM via Monte Carlo — Fase 1 (renovação perfeita).
+    Simulação RAM via Monte Carlo — eventos discretos com reparo.
 
     Usa as distribuições já ajustadas nos blocos via rbd calc como input —
     fecha o ciclo SAP PM → fitting → simulação sem re-entrada de parâmetros.
 
     KPIs retornados:
-    - R(t) com IC: confiabilidade do sistema ao longo do horizonte
+    - R_mean com IC: missão sem interrupção sistêmica, permitindo retornos
     - A(t) com IC: disponibilidade instantânea
-    - A_mean/A_p_lo/A_p_hi: disponibilidade média com intervalo de confiança
+    - A_mean/A_p_lo/A_p_hi: média e percentis das trajetórias
     - M(t): CDF dos tempos de reparo (maintainability)
     - ENF: número esperado de falhas por bloco e sistema
     - MTTR_sim: MTTR médio observado na simulação
     - MTTF_sim vs MTTF_analítico: validação cruzada por bloco
 
-    Pré-requisito: rbd calc deve ter sido executado para ajustar as distribuições.
+    Os ajustes são feitos ao iniciar a simulação. Crow parte da idade operacional observada.
     """
     raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
     try:
