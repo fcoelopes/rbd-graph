@@ -1,6 +1,6 @@
 """Discrete bee colony search for one planned shutdown, with an exact cross-check."""
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 from scipy.special import log_ndtr
 from itertools import islice, product
 import math
@@ -39,7 +39,11 @@ class Allocation(Inputs):
     components: list[Component] = Field(min_length=1, max_length=100)
 
 
-class BlockAllocation(Inputs):
+class Objective(Inputs):
+    objective: Literal["reliability", "availability", "availability_mean", "continuity"] = "reliability"
+
+
+class BlockAllocation(Objective):
     hours: float = Field(gt=0, le=1e12)
     target: float = Field(gt=0, le=1)
     seed: int = Field(default=42, ge=0, le=2**32-1)
@@ -57,7 +61,15 @@ def block_inputs(blocks):
                    r_max=block.get("r_max"), cp=cp, cf=block.get("corrective_cost"),
                    q=block.get("repair_effectiveness_q", 0.0))
         rows.append(row)
-        if block.get("model_type") not in ("non_repairable", "replaceable") or block.get("failure_modes"):
+        if block.get("model_type") == "repairable_crow":
+            from rbd.engine import fit_crow_amsaa
+            try:
+                model = fit_crow_amsaa(block["ttf"])
+                row.update(model="crow", params=dict(beta=model.beta, lambda_=model.lambda_),
+                           age=sum(block["ttf"]))
+            except (ValueError, RuntimeError, ArithmeticError):
+                row["error"] = "Confira os tempos entre falhas do Crow-AMSAA."
+        elif block.get("model_type") not in ("non_repairable", "replaceable") or block.get("failure_modes"):
             row["error"] = "Modelo incompatível com uma única distribuição de vida."
         elif not block.get("ttf"):
             row["error"] = "Cadastre os TTFs no bloco."
@@ -97,13 +109,15 @@ def allocate_blocks(raw, request: BlockAllocation, blocks):
             raise ValueError(f"{b['name']}: confira o custo preventivo.")
         rows.append(Fitted(b["name"], request.ages[b["name"]], b["cp"], b["q"],
                            b["model"], b["params"]))
-    return dict(_search(raw, request, rows), inputs=inputs)
+    return dict(_search(raw, request, rows, inputs), inputs=inputs, objective=request.objective)
 
 
 def survival(item, hours, q):
     age = item.age * q
     if isinstance(item, Fitted):
         p = item.params
+        if item.model == "crow":
+            return math.exp(-p["lambda_"]*((age+hours)**p["beta"] - age**p["beta"]))
         if item.model == "exponential":
             return math.exp(-hours * p["lambda_"])
         if item.model in ("normal", "lognormal"):
@@ -178,13 +192,16 @@ def allocate(raw, request: Allocation):
     return _search(raw, request, request.components)
 
 
-def _search(raw, request, rows):
+def _search(raw, request, rows, inputs=None):
     options = []
     for b in rows:
         action = "Preventiva" if isinstance(b, Fitted) else "Revisar"
         choices = [("Manter", 0, 1), (action, b.overhaul, b.q), ("Trocar", b.replacement, 0)]
         options.append([(a, round(c*100), survival(b, request.hours, q))
                         for a, c, q in choices if c is not None])
+    if inputs is not None and request.objective != "reliability":
+        from rbd.bco_ram import optimize_ram
+        return optimize_ram(raw, request, inputs, options)
     return search_options(raw, request, [b.name for b in rows], options)
 
 
@@ -245,3 +262,10 @@ def search_options(raw, request, names, options):
         plan.append(dict(name=names[i], action=action, cost=cents/100,
                          before=options[i][0][2], after=after))
     return dict(result, achieved=float(achieved), cost=int(amount)/100, plan=plan)
+
+
+def reference(row, hours):
+    from rbd.models import Distribution
+    if row["model"] == "crow":
+        return survival(Fitted(row["name"], row["age"], None, 1., "crow", row["params"]), hours, 1.)
+    return float(Distribution(row["model"], row["params"], 0).R(hours))

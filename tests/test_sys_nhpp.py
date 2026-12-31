@@ -129,3 +129,125 @@ def test_homogeneous_metric_contract(monkeypatch, repairable):
         assert out.availability is None
         assert out.metrics.value == out.R
         assert row.metrics.availability_importance is None
+
+
+def test_sys_nhpp_transient(monkeypatch):
+    """2/3 with minimal repairs. Independent interval-overlap reference in docs."""
+    monkeypatch.setattr(engine.BlockNode, "fit", weibull)
+    canvas, blocks, gates = fixture()
+    for block in blocks[:2]:
+        block.update(repair_policy="minimal_repair", repair_effectiveness_q=1.)
+    raw = compile_canvas(canvas, blocks, gates)
+    monkeypatch.setenv("AUTH_REQUIRED", "false")
+    monkeypatch.setattr(main, "_load_graph_or_400", lambda s: raw)
+    monkeypatch.setattr(main.db, "get_canvas", lambda s: canvas)
+    response = TestClient(main.app).get("/systems/SYS_NHPP/simulate", params=dict(
+        T_missao=240, n_sim=6000, n_points=24, n_workers=1, seed=42, confidence=.95))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    a, b, c = data["blocks"]
+    assert [a["name"], b["name"], c["name"]] == list("abc")
+    assert a["initial_operating_age"] == pytest.approx(sum(blocks[0]["ttf"]))
+    assert b["initial_operating_age"] == pytest.approx(sum(blocks[1]["ttf"]))
+    assert c["enf"] <= 1 and c["availability_curve"][-1] < .003
+    assert data["availability_final"] == pytest.approx(.798, abs=.025)
+    assert data["mission_success"] == pytest.approx(.0314, abs=.011)
+    assert data["mission_success"] == pytest.approx(data["uninterrupted_runs"]/6000, abs=1e-6)
+    assert data["A_mean"] > data["availability_final"] + .06
+    assert data["ENF_system"] == pytest.approx(sum(i["system_stops"] for i in data["blocks"]), abs=.0001)
+    assert data["ENF_system"] < data["enf_individual"]
+    assert data["R_mean"] == sorted(data["R_mean"], reverse=True)
+    for j,(up,success) in enumerate(zip(data["A_mean_curve"],data["R_mean"])):
+        assert success <= up
+        assert up == pytest.approx(vote(*(i["availability_curve"][j] for i in data["blocks"])), abs=.02)
+        for key,v,suffix in [("A",up,"_curve"),("R",success,"")]:
+            assert data[key+"_p_lo"+suffix][j] <= v <= data[key+"_p_hi"+suffix][j]
+
+
+def test_recovery_between_checkpoints(monkeypatch):
+    from rbd import engine_sim as sim
+    # Failure at 2 h and recovery at 3 h are both invisible at 5 h and 10 h.
+    waits = iter([2., 20.])
+    ages = []
+    def wait(age, *args):
+        ages.append(age)
+        return next(waits)
+    monkeypatch.setattr(sim, "_crow_wait", wait)
+    spec = sim._BlockSpec(name="x", repairable=True, failure_process="crow_amsaa",
+                          repair_process="fixed_mttr", repair_mean=1., initial_age=30.,
+                          repair_policy="minimal_repair", repair_effectiveness_q=1.)
+    raw = dict(root_gate={"name":"g"}, gates={"g":dict(type="series",
+               children=[dict(name="x",kind="block")])})
+    out = sim._run_chunk((1,[spec],raw,["x"],10.,[5.,10.],42))
+    assert ages == [30.,32.]
+    assert out["avail"].all() and out["sys_fail"].all()
+    assert out["uptime"][0] == 9 and out["stop_counts"][0] == 1
+
+
+def test_crow_beta_one_against_two_state_solution():
+    from rbd.engine_sim import _BlockSpec, _run_chunk
+    spec = _BlockSpec(name="x", repairable=True, failure_process="crow_amsaa",
+                      repair_process="fitted_ttr", repair_mean=10, initial_age=300,
+                      crow_beta=1., crow_lambda=.1, repair_policy="minimal_repair")
+    raw = dict(root_gate={"name":"g"}, gates={"g":dict(type="series",
+               children=[dict(name="x",kind="block")])})
+    times = [1.,5.,10.,20.]
+    out = _run_chunk((15000,[spec],raw,["x"],20.,times,87))
+    for j,t in enumerate(times):
+        assert out["avail"][:,j].mean() == pytest.approx(.5+.5*exp(-.2*t),abs=.015)
+        assert 1-out["sys_fail"][:,j].mean() == pytest.approx(exp(-.1*t),abs=.015)
+
+
+def test_sys_nhpp_bco_objectives(monkeypatch):
+    from rbd import bco_ram
+    monkeypatch.setenv("AUTH_REQUIRED", "false")
+    monkeypatch.setattr(bco_ram, "SCREEN", 300)
+    monkeypatch.setattr(bco_ram, "VALIDATE", 2000)
+    monkeypatch.setattr(engine.BlockNode, "fit", weibull)
+    monkeypatch.setattr(engine, "fit_best", lambda *_: (
+        Distribution("weibull", dict(beta=3.4179, eta=130.3896), 0), [], False))
+    canvas, blocks, gates = fixture()
+    for block, cost in zip(blocks, [2000, 1000, 3500]):
+        if block["repairable"]:
+            block.update(repair_policy="minimal_repair", repair_effectiveness_q=1.)
+        block.update(catalog=dict(revision=1, alternatives=[dict(
+            name="Retrofit "+block["name"], ci=cost, model="exponential", params={"lambda_":.0002})]))
+    raw = compile_canvas(canvas, blocks, gates)
+    monkeypatch.setattr(main, "_load_graph_or_400", lambda s: raw)
+    monkeypatch.setattr(main, "_canvas_analysis_raw", lambda s, r: r)
+    monkeypatch.setattr(main.db, "list_blocks", lambda s: blocks)
+    client = TestClient(main.app)
+    url = "/systems/SYS_NHPP/bco"
+    data = dict(hours=240, target=.90, mode="portfolio", revisions=dict.fromkeys("abc", 1))
+    for metric, expected, cost in [
+        ("reliability", .001381, 3000), ("availability", .80, 2000),
+        ("availability_mean", .898, 1000), ("continuity", .033, 3000)
+    ]:
+        response = client.post(url, json=dict(data, objective=metric))
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["objective"] == metric
+        assert result["initial"] == pytest.approx(expected, abs=.00001 if metric=="reliability" else .03)
+        assert result["cost"] == cost
+        assert result["achieved"] >= data["target"]
+        if metric != "reliability":
+            assert result["interval"][0] >= data["target"]
+        else:
+            assert client.post(url, json=data).json() == result
+    assert client.post(url, json=dict(data, objective="invalid")).status_code == 422
+    maintenance = dict(hours=240, target=.99, ages=dict(a=230,b=170,c=0), objective="continuity")
+    result = client.post(url, json=maintenance).json()
+    assert result["method"] == "unconfirmed" and not result["plan"]
+    maintenance.update(target=.5, objective="availability")
+    assert client.post(url, json=maintenance).json()["cost"] == 0
+
+
+def test_ram_bee_budget():
+    import numpy as np
+    from rbd.bco_ram import _candidates, LIMIT
+    def search():
+        return _candidates([2]*10, sum, np.random.default_rng(42))
+    plans = search()
+    assert plans == search()
+    assert 2 < len(plans) <= LIMIT
+    assert (0,)*10 in plans and (1,)*10 in plans

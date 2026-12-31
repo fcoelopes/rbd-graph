@@ -147,6 +147,8 @@ function EditorContent() {
     ? lastResult as Record<string, unknown> : null;
   const missionMetric = readMissionMetric(report);
   const availability = typeof report?.availability === "number" ? report.availability : null;
+  const ramFinal = typeof report?.availability_final === "number" ? report.availability_final : null;
+  const success = typeof report?.mission_success === "number" ? report.mission_success : null;
   const meanAvailability = typeof report?.A_mean === "number";
 
   const direct = nodes.some(n => n.type === "terminal");
@@ -1445,10 +1447,11 @@ function EditorContent() {
             )}<span>{canvasBlocks.length} ativos · {countGates(nodes)} gates</span></div>
           <div className="studio-summary-metrics">
             <div><span>{meanAvailability?"Disponibilidade média":availability!==null?"R sem restauração":"Referência da missão"}</span><strong>{missionMetric === null ? "—" : formatMissionPercent(missionMetric)}</strong></div>
-            <div><span>Missão</span><strong>{positiveNumber(analysisTime) ? formatHours(positiveNumber(analysisTime)!) : "—"}</strong></div>
-            {availability!==null?<div><span>Disponibilidade estimada</span><strong>{formatMissionPercent(availability)}</strong></div>:
+            <div><span>Missão</span><strong>{typeof report?.T_missao==="number" ? formatHours(report.T_missao) : positiveNumber(analysisTime) ? formatHours(positiveNumber(analysisTime)!) : "—"}</strong></div>
+            {ramFinal!==null?<div><span>A no fim da missão</span><strong>{formatMissionPercent(ramFinal)}</strong></div>:availability!==null?<div><span>Disponibilidade estimada</span><strong>{formatMissionPercent(availability)}</strong></div>:
             <div><span>Blocos</span><strong>{canvasBlocks.length}</strong></div>}
-            <div><span>Resultado</span><strong>{missionMetric === null ? "Calcule para visualizar" : "Atualizado"}</strong></div>
+            {success!==null?<div><span>Sem interrupção</span><strong>{formatMissionPercent(success)}</strong></div>:
+            <div><span>Resultado</span><strong>{missionMetric === null ? "Calcule para visualizar" : "Atualizado"}</strong></div>}
           </div>
         </section>
       </section>

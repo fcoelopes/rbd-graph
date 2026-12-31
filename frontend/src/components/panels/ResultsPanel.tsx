@@ -382,7 +382,10 @@ function RamReportView({
 }) {
   const mission = numberValue(result.T_missao) ?? numberValue(result.t);
   const aMean = numberValue(result.A_mean);
-  const rFinal = lastNumber(result.R_mean);
+  const rFinal = numberValue(result.mission_success) ?? lastNumber(result.R_mean);
+  const interval = (lo:unknown,hi:unknown) =>
+    formatPercent(lastNumber(lo))+" a "+formatPercent(lastNumber(hi));
+  const confidence = formatPercent(numberValue(result.confidence));
   const aFinal = curve ? curve.mean[curve.mean.length - 1] : lastNumber(result.A_mean_curve);
   const enfSystem = numberValue(result.ENF_system);
   const mttr = numberValue(result.MTTR_sim);
@@ -400,13 +403,16 @@ function RamReportView({
       <div className="ram-report-grid">
         <table className="ram-kpi-table">
           <tbody>
-            <RamMetricRow label="Disponibilidade Média (Todos Eventos)" value={formatPercent(aMean)} />
-            <RamMetricRow label="IC Disponibilidade" value={`${formatPercent(numberValue(result.A_p_lo))} a ${formatPercent(numberValue(result.A_p_hi))}`} />
-            <RamMetricRow label={`Disponibilidade Pontual em ${formatCount(mission)}`} value={formatPercent(aFinal)} />
-            <RamMetricRow label={`Confiabilidade em ${formatCount(mission)}`} value={formatPercent(rFinal)} />
-            <RamMetricRow label="Quantidade Esperada de Falhas" value={formatDecimal(enfSystem, 2)} />
-            <RamMetricRow label="MTTR Simulado (h)" value={formatDecimal(mttr, 2)} />
-            <RamMetricRow label="MTBF (Tempo Total) (h)" value={formatDecimal(mtbf, 2)} />
+            <RamMetricRow label="Disponibilidade média na missão" value={formatPercent(aMean)} />
+            <RamMetricRow label="Faixa das trajetórias" value={`${formatPercent(numberValue(result.A_p_lo))} a ${formatPercent(numberValue(result.A_p_hi))}`} />
+            <RamMetricRow label={`Disponibilidade em ${formatHours(mission)}`} value={formatPercent(aFinal)} />
+            <RamMetricRow label={`IC ${confidence} · disponibilidade`} value={interval(result.A_p_lo_curve,result.A_p_hi_curve)} />
+            <RamMetricRow label="Missão sem interrupção" value={formatPercent(rFinal)} />
+            <RamMetricRow label={`IC ${confidence} · missão`} value={interval(result.R_p_lo,result.R_p_hi)} />
+            <RamMetricRow label="Missões sem parada" value={formatCount(numberValue(result.uninterrupted_runs))+" / "+formatCount(numberValue(result.n_sim))} />
+            <RamMetricRow label="Paradas esperadas do sistema" value={formatDecimal(enfSystem, 2)} />
+            <RamMetricRow label="Reparo médio dos itens (h)" value={formatDecimal(mttr, 2)} />
+            <RamMetricRow label="Horas por parada sistêmica" value={formatDecimal(mtbf, 2)} />
             <tr className="ram-section-row"><th colSpan={2}>Tempo Disponível/Indisponível do Sistema</th></tr>
             <RamMetricRow label="Tempo Disponível (h)" value={formatDecimal(available, 2)} />
             <RamMetricRow label="Tempo Indisponível Total (h)" value={formatDecimal(unavailable, 2)} />
@@ -414,6 +420,7 @@ function RamReportView({
         </table>
         {curve ? <RamCurveChart result={result} curve={curve} /> : null}
       </div>
+      <p className="muted">Uma falha de componente só interrompe a missão quando o sistema perde a função. Reparos podem restabelecer a operação, mas não apagam uma parada anterior.</p>
       {ramRows.length > 0 ? (
         <div className="ram-items-wrap">
           <div className="ram-items-title">Resultados por Item</div>
@@ -421,8 +428,8 @@ function RamReportView({
             <thead>
               <tr>
                 <th>Item</th>
-                <th>Importância</th>
-                <th>Disponibilidade Média</th>
+                <th>Fração do tempo parado dos itens</th>
+                <th>A média</th><th>A final</th>
                 <th># Falhas Esperadas</th>
                 <th># Paradas do Sistema</th>
                 <th>Tempo Indisponível</th>
@@ -435,7 +442,7 @@ function RamReportView({
                 <tr key={row.name}>
                   <td>{row.name}</td>
                   <td>{formatPercent(row.importance)}</td>
-                  <td>{formatPercent(row.availability)}</td>
+                  <td>{formatPercent(row.availability)}</td><td>{formatPercent(row.final)}</td>
                   <td>{formatDecimal(row.enf, 2)}</td>
                   <td>{formatDecimal(row.systemStops, 2)}</td>
                   <td>{formatDecimal(row.unavailable, 2)}</td>
@@ -481,9 +488,10 @@ function RamCurveChart({ result, curve }: { result: Record<string, unknown>; cur
 
   return (
     <section className="ram-chart" aria-label="Disponibilidade e confiabilidade por tempo">
-      <strong>Disponibilidade e Confiabilidade vs. Tempo</strong>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Curvas A(t) e R(t)">
-        <title>Disponibilidade e Confiabilidade vs. Tempo</title>
+      <strong>Disponibilidade e missão sem interrupção</strong>
+      <div><span style={{color:"#1d4ed8"}}>Azul · A(t)</span> / <span style={{color:"#14532d"}}>Verde · Sem parada</span></div>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Disponibilidade e missão sem parada">
+        <title>Disponibilidade e missão sem interrupção</title>
         {[0, 0.2, 0.4, 0.6, 0.8, 1].map((value) => (
           <g key={value}>
             <line className="ram-chart-grid" x1={left} x2={width - right} y1={y(value)} y2={y(value)} />
@@ -502,7 +510,7 @@ function RamCurveChart({ result, curve }: { result: Record<string, unknown>; cur
         {rPoints ? <polyline className="ram-r-line" points={rPoints} /> : null}
         <polyline className="ram-a-line" points={aPoints} />
         <text className="ram-chart-axis" x={(left + width - right) / 2} y={height - 1} textAnchor="middle">Tempo (h)</text>
-        <text className="ram-chart-axis vertical" x={13} y={(top + height - bottom) / 2} textAnchor="middle">A(t), R(t)</text>
+        <text className="ram-chart-axis vertical" x={13} y={(top + height - bottom) / 2} textAnchor="middle">Probabilidade</text>
       </svg>
     </section>
   );
@@ -767,8 +775,8 @@ function simulationBlockMetric(block: Record<string, unknown>): ComponentMetric 
     modelType: "RAM Monte Carlo",
     process: `${failure} / ${repair}`,
     value,
-    label: "A",
-    detail: `ENF ${formatDecimal(numberValue(block.enf), 2)} · downtime ${formatPercent(downtimePercent === null ? null : downtimePercent / 100)}`,
+    label: "A média",
+    detail: `ENF ${formatDecimal(numberValue(block.enf), 2)} · P(falha) ${formatPercent(downtimePercent === null ? null : downtimePercent / 100)}`,
     ib: null,
     ci: null,
   };
@@ -784,7 +792,7 @@ function ramComponentRows(result: Record<string, unknown>, components: Component
     unavailableByName.set(name, mission * Math.max(0, 1 - availability));
   });
   const totalUnavailable = [...unavailableByName.values()].reduce((sum, value) => sum + value, 0);
-  const enfSystem = numberValue(result.ENF_system) ?? 0;
+
 
   return blocks.map((block) => {
     const name = stringValue(block.name, "-");
@@ -798,7 +806,8 @@ function ramComponentRows(result: Record<string, unknown>, components: Component
       importance,
       availability,
       enf,
-      systemStops: importance !== null ? enfSystem * importance : null,
+      systemStops: numberValue(block.system_stops),
+      final: lastNumber(block.availability_curve),
       unavailable,
       available: mission !== null && availability !== null ? mission * availability : null,
       corrective: component?.process.includes("none") ? 0 : enf,
