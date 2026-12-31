@@ -747,6 +747,7 @@ class BlockMetrics(AnalyticalImportance):
 
 
 class BlockCalcResult(BaseModel):
+    confidence: dict[str, Any] | None = None
     name:          str
     model_type:    BlockModelType = "non_repairable"
     failure_process: FailureProcess | None = None
@@ -804,6 +805,7 @@ class RGAMetrics(AnalyticalImportance):
 
 
 class BlockRGAResult(BaseModel):
+    confidence: dict[str, Any] | None = None
     R_t: float | None = None
     name:         str
     model_type:   BlockModelType = "repairable_crow"
@@ -840,6 +842,7 @@ class SystemMetrics(BaseModel):
 # ── Resposta completa ─────────────────────────────────────────────────────────
 
 class CalcResponse(BaseModel):
+    confidence: dict[str, Any] | None = None
     _prior_updates: list[dict] = PrivateAttr(default_factory=list)
 
     system:             str
@@ -1124,6 +1127,7 @@ class SimBlockResult(BaseModel):
 
 
 class SimulationResponse(BaseModel):
+    A_mean_ci: list[float] | None = None
     availability_final: float
     mission_success: float
     uninterrupted_runs: int

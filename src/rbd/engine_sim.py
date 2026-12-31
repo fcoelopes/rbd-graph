@@ -946,6 +946,7 @@ def simulate_ram(
     p_hi  = (1.0 - alpha) * 100
 
     # ── Métricas do sistema ──────────────────────────────────────────────────
+    half_mean = math.sqrt(math.log(1/alpha)/(2*n_sim))
     A_mean = float(np.mean(uptime_all / T_missao))
     A_p_lo = float(np.percentile(uptime_all / T_missao, p_lo))
     A_p_hi = float(np.percentile(uptime_all / T_missao, p_hi))
@@ -1056,6 +1057,8 @@ def simulate_ram(
         "availability_final": round(float(A_mean_curve[-1]), 6),
         "mission_success": round(float(R_mean[-1]), 6),
         "uninterrupted_runs": int((~sys_fail_all[:, -1]).sum()),
+        # Hoeffding for independent uptime fractions in [0,1], even at zero variance.
+        "A_mean_ci": [max(0., A_mean-half_mean), min(1., A_mean+half_mean)],
         "A_mean":          round(A_mean, 6),
         "A_p_lo":          round(A_p_lo, 6),
         "A_p_hi":          round(A_p_hi, 6),

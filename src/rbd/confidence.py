@@ -1,0 +1,156 @@
+"""Pointwise first-order confidence bounds, conditional on selected models."""
+import math
+import numpy as np
+from scipy.special import expit, logit, log_ndtr
+
+Z = 1.959963984540054
+
+
+def _bounds(value, variance, probability=True):
+    if not math.isfinite(variance) or variance < 0:
+        return None
+    if probability:
+        if not 0 < value < 1:
+            return None  # rounded tail or unsupported boundary
+        half = Z * math.sqrt(variance) / (value * (1-value))
+        return [float(expit(logit(value)+s*half)) for s in (-1, 1)]
+    if value <= 0 or not math.isfinite(value):
+        return None
+    half = Z * math.sqrt(variance) / value
+    if math.log(value)+half > 709:
+        return None
+    return [math.exp(math.log(value)+s*half) for s in (-1, 1)]
+
+
+def _mills(z):
+    return np.exp(-.5*z*z - .5*math.log(2*math.pi) - log_ndtr(-z))
+
+
+def _information(block):
+    """Observed information in dimensionless coordinates, including right censoring."""
+    n = len(block.ttf)
+    if hasattr(block, "model"):
+        # log Lambda(T), log beta at fixed observed exposure T.
+        return np.eye(2)*n
+    if block.failure_modes or not getattr(block.dist, "_mle", False):
+        raise ValueError("Modos competitivos ou ajuste sem MLE.")
+    kind, p = block.dist.dist_type, block.dist.params
+    if kind == "exponential":
+        return np.array([[float(n)]])
+    data = np.array([*block.ttf, *block.suspended], dtype=float)
+    if kind == "weibull":
+        # local changes in beta*d(log eta) and d(log beta)
+        z = p["beta"] * np.log(data/p["eta"])
+        w = np.exp(z)
+        cross = n - (w*(1+z)).sum()
+        return np.array([[w.sum(), cross], [cross, (w*z*(1+z)).sum()-z[:n].sum()]])
+    # d(mu)/sigma and d(log sigma) for (log)normal
+    z = ((np.log(data)-p["mu_ln"])/p["sigma_ln"] if kind=="lognormal"
+         else (data-p["mu"])/p["sigma"])
+    u, v = z[:n], z[n:]
+    h = _mills(v)
+    d = h*(h-v)
+    cross = 2*u.sum() + (h+v*d).sum()
+    return np.array([[n+d.sum(), cross],
+                     [cross, 2*(u*u).sum()+(v*h+v*v*d).sum()]])
+
+
+def _leaf(block, cov, t):
+    """Return R, Var(R), rate and Var(rate) at one time."""
+    r = float(block.R(t))
+    if hasattr(block, "model"):
+        age = sum(block.ttf)
+        b = block.model.beta
+        z = b*math.log1p(t/age)
+        rate = block.model.intensity(age+t)
+        dr = -r*len(block.ttf)*np.array([math.expm1(z), z*math.exp(z)])
+        dh = rate*np.array([1., 1+z])
+    else:
+        kind, p = block.dist.dist_type, block.dist.params
+        rate = block.dist.hazard(t)
+        if kind == "exponential":
+            dr, dh = np.array([-t*r*rate]), np.array([rate])
+        elif t == 0:
+            return 1., 0., rate, math.nan
+        elif kind == "weibull":
+            z = p["beta"]*math.log(t/p["eta"])
+            dr = r*math.exp(z)*np.array([1., -z])
+            dh = rate*np.array([-1., 1+z])
+        else:
+            z = ((math.log(t)-p["mu_ln"])/p["sigma_ln"] if kind=="lognormal"
+                 else (t-p["mu"])/p["sigma"])
+            dr = math.exp(-.5*z*z)/math.sqrt(2*math.pi)*np.array([1., z])
+            diff = z-_mills(z)
+            dh = rate*np.array([diff, z*diff-1])
+    return r, float(dr@cov@dr), rate, float(dh@cov@dh)
+
+
+def _system(node, leaves):
+    if not hasattr(node, "children"):
+        return leaves[node.name]
+    pairs = [_system(child, leaves) for child in node.children]
+    values = [p for p,_ in pairs]
+    # Each independent input enters multilinearly. The partial derivative
+    # is the difference between forcing that input up and forcing it down.
+    variance = 0.
+    for i, (_, var) in enumerate(pairs):
+        values[i] = 1.
+        up = node._combine(values)
+        values[i] = 0.
+        slope = up-node._combine(values)
+        values[i] = pairs[i][0]
+        variance += slope*slope*var
+    return node._combine(values), variance
+
+
+def attach(response, root, blocks):
+    records = {row.name:row for row in response.blocks_nr+response.blocks_r}
+    leaves, availability = {}, {}
+    errors = (ValueError, ArithmeticError, np.linalg.LinAlgError)
+    small = False
+    matrices = {}
+    for b in blocks:
+        row = records[b.name]
+        try:
+            info = _information(b)
+            np.linalg.cholesky(info)
+            if not np.isfinite(info).all() or np.linalg.cond(info)>1e12:
+                raise ValueError
+            cov = np.linalg.inv(info)
+            matrices[b.name] = cov
+            r, vr, h, vh = _leaf(b, cov, response.t)
+            bands = []
+            for time, *_ in row.life_curve:
+                p, v, rate, var = _leaf(b, cov, time)
+                bands.append([[1.,1.] if not time else _bounds(p,v), _bounds(rate,var,False)])
+            small |= len(b.ttf)<10
+            row.confidence = dict(level=.95, method="delta", R=_bounds(r,vr),
+                                  hazard=_bounds(h,vh,False), bands=bands, events=len(b.ttf))
+            leaves[b.name] = availability[b.name] = (r,vr)
+            if hasattr(b, "model"):
+                a = b.availability
+                va = (a*(1-a))**2 * float(cov.sum())
+                availability[b.name] = (a,va)
+                row.confidence["availability"] = _bounds(a,va)
+        except errors:
+            row.confidence = {"reason":"Informação insuficiente, ajuste incompatível ou instável."}
+    if len(leaves)!=len(blocks):
+        response.confidence = {"reason":"IC do sistema indisponível. Confira os ajustes dos ativos."}
+        return
+    r, v = _system(root, leaves)
+    response.confidence = dict(level=.95, method="delta", R=_bounds(r,v),
+                               F=_bounds(1-r,v), small_sample=small)
+    if response.availability is not None:
+        response.confidence["availability"] = _bounds(*_system(root, availability))
+    if response.t<=0 or response.t>1e300:
+        return
+    times = np.linspace(0., 2*response.t, 41)
+    points = []
+    for time in times:
+        try:
+            pairs = {b.name:_leaf(b, matrices[b.name], float(time))[:2] for b in blocks}
+            p, var = _system(root, pairs)
+            points.append([float(time), p, [1.,1.] if not time else _bounds(p,var)])
+        except errors:
+            return
+    response.confidence["curve"] = points
