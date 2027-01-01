@@ -106,6 +106,7 @@ def _system(node, leaves):
 
 def crow_bounds(block, tail):
     """Gamma pivot at last event, or Garwood count limits at fixed exposure."""
+    from rbd.growth import diagnostics
     n = len(block.ttf)
     fixed = block.observation_end is not None
     df = 2*n if fixed else 2*(n-1)
@@ -116,7 +117,8 @@ def crow_bounds(block, tail):
     beta, mean = bounds(tail)
     # Simultaneous marginal limits via Bonferroni give conservative intensity limits.
     b, m = bounds(tail/2)
-    return dict(beta=beta.tolist(), cumulative=mean.tolist(),
+    return dict(growth=diagnostics(block, tail), beta=beta.tolist(), cumulative=mean.tolist(),
+                cumulative_rate=(mean/block.exposure).tolist(),
                 intensity=(b*m/block.exposure).tolist(), exposure=block.exposure,
                 last_failure=sum(block.ttf), termination="time" if fixed else "failure")
 
@@ -152,7 +154,7 @@ def attach(response, root, blocks, method="fisher", level=.95, side="both"):
             bands = [point(time) for time,*_ in row.life_curve]
             r, rate = point(response.t)
             row.confidence.update(R=r,hazard=rate,bands=bands)
-            if hasattr(b,"model"):
+            if hasattr(b,"model") and b.mttr is not None:
                 a=b.availability
                 row.confidence["availability"] = (fit.interval(0,"A") if method=="lr" else
                     _bounds(a,(a*(1-a))**2*float(cov.sum()),z=z))
