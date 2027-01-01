@@ -490,6 +490,8 @@ class RepairableBlockNode:
     model:        CrowAMSAA | None = None
     repair_dist:  RepairDistribution | None = None
     observation_end: float | None = None
+    custo_pmm: float | None = None
+    corrective_cost: float | None = None
 
     @property
     def exposure(self):
@@ -611,6 +613,8 @@ def _build_tree(raw: dict) -> GateNode:
                         repair_process=child.get("repair_process") or "fitted_ttr",
                         repair_policy=child.get("repair_policy") or "perfect_repair",
                         repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
+                        custo_pmm=child.get("custo_pmm"),
+                        corrective_cost=child.get("corrective_cost"),
                     )
                 else:
                     failure_modes = [

@@ -7,3 +7,5 @@ O custo preventivo médio por hora é [Cp R(T) + Cf (1 − R(T))] / ∫₀ᵀ R(
 GET /systems/{system}/maintenance-cost?block=Filtro retorna policy, optimal_interval (horas ou null para run_to_failure), minimum_cost_rate, run_to_failure_rate, mttf e savings_percent. O parâmetro antigo max_interval é aceito se positivo e finito e ignorado no cálculo. Na resposta, max_interval indica o extremo do gráfico, e at_horizon_limit permanece falso. Atualize consumidores que presumiam uma idade sempre numérica.
 
 A regressão do filtro de ar do Weibull++ usa a Normal já ajustada com média 4357,849993 h, desvio padrão 196,276345 h, Cp 1 e Cf 5. A troca em 3843,852 h custa 0,00026476627 por hora. Para reproduzir o valor, confira também a distribuição e os parâmetros selecionados pelo ajuste dos TTFs do bloco.
+
+Para reparos imperfeitos Weibull/Kijima II, consulte [WARA∞](wara-maintenance-cost.md).

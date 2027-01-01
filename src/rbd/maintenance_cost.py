@@ -1,4 +1,4 @@
-"""Otimização da política de substituição preventiva por idade de um bloco."""
+"""Otimização do custo de manutenção de um bloco (renovação ou WARA∞)."""
 
 from __future__ import annotations
 
@@ -134,6 +134,62 @@ def optimize_replacement_cost(
     }
 
 
+def _analyze_block(block, max_interval: float | None) -> dict:
+    from rbd.engine import RepairableBlockNode
+    from rbd.wara_cost import fit_weibull_kijima_ii, optimize_wara_cost
+
+    if block.custo_pmm is None or block.corrective_cost is None:
+        raise ValueError("Cadastre o custo PMM e o custo corretivo no bloco antes de calcular.")
+    cp, cf = block.custo_pmm, block.corrective_cost
+    repair_policy = block.repair_policy
+    q = block.repair_effectiveness_q
+    if repair_policy not in {"perfect_repair", "imperfect_kijima_ii"}:
+        raise ValueError("Custo de longo prazo disponível para reparo perfeito ou Kijima II; "
+                         "reparo mínimo e Kijima I não são cobertos pelo WARA∞.")
+    if block.model_type == "repairable_failure_modes":
+        raise ValueError("WARA∞ ainda não cobre blocos reparáveis com modos de falha competitivos.")
+    if max_interval is not None and not (math.isfinite(max_interval) and max_interval > 0):
+        raise ValueError("Limites legados devem ser positivos e finitos.")
+
+    is_history = isinstance(block, RepairableBlockNode)
+    if is_history:
+        # Crow parameters describe minimal repair. For q<1, refit the
+        # intrinsic Weibull by conditional likelihood, retaining saved q.
+        q = 0. if repair_policy == "perfect_repair" else q
+        censor = (block.observation_end - sum(block.ttf)) if block.observation_end is not None else 0.
+        beta, eta = fit_weibull_kijima_ii(block.ttf, q, censor)
+        source = "MLE condicional dos TBF (idade inicial zero, q fixo, apenas CM histórica)"
+    elif repair_policy == "imperfect_kijima_ii":
+        if block.failure_modes or not block.dist:
+            raise ValueError("WARA∞ exige uma Weibull de vida intrínseca, sem modos competitivos.")
+        if block.dist.dist_type == "weibull":
+            beta, eta = block.dist.params["beta"], block.dist.params["eta"]
+        elif block.dist.dist_type == "exponential":
+            beta, eta = 1., 1./block.dist.params["lambda_"]
+        else:
+            raise ValueError("WARA∞ exige ajuste Weibull (ou exponencial), não a distribuição atual.")
+        source = "Ajuste de vida intrínseca existente (TTF independentes de itens novos)"
+    else:
+        result = optimize_replacement_cost(block.R, cp, cf, max_interval)
+        return {"block": block.name, "model_type": block.model_type,
+                "distribution": str(block.dist) if block.dist and not block.failure_modes else "Modos competitivos",
+                **result}
+
+    if repair_policy == "perfect_repair" or beta == 1.:
+        result = optimize_replacement_cost(lambda t: math.exp(-(t/eta)**beta), cp, cf, max_interval)
+        if beta == 1. and q > 0:
+            result["method_note"] += " Distribuição exponencial: a idade virtual não altera a intensidade."
+        else:
+            result["method_note"] += " Reparo perfeito: renovação (q=0)."
+    else:
+        result = optimize_wara_cost(beta, eta, q, cp, cf)
+    result["parameter_source"] = source
+    result["method_note"] += f" Parâmetros: {source}. O ajuste é específico desta análise; não modifica RGA/RAM."
+    return {"block": block.name, "model_type": block.model_type,
+            "distribution": f"Weibull GRP (β={beta:.5g}, η={eta:.5g} h, q={q:.5g})",
+            **result}
+
+
 def analyze_maintenance_cost(raw: dict, block_name: str, max_interval: float | None = None) -> dict:
     from rbd.engine import _collect_nodes, build_tree_analytic
 
@@ -141,21 +197,17 @@ def analyze_maintenance_cost(raw: dict, block_name: str, max_interval: float | N
     lifetime_blocks: list = []
     repairable_blocks: list = []
     _collect_nodes(root, lifetime_blocks, repairable_blocks)
-    block = next((item for item in lifetime_blocks if item.name == block_name), None)
+    block = next((item for item in lifetime_blocks + repairable_blocks if item.name == block_name), None)
     if block is None:
-        if any(item.name == block_name for item in repairable_blocks):
-            raise ValueError("O modelo reparável requer uma política de manutenção própria; substituição por idade não se aplica.")
         raise ValueError(f"Bloco '{block_name}' não encontrado no sistema.")
-    if block.model_type.startswith("repairable"):
-        raise ValueError("O modelo reparável requer uma política própria; substituição por idade não se aplica.")
-    if block.custo_pmm is None or block.corrective_cost is None:
-        raise ValueError("Cadastre o custo PMM e o custo corretivo no bloco antes de calcular.")
-    result = optimize_replacement_cost(block.R, block.custo_pmm, block.corrective_cost, max_interval)
-    return {"block": block.name, "model_type": block.model_type, "distribution": str(block.dist) if block.dist and not block.failure_modes else "Modos competitivos", **result}
+    return _analyze_block(block, max_interval)
 
 
 def analyze_configured_maintenance_costs(raw: dict, max_interval: float | None = None) -> list[dict]:
-    """Analisa todos os blocos não reparáveis com ambos os custos cadastrados."""
+    """Analisa blocos elegíveis com custos salvos, sem bloquear relatórios
+    de modelos fora do escopo. Seleção individual retorna erro explícito.
+    """
+    import logging
     from rbd.engine import _collect_nodes, build_tree_analytic
 
     root = build_tree_analytic(raw)
@@ -163,16 +215,16 @@ def analyze_configured_maintenance_costs(raw: dict, max_interval: float | None =
     repairable_blocks: list = []
     _collect_nodes(root, lifetime_blocks, repairable_blocks)
     results = []
-    for block in lifetime_blocks:
-        if block.model_type.startswith("repairable") or block.custo_pmm is None or block.corrective_cost is None:
+    seen = set()
+    for block in lifetime_blocks + repairable_blocks:
+        if block.name in seen or block.custo_pmm is None or block.corrective_cost is None:
             continue
-        analysis = optimize_replacement_cost(
-            block.R, block.custo_pmm, block.corrective_cost, max_interval
-        )
-        results.append({
-            "block": block.name,
-            "model_type": block.model_type,
-            "distribution": str(block.dist) if block.dist and not block.failure_modes else "Modos competitivos",
-            **analysis,
-        })
+        seen.add(block.name)
+        try:
+            results.append(_analyze_block(block, max_interval))
+        except ValueError as exc:
+            # Keep the automatic PDF usable and visibly account for every
+            # cost-configured block (explicit selection still fails).
+            logging.getLogger(__name__).warning("Custo não calculado para %s: %s", block.name, exc)
+            results.append({"block": block.name, "error": str(exc)})
     return results

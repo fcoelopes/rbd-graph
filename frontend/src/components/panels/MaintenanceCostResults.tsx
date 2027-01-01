@@ -4,6 +4,8 @@ const number = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 3 });
 const rate = new Intl.NumberFormat("pt-BR", { maximumSignificantDigits: 8 });
 
 export function MaintenanceCostResults({ result }: { result: MaintenanceCostResponse }) {
+  const wara = result.method === "wara_infinity";
+  const staticOptimum = wara ? result.static_interval : result.optimal_interval;
   const points = result.curve.filter((point) => point.interval > 0 && point.cost_rate > 0 && Number.isFinite(point.cost_rate));
   const width = 320;
   const height = 190;
@@ -20,24 +22,33 @@ export function MaintenanceCostResults({ result }: { result: MaintenanceCostResp
   const x = (value: number) => left + (value - xMin) / xMax * (width - left - right);
   const y = (value: number) => top + (1 - (Math.log10(value) - logMin) / logRange) * (height - top - bottom);
   const path = points.map((point, index) => `${index === 0 ? "M" : "L"} ${x(point.interval).toFixed(2)} ${y(point.cost_rate).toFixed(2)}`).join(" ");
-  const optimumX = result.optimal_interval == null ? null : x(result.optimal_interval);
-  const recommendation = result.optimal_interval == null ? "Operar até a falha" : number.format(result.optimal_interval)+" h";
+  const optimumX = staticOptimum == null ? null : x(staticOptimum);
+  const recommendation = result.recommended_strategy === "failure_limit" && result.optimal_virtual_age != null
+    ? number.format(result.optimal_virtual_age) + " h de idade virtual"
+    : result.optimal_interval == null ? "Operar até a falha" : number.format(result.optimal_interval) + " h";
+  const strategyLabel = result.recommended_strategy === "failure_limit" ? "Limite de falha"
+    : result.policy === "run_to_failure" ? "Política de menor custo"
+    : wara ? "Intervalo estático recomendado" : "Intervalo ótimo de troca preventiva";
   const axis = new Intl.NumberFormat("pt-BR",{maximumSignificantDigits:3,notation:yMin<.001?"scientific":"standard"});
-  const optimumY = y(result.minimum_cost_rate);
+  const optimumY = y(wara ? result.static_cost_rate ?? result.minimum_cost_rate : result.minimum_cost_rate);
 
   return (
     <section className="panel-section results-panel maintenance-results">
       <div className="results-header"><div><span className="panel-kicker">Custo de manutenção</span><h3>{result.block}</h3></div></div>
       <div className="maintenance-kpi">
-        <span>{optimumX===null?"Política de menor custo":"Intervalo ótimo de troca preventiva"}</span>
+        <span>{strategyLabel}</span>
         <strong>{recommendation}</strong>
         <small>Custo de longo prazo · {rate.format(result.minimum_cost_rate)} / h</small>
       </div>
       <dl className="maintenance-details">
         <div><dt>Operar até a falha</dt><dd>{rate.format(result.run_to_failure_rate)} / h</dd></div>
         <div><dt>Economia estimada</dt><dd>{number.format(result.savings_percent)}%</dd></div>
-        <div><dt>Vida média</dt><dd>{number.format(result.mttf)} h</dd></div>
+        <div><dt>{wara ? "Intervalo médio entre falhas (sem PM)" : "Vida média"}</dt><dd>{number.format(result.mttf)} h</dd></div>
       </dl>
+      {wara && <dl className="maintenance-details">
+        <div><dt>Política estática</dt><dd>{result.static_interval == null ? "Sem PM" : number.format(result.static_interval) + " h"} · {rate.format(result.static_cost_rate ?? 0)} / h</dd></div>
+        <div><dt>Limite de idade virtual</dt><dd>{result.failure_limit_age == null ? "Sem PM" : number.format(result.failure_limit_age) + " h"} · {rate.format(result.failure_limit_cost_rate ?? 0)} / h</dd></div>
+      </dl>}
       <div className="maintenance-chart">
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Curva de custo esperado por hora. Recomendação: ${recommendation}.`}>
           <line x1={left} y1={top} x2={left} y2={height-bottom} stroke="#7184a8" />
@@ -53,7 +64,7 @@ export function MaintenanceCostResults({ result }: { result: MaintenanceCostResp
           <text x={left-5} y={top+5} textAnchor="end" fill="#a8b8d9" fontSize="9">{axis.format(yMax)}</text>
           <text x={left-5} y={height-bottom} textAnchor="end" fill="#a8b8d9" fontSize="9">{axis.format(yMin)}</text>
         </svg>
-        <small>Custo por hora em escala logarítmica. Linha verde tracejada · operar até a falha.</small>
+        <small>{wara ? "Curva da política estática; marcador = melhor intervalo estático. " : ""}Custo por hora em escala logarítmica. Linha verde tracejada · operar até a falha.</small>
       </div>
       <dl className="maintenance-details"><div><dt>PMM / preventivo (Cp)</dt><dd>{number.format(result.preventive_cost)}</dd></div><div><dt>Corretivo (Cf)</dt><dd>{number.format(result.corrective_cost)}</dd></div><div><dt>Modelo</dt><dd>{result.distribution}</dd></div></dl>
       <p className="muted">{result.method_note}</p>

@@ -39,7 +39,7 @@ import { BlockProperties } from "../components/panels/BlockProperties";
 import { GateProperties } from "../components/panels/GateProperties";
 import { ResultsPanel } from "../components/panels/ResultsPanel";
 import { RamSimulationDialog } from "../components/panels/RamSimulationDialog";
-import { MaintenanceCostDialog } from "../components/panels/MaintenanceCostDialog";
+import { MaintenanceCostDialog, supportsMaintenanceCost } from "../components/panels/MaintenanceCostDialog";
 import { useResultsStore } from "../store/results";
 import { Terminal, Join, Junction } from "../components/canvas/DirectNodes";
 import { directNode, junctionNode, restoreDirect, start, end, terminal, wire, canWire, freeSlot, organize, simplifyParallelLayer } from "../utils/direct-flow";
@@ -1537,7 +1537,7 @@ function EditorContent() {
         open={isMaintenanceDialogOpen}
         blocks={canvasBlocks}
         defaults={{
-          block: (selectedBlock && !selectedBlock.model_type.startsWith("repairable") ? selectedBlock.name : "") || lastMaintenanceParams?.block || canvasBlocks.find((item) => !item.model_type.startsWith("repairable"))?.name || "",
+          block: (selectedBlock && supportsMaintenanceCost(selectedBlock) ? selectedBlock.name : "") || lastMaintenanceParams?.block || canvasBlocks.find(supportsMaintenanceCost)?.name || "",
         }}
         disabled={isBusy}
         onClose={() => setIsMaintenanceDialogOpen(false)}

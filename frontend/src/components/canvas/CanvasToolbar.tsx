@@ -47,7 +47,7 @@ export function CanvasToolbar({
           <button type="button" onClick={onSimulate} disabled={isBusy} title="Simular disponibilidade RAM"><Activity size={16} /> Simular RAM</button>
           <button type="button" onClick={onBco} disabled={isBusy}>Otimizar BCO</button>
           <button type="button" onClick={onArincIC} disabled={isBusy} title="Alocar metas ARINC-IC">ARINC-IC</button>
-          <button type="button" onClick={onMaintenanceCost} disabled={isBusy} title="Calcular custo ótimo de substituição preventiva"><Wrench size={16} /> Custo ótimo</button>
+          <button type="button" onClick={onMaintenanceCost} disabled={isBusy} title="Calcular custo ótimo de manutenção por bloco"><Wrench size={16} /> Custo ótimo</button>
         </div>
         <button type="button" className="toolbar-report" onClick={onReport} disabled={isBusy} title="Gerar relatório PDF"><FileDown size={16} /> {reportIncludesRam && reportIncludesArinc ? "PDF RAM + ARINC" : reportIncludesRam ? "PDF com RAM" : reportIncludesArinc ? "PDF com ARINC" : "Relatório PDF"}</button>
       </div>
