@@ -994,8 +994,9 @@ def optimize_allocation(
         for b in all_blocks:
             b._override_r = None
 
-    if not active_idx:
-        # Nenhum bloco tem margem — retorna estado atual sem otimizar
+    if R_current >= R_target or not active_idx:
+        # Uma meta já atendida não exige investimento; componentes sem margem
+        # nunca podem produzir uma solução falsamente factível.
         block_results = [
             BlockAllocationResult(
                 name=all_blocks[i].name,
@@ -1014,7 +1015,7 @@ def optimize_allocation(
             R_target=R_target, R_achieved=R_current,
             total_cost=0.0,
             blocks=block_results,
-            feasible=R_current >= R_target - 1e-4,
+            feasible=R_current >= R_target,
         )
 
     # Vetores apenas dos blocos ativos — SLSQP opera só neles
@@ -1045,49 +1046,97 @@ def optimize_allocation(
         for j in range(len(active_idx))
     ]
 
-    def log_total_cost(Rs_active: np.ndarray) -> float:
-        logs = [
+    def log_cost_and_gradient(Rs_active: np.ndarray) -> tuple[float, np.ndarray]:
+        logs = np.array([
             _log_cost(float(Rs_active[j]), R_mins_a[j], R_maxs_a[j], feas_a[j],
                       custos_a[j], custo_ref)
             for j in range(len(active_idx))
-        ]
-        largest = max(logs)
-        return largest + math.log(sum(math.exp(value - largest) for value in logs))
+        ])
+        largest = float(max(logs))
+        weights = np.exp(logs - largest)
+        weight_sum = float(np.sum(weights))
+        # Derivative of log(C_i). The log-sum-exp gradient is the
+        # cost-weighted derivative, avoiding overflow at high targets.
+        slopes = ((1.0 - np.asarray(feas_a)) *
+                  (np.asarray(R_maxs_a) - np.asarray(R_mins_a)) /
+                  (np.asarray(R_maxs_a) - Rs_active) ** 2)
+        return largest + math.log(weight_sum), weights / weight_sum * slopes
+
+    def sys_gradient(Rs_active: np.ndarray) -> np.ndarray:
+        # An independent RBD tree is multilinear in each component's R.
+        # Evaluate the exact Birnbaum derivative at the candidate, not a
+        # finite difference around the original reliability.
+        gradient = np.empty_like(Rs_active)
+        for j in range(len(Rs_active)):
+            probe = Rs_active.copy()
+            probe[j] = 1.0
+            high = sys_reliability(probe)
+            probe[j] = 0.0
+            low = sys_reliability(probe)
+            gradient[j] = high - low
+        return gradient
 
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
     R_max_system = sys_reliability(upper)
-    if R_max_system < R_target - 1e-6:
+    if R_max_system < R_target:
         raise ValueError(
             f"Meta R={R_target:.6f} não atingível: máximo configurado do sistema "
             f"é R={R_max_system:.6f}. Revise R_max ou a meta."
         )
 
-    # Começar em um ponto factível evita que o SLSQP se perca muito longe da
-    # restrição. A interpolação é monotônica para gates RBD suportados.
-    lo, hi = 0.0, 1.0
-    for _ in range(80):
-        mid = (lo + hi) / 2.0
-        candidate = lower + mid * (upper - lower)
-        if sys_reliability(candidate) >= R_target:
-            hi = mid
-        else:
-            lo = mid
-    x0 = lower + hi * (upper - lower)
+    def feasible_boundary(start: np.ndarray) -> np.ndarray:
+        """Find the first feasible point toward the feasible upper bounds."""
+        if sys_reliability(start) >= R_target:
+            return start.copy()
+        lo, hi = 0.0, 1.0
+        feasible = upper.copy()
+        for _ in range(80):
+            mid = (lo + hi) / 2.0
+            candidate = start + mid * (upper - start)
+            if sys_reliability(candidate) >= R_target:
+                hi, feasible = mid, candidate
+            else:
+                lo = mid
+        return feasible
 
-    res = minimize(
-        log_total_cost, x0, method="SLSQP",
-        bounds=bounds,
-        constraints=[{"type": "ineq", "fun": lambda Rs: sys_reliability(Rs) - R_target}],
-        options={"ftol": 1e-9, "maxiter": 1000},
-    )
-
-    R_achieved  = sys_reliability(res.x)
-    if not np.all(np.isfinite(res.x)) or R_achieved < R_target - 1e-6:
+    x0 = feasible_boundary(lower)
+    log_initial, initial_gradient = log_cost_and_gradient(x0)
+    # Constant positive scaling preserves the optimizer's minimizer and
+    # improves the relative conditioning of objective and constraint.
+    # Scale ftol by the same constant: the original 1e-9 objective
+    # tolerance is not relaxed. Keep the constraint in reliability units.
+    scales = [max(1.0, abs(log_initial)), max(1.0, float(np.max(np.abs(initial_gradient))))]
+    candidates = []
+    for scale in dict.fromkeys(scales):
+        res = minimize(
+            lambda Rs: log_cost_and_gradient(Rs)[0] / scale, x0, method="SLSQP",
+            jac=lambda Rs: log_cost_and_gradient(Rs)[1] / scale,
+            bounds=bounds,
+            constraints=[{"type": "ineq", "fun": lambda Rs: sys_reliability(Rs) - R_target,
+                          "jac": sys_gradient}],
+            options={"ftol": 1e-9 / scale, "maxiter": 1000},
+        )
+        if not res.success or not np.all(np.isfinite(res.x)):
+            continue
+        solution = np.clip(res.x, lower, upper)
+        # Do not accept an infeasible solver result as optimal. Only
+        # polish a small residual within the old 1e-6 validation limit,
+        # then require the actual recalculated R to meet the full target.
+        if sys_reliability(solution) < R_target - 1e-6:
+            continue
+        solution = feasible_boundary(solution)
+        if sys_reliability(solution) >= R_target:
+            candidates.append(solution)
+            break
+    if not candidates:
+        attained = sys_reliability(np.clip(res.x, lower, upper)) if np.all(np.isfinite(res.x)) else float("nan")
         raise RuntimeError(
             "O otimizador não convergiu para uma solução que satisfaça a meta "
-            f"(atingido={R_achieved:.6f}, meta={R_target:.6f}; {res.message})."
+            f"(atingido={attained:.6f}, meta={R_target:.6f}; {res.message})."
         )
+    solution = candidates[0]
+    R_achieved = sys_reliability(solution)
 
     # Monta resultado para todos os blocos
     # Ativos: valores otimizados; Inativos: fixos em R_atual com delta=0 e cost=0
@@ -1096,7 +1145,7 @@ def optimize_allocation(
     for i in range(n):
         if i in active_map:
             j        = active_map[i]
-            R_tgt    = float(res.x[j])
+            R_tgt    = float(solution[j])
             cost_val = _cost(R_tgt, R_mins_a[j], R_maxs_a[j], feas_a[j],
                              custos_a[j], custo_ref)
         else:
@@ -1122,7 +1171,7 @@ def optimize_allocation(
         R_target=R_target, R_achieved=R_achieved,
         total_cost=total_cost_value,
         blocks=block_results,
-        feasible=R_achieved >= R_target - 1e-4,
+        feasible=R_achieved >= R_target,
     )
 
 
