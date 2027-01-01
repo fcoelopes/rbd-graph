@@ -9,6 +9,8 @@ from ipaddress import ip_address
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
+from typing import Literal
+from pydantic import BaseModel
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
@@ -402,6 +404,58 @@ def update_block(system: str, block: str, body: BlockUpdate):
     if not updated:
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     return BlockResponse(**updated)
+
+
+class LifetimeDistributionUpdate(BaseModel):
+    distribution: Literal["weibull", "exponential", "normal", "lognormal"] | None
+
+
+def _lifetime_diagnostic_data(system: str, block: str, mode: str | None):
+    _require_system(system)
+    asset = next((b for b in db.list_blocks(system) if b["name"] == block), None)
+    if asset is None:
+        raise HTTPException(404, "Bloco não encontrado.")
+    modes = db.list_failure_modes(system, block)
+    if asset.get("model_type") == "repairable_crow":
+        raise HTTPException(422, "Crow-AMSAA exige um diagnóstico específico de processo reparável.")
+    if mode is None:
+        if modes or asset.get("model_type") in ("failure_modes", "repairable_failure_modes"):
+            raise HTTPException(422, "Selecione um modo de falha para avaliar o ajuste.")
+        return asset, asset.get("ttf") or [], asset.get("suspended") or [], False
+    item = next((m for m in modes if m["name"] == mode), None)
+    if not item:
+        raise HTTPException(404, "Modo de falha não encontrado.")
+    # Mesmo tratamento dos riscos competitivos do motor.
+    censored = list(item.get("suspended") or [])
+    censored.extend(t for other in modes if other["name"] != mode for t in other.get("ttf") or [])
+    return item, item.get("ttf") or [], censored, bool(db.load_prior(system, block, mode))
+
+
+@app.get("/systems/{system}/blocks/{block}/fit-diagnostics")
+def fit_diagnostics(system: str, block: str, mode: str | None = Query(None)):
+    from rbd.fit_diagnostics import lifetime_diagnostics
+
+    item, ttf, censored, has_prior = _lifetime_diagnostic_data(system, block, mode)
+    try:
+        return lifetime_diagnostics(ttf, censored, item.get("selected_distribution"), has_prior=has_prior)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.put("/systems/{system}/blocks/{block}/fit-diagnostics")
+def select_lifetime_distribution(system: str, block: str, body: LifetimeDistributionUpdate, mode: str | None = Query(None)):
+    _, ttf, censored, _ = _lifetime_diagnostic_data(system, block, mode)
+    if body.distribution is not None:
+        try:
+            from rbd.fit_diagnostics import lifetime_diagnostics
+            diagnostic = lifetime_diagnostics(ttf, censored, body.distribution)
+            if not diagnostic["selected_available"]:
+                raise ValueError("Distribuição indisponível para estes dados.")
+        except (ValueError, RuntimeError, ArithmeticError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+    if not db.set_lifetime_distribution(system, block, body.distribution, mode):
+        raise HTTPException(404, "Bloco ou modo não encontrado.")
+    return {"selected_distribution": body.distribution}
 
 
 @app.delete("/systems/{system}/blocks/{block}", status_code=204)

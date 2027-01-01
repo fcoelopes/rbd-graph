@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
+import { FitDiagnosticsDialog } from "./FitDiagnosticsDialog";
 import { updateBlock, type BlockUpdatePayload } from "../../api/blocks";
 import { createFailureMode, deleteFailureMode, listFailureModes, updateFailureMode, type FailureMode } from "../../api/failureModes";
 import { getErrorMessage } from "../../api/client";
@@ -42,6 +43,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
   const [modeBusy, setModeBusy] = useState(false);
   const [modeError, setModeError] = useState("");
   const [modeStatus, setModeStatus] = useState("");
+  const [diagnostic, setDiagnostic] = useState<{ mode?: string } | null>(null);
 
   useEffect(() => {
     setTargetGateName(currentGateName ?? "");
@@ -56,6 +58,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
   useEffect(() => {
     let active = true;
     setModes([]);
+    setDiagnostic(null);
     setModesLoading(true);
     setModeDraft(null);
     setModeError("");
@@ -115,6 +118,10 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
         </button>
       </div>
 
+      {(block.model_type === "non_repairable" || block.model_type === "replaceable") && (
+        <button type="button" className="compact-button fit-diagnostic-trigger" disabled={isSaving} onClick={() => setDiagnostic({})}>Diagnóstico de ajuste</button>
+      )}
+      {diagnostic && <FitDiagnosticsDialog system={system} block={block.name} mode={diagnostic.mode} onClose={() => setDiagnostic(null)} onSaved={onModesChanged} />}
       <div className="block-gate-assignment">
         <label htmlFor={`block-gate-${block.name}`}>Gate do bloco</label>
         <div>
@@ -297,6 +304,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
                       setModeError(""); setModeStatus("");
                     }}>Editar</button>
                   </div>
+                  <button type="button" className="compact-button fit-diagnostic-trigger" disabled={modeBusy} onClick={() => setDiagnostic({ mode: mode.name })}>Diagnóstico de ajuste</button>
                   {editingMode === mode.name && modeDraft ? renderModeDraft() : null}
                 </div>
               ))}

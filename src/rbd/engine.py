@@ -35,11 +35,13 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 LIFETIME_FIT_METHOD = "MLE"
 
 
-def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Distribution, list[AICcEntry], bool]:
+def fit_best(ttf: list[float], suspended: list[float] | None = None,
+             selected_distribution: str | None = None) -> tuple[Distribution, list[AICcEntry], bool]:
     from reliability.Fitters import (
-        Fit_Weibull_2P, Fit_Exponential_1P,
-        Fit_Normal_2P, Fit_Lognormal_2P,
+        Fit_Weibull_2P, Fit_Normal_2P, Fit_Lognormal_2P,
     )
+    from reliability.Probability_plotting import plotting_positions
+    from reliability.Utils import anderson_darling
 
     if not ttf:
         raise RuntimeError("Nenhum TTF fornecido para ajuste.")
@@ -55,7 +57,6 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
 
     for cls, build in [
         (Fit_Weibull_2P,     lambda r: Distribution("weibull",     {"beta": r.beta,  "eta": r.alpha},  float(r.AICc))),
-        (Fit_Exponential_1P, lambda r: Distribution("exponential", {"lambda_": r.Lambda},               float(r.AICc))),
         (Fit_Normal_2P,      lambda r: Distribution("normal",      {"mu": r.mu, "sigma": r.sigma},      float(r.AICc))),
         (Fit_Lognormal_2P,   lambda r: Distribution("lognormal",   {"mu_ln": r.mu, "sigma_ln": r.sigma},float(r.AICc))),
     ]:
@@ -63,23 +64,46 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
             r = cls(**kw)
             fitted = build(r)
             fitted._mle = "MLE" in r.method
-            candidates.append((float(r.AICc), fitted, float(r.AD), "MLE" in r.method))
+            if math.isfinite(fitted.aicc) and all(math.isfinite(v) for v in fitted.params.values()):
+                candidates.append((float(r.AICc), fitted, float(r.AD), "MLE" in r.method))
         except Exception:
             pass
+
+    # The one-parameter exponential has a closed-form MLE. Using it
+    # avoids the numerical optimizer's scale-dependent stopping error.
+    observations = list(ttf) + list(suspended or [])
+    n = len(observations)
+    if n > 2 and all(math.isfinite(t) and t > 0 for t in observations):
+        rate = len(ttf) / math.fsum(observations)
+        ll = len(ttf) * math.log(rate) - rate * math.fsum(observations)
+        dist = Distribution("exponential", {"lambda_": rate}, 2 - 2 * ll + 4 / (n - 2))
+        dist._mle = True
+        x, y = plotting_positions(failures=ttf, right_censored=suspended or None)
+        ad = float(anderson_darling(-np.expm1(-rate * np.asarray(x)), y))
+        candidates.append((dist.aicc, dist, ad, True))
 
     if not candidates:
         raise RuntimeError("Nenhuma distribuição convergiu para os TTFs fornecidos.")
 
-    _, best_dist, _, _ = min(candidates, key=lambda x: x[0])
+    ranked = sorted(candidates, key=lambda x: x[0])
+    if selected_distribution is not None:
+        selected = next((row for row in ranked if row[1].dist_type == selected_distribution), None)
+        if selected is None:
+            raise ValueError(f"A distribuição manual '{selected_distribution}' não está disponível para estes dados. "
+                             "Revise o ajuste ou volte à seleção automática.")
+    else:
+        selected = ranked[0]
+    _, best_dist, _, _ = selected
     aicc_table = [
         AICcEntry(
-            dist_type=d.dist_type, aicc=d.aicc, ad=ad,
+            dist_type=d.dist_type, aicc=d.aicc, ad=ad, params=d.params,
+            fit_method="MLE" if mle else "Outro (fallback)",
             **diagnose(d.dist_type, ad, ttf, suspended, mle),
             selected=(d.dist_type == best_dist.dist_type),
         )
-        for _, d, ad, mle in sorted(candidates, key=lambda x: x[0])
+        for _, d, ad, mle in ranked
     ]
-    return best_dist, aicc_table, aicc_table[0].ad_warn
+    return best_dist, aicc_table, next(row.ad_warn for row in aicc_table if row.selected)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -350,6 +374,7 @@ class FailureModeNode:
     aicc_table:   list[AICcEntry]     = field(default_factory=list)
     ad_warn:      bool                = False
     new_prior:    dict | None         = None  # posterior após fit — para salvar
+    selected_distribution: str | None = None
 
     def fit(self, suspended_auto: list[float] | None = None):
         """
@@ -364,7 +389,8 @@ class FailureModeNode:
         """
         all_suspended = (suspended_auto or []) + self.suspended
 
-        if self.prior_params:
+        self.new_prior = None
+        if self.prior_params and self.selected_distribution is None:
             # Atualização Bayesiana sequencial
             try:
                 dist, new_prior = fit_bayesian_update(
@@ -394,9 +420,11 @@ class FailureModeNode:
         self.dist, self.aicc_table, self.ad_warn = fit_best(
             self.ttf,
             suspended=all_suspended if all_suspended else None,
+            selected_distribution=self.selected_distribution,
         )
-        # Inicializa prior para próxima atualização
-        self.new_prior = _init_prior_from_mle(self.dist, self.ttf, all_suspended)
+        # A escolha manual usa MLE, sem criar posterior sequencial.
+        if self.selected_distribution is None:
+            self.new_prior = _init_prior_from_mle(self.dist, self.ttf, all_suspended)
 
     def R(self, t: float) -> float:
         if self.dist is None:
@@ -424,6 +452,7 @@ class BlockNode:
     repair_effectiveness_q: float            = 0.0
     failure_modes: list[FailureModeNode]     = field(default_factory=list)
     _override_r:   float | None              = field(default=None, repr=False)
+    selected_distribution: str | None       = None
 
     def fit(self):
         if self.failure_modes:
@@ -450,6 +479,7 @@ class BlockNode:
             self.dist, self.aicc_table, self.ad_warn = fit_best(
                 self.ttf,
                 suspended=self.suspended if self.suspended else None,
+                selected_distribution=self.selected_distribution,
             )
         else:
             raise RuntimeError(
@@ -623,6 +653,7 @@ def _build_tree(raw: dict) -> GateNode:
                             ttf=fm["ttf"],
                             suspended=fm.get("suspended") or [],
                             prior_params=fm.get("prior_params"),
+                            selected_distribution=fm.get("selected_distribution"),
                         )
                         for fm in child.get("failure_modes") or []
                     ]
@@ -648,6 +679,7 @@ def _build_tree(raw: dict) -> GateNode:
                         repair_policy=child.get("repair_policy") or "perfect_repair",
                         repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
                         failure_modes=failure_modes,
+                        selected_distribution=child.get("selected_distribution"),
                     )
                 b.fit()
                 node.children.append(b)
