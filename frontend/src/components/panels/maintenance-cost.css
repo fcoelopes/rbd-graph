@@ -1,0 +1,35 @@
+/* Scope the readability changes to this analysis, not the shared editor. */
+.editor-page .right-panel .maintenance-results .maintenance-kpi strong {
+  color: var(--studio-blue, #215fa3);
+}
+.editor-page .right-panel .maintenance-results .maintenance-kpi span,
+.editor-page .right-panel .maintenance-results .maintenance-kpi small,
+.editor-page .right-panel .maintenance-results .maintenance-chart small,
+.editor-page .right-panel .maintenance-results .maintenance-details dt {
+  color: var(--studio-muted, #526d90);
+}
+.maintenance-results .maintenance-details div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 8px;
+}
+.maintenance-results .maintenance-details dd {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+  font-size: .875rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.maintenance-results .maintenance-details dd span {
+  display: block;
+}
+.maintenance-results .maintenance-details .maintenance-model dd {
+  /* Distribution labels may be longer than the sidebar. */
+  max-width: 134px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.maintenance-results .maintenance-axis-label {
+  fill: var(--studio-muted, #526d90);
+}

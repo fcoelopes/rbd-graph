@@ -1,4 +1,5 @@
 import type { MaintenanceCostResponse } from "../../api/analysis";
+import "./maintenance-cost.css";
 
 const number = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 3 });
 const rate = new Intl.NumberFormat("pt-BR", { maximumSignificantDigits: 8 });
@@ -41,13 +42,13 @@ export function MaintenanceCostResults({ result }: { result: MaintenanceCostResp
         <small>Custo de longo prazo · {rate.format(result.minimum_cost_rate)} / h</small>
       </div>
       <dl className="maintenance-details">
-        <div><dt>Operar até a falha</dt><dd>{rate.format(result.run_to_failure_rate)} / h</dd></div>
+        <div><dt>Operar até a falha</dt><dd>{rate.format(result.run_to_failure_rate)} / h</dd></div>
         <div><dt>Economia estimada</dt><dd>{number.format(result.savings_percent)}%</dd></div>
-        <div><dt>{wara ? "Intervalo médio entre falhas (sem PM)" : "Vida média"}</dt><dd>{number.format(result.mttf)} h</dd></div>
+        <div><dt>{wara ? "Intervalo médio entre falhas (sem PM)" : "Vida média"}</dt><dd>{number.format(result.mttf)} h</dd></div>
       </dl>
       {wara && <dl className="maintenance-details">
-        <div><dt>Política estática</dt><dd>{result.static_interval == null ? "Sem PM" : number.format(result.static_interval) + " h"} · {rate.format(result.static_cost_rate ?? 0)} / h</dd></div>
-        <div><dt>Limite de idade virtual</dt><dd>{result.failure_limit_age == null ? "Sem PM" : number.format(result.failure_limit_age) + " h"} · {rate.format(result.failure_limit_cost_rate ?? 0)} / h</dd></div>
+        <div><dt>Política estática</dt><dd><span>{result.static_interval == null ? "Sem PM" : number.format(result.static_interval) + " h"}</span><span>{rate.format(result.static_cost_rate ?? result.run_to_failure_rate)} / h</span></dd></div>
+        <div><dt>Limite de idade virtual</dt><dd><span>{result.failure_limit_age == null ? "Sem PM" : number.format(result.failure_limit_age) + " h"}</span><span>{rate.format(result.failure_limit_cost_rate ?? result.run_to_failure_rate)} / h</span></dd></div>
       </dl>}
       <div className="maintenance-chart">
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Curva de custo esperado por hora. Recomendação: ${recommendation}.`}>
@@ -59,14 +60,14 @@ export function MaintenanceCostResults({ result }: { result: MaintenanceCostResp
           <line x1={optimumX} y1={top} x2={optimumX} y2={height-bottom} stroke="#eeb567" strokeDasharray="4 3" />
           <circle cx={optimumX} cy={optimumY} r="5" fill="#eeb567" />
           </>}
-          <text x={left} y={height-8} fill="#a8b8d9" fontSize="10">0</text>
-          <text x={width-right} y={height-8} textAnchor="end" fill="#a8b8d9" fontSize="10">{number.format(xMax)} h</text>
-          <text x={left-5} y={top+5} textAnchor="end" fill="#a8b8d9" fontSize="9">{axis.format(yMax)}</text>
-          <text x={left-5} y={height-bottom} textAnchor="end" fill="#a8b8d9" fontSize="9">{axis.format(yMin)}</text>
+          <text x={left} y={height-8} className="maintenance-axis-label" fontSize="10">0</text>
+          <text x={width-right} y={height-8} textAnchor="end" className="maintenance-axis-label" fontSize="10">{number.format(xMax)} h</text>
+          <text x={left-5} y={top+5} textAnchor="end" className="maintenance-axis-label" fontSize="9">{axis.format(yMax)}</text>
+          <text x={left-5} y={height-bottom} textAnchor="end" className="maintenance-axis-label" fontSize="9">{axis.format(yMin)}</text>
         </svg>
         <small>{wara ? "Curva da política estática; marcador = melhor intervalo estático. " : ""}Custo por hora em escala logarítmica. Linha verde tracejada · operar até a falha.</small>
       </div>
-      <dl className="maintenance-details"><div><dt>PMM / preventivo (Cp)</dt><dd>{number.format(result.preventive_cost)}</dd></div><div><dt>Corretivo (Cf)</dt><dd>{number.format(result.corrective_cost)}</dd></div><div><dt>Modelo</dt><dd>{result.distribution}</dd></div></dl>
+      <dl className="maintenance-details"><div><dt>PMM / preventivo (Cp)</dt><dd>{number.format(result.preventive_cost)}</dd></div><div><dt>Corretivo (Cf)</dt><dd>{number.format(result.corrective_cost)}</dd></div><div className="maintenance-model"><dt>Modelo</dt><dd>{result.distribution}</dd></div></dl>
       <p className="muted">{result.method_note}</p>
       <p className="muted">Ao gerar o PDF agora, este gráfico e estes parâmetros serão incluídos no relatório.</p>
     </section>
