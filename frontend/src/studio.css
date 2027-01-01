@@ -771,3 +771,32 @@
   border-radius: 999px;
   background: #aeb8c2;
 }
+
+/* Fixed overlay keeps the preview legible at any React Flow zoom level. */
+.block-reliability-tooltip {
+  position: fixed;
+  z-index: 1200;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  border: 1px solid #c7d9ea;
+  border-radius: 10px;
+  background: #fff;
+  color: #173253;
+  box-shadow: 0 12px 32px rgba(22, 50, 83, .2);
+  padding: 10px 11px 7px;
+  pointer-events: none;
+}
+.block-reliability-tooltip-heading,
+.block-reliability-tooltip-footer { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.block-reliability-tooltip-heading strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.block-reliability-tooltip-heading span,
+.block-reliability-tooltip-footer { color: #52708e; font-size: 11px; }
+.block-reliability-tooltip svg { display: block; width: 100%; height: auto; margin: 5px 0 2px; }
+.block-reliability-tooltip .preview-grid { stroke: #dce8f3; stroke-width: 1; }
+.block-reliability-tooltip .preview-axis-label { fill: #64809c; font-size: 9px; }
+.block-reliability-tooltip .preview-area { fill: #dff3f2; }
+.block-reliability-tooltip .preview-line { fill: none; stroke: #087e73; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.block-reliability-tooltip .preview-mission { stroke: #d4920a; stroke-width: 1; stroke-dasharray: 3 3; }
+.block-reliability-tooltip .preview-point { fill: #d4920a; stroke: #fff; stroke-width: 1; }
+.block-reliability-tooltip-footer { border-top: 1px solid #e4edf5; padding-top: 5px; }
