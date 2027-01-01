@@ -1050,6 +1050,19 @@ def optimize_allocation(
         options={"ftol": 1e-9, "maxiter": 1000},
     )
 
+    # Near R_max the cost gradient can overwhelm the probability constraint.
+    # A positive constant rescales the objective without moving its minimum.
+    if not res.success or sys_reliability(res.x) < R_target - 1e-6:
+        scale = max(1., abs(log_total_cost(x0)))
+        retry = minimize(
+            lambda x: log_total_cost(x) / scale, x0, method="SLSQP",
+            bounds=bounds,
+            constraints=[{"type": "ineq", "fun": lambda x: sys_reliability(x) - R_target}],
+            options={"ftol": 1e-11, "maxiter": 1000},
+        )
+        if retry.success and sys_reliability(retry.x) >= R_target - 1e-6:
+            res = retry
+
     R_achieved  = sys_reliability(res.x)
     if not np.all(np.isfinite(res.x)) or R_achieved < R_target - 1e-6:
         raise RuntimeError(
