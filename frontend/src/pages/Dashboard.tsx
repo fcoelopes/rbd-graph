@@ -1,3 +1,4 @@
+import { createFailureMode } from "../api/failureModes";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useNavigate } from "react-router-dom";
@@ -295,8 +296,9 @@ async function buildTemplateSystem(system: string, template: EquipmentTemplate) 
   for (const link of template.gateLinks) {
     await connectGateToGate(system, link.gate, link.target, link.position);
   }
-  for (const { gate, position, ...payload } of template.blocks) {
+  for (const { gate, position, modes, ...payload } of template.blocks) {
     const created = await createBlock(system, payload);
+    for (const mode of modes ?? []) await createFailureMode(system, created.name, mode);
     await connectBlockToGate(system, created.name, gate, position);
   }
 }
