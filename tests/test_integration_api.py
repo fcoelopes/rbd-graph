@@ -17,7 +17,7 @@ from rbd.engine_sim import _build_block_specs
 from rbd.engine_sim import _sample_lifetime_from_virtual_age
 from rbd.engine_sim import _virtual_age_after_repair
 from rbd.engine_sim import _downsample_empirical_cdf
-from rbd.models import AuthRequest, BlockCalcResult, BlockMetrics, CalcResponse, SystemMetrics
+from rbd.models import AuthRequest, BlockCalcResult, BlockMetrics, CalcResponse, ImportancePair, SystemMetrics
 from rbd.report import generate_report_pdf
 from rbd.report import _analysis_context, _color_for_availability, _ram_curves_chart, _rank_components, _semantic_label
 from rbd.snapshots import normalize_snapshot, require_snapshot
@@ -1458,8 +1458,12 @@ def test_calc_route_persists_snapshots_and_prior_updates(monkeypatch):
                     bx_life=100.0,
                     bx=10.0,
                     hazard_t=0.001,
-                    birnbaum_importance=1.0,
-                    criticality_importance=1.0,
+                    # Legacy scalar metrics describe the primary basis; snapshots
+                    # must use the explicit reliability importance pair.
+                    birnbaum_importance=0.2,
+                    criticality_importance=0.3,
+                    reliability_importance=ImportancePair(birnbaum=1.0, criticality=0.9),
+                    availability_importance=ImportancePair(birnbaum=0.2, criticality=0.3),
                     R_equipamento=0.9,
                     R_sistema=0.9,
                 ),
@@ -1486,6 +1490,8 @@ def test_calc_route_persists_snapshots_and_prior_updates(monkeypatch):
     assert response.status_code == 200
     assert saved_neo4j[0]["block"] == "B1"
     assert saved_neo4j[0]["R_componente"] == 0.9
+    assert saved_neo4j[0]["birnbaum_importance"] == 1.0
+    assert saved_neo4j[0]["criticality_importance"] == 0.9
     assert saved_tsdb == saved_neo4j
     assert saved_priors == [("S1", "B1", "M1", {"dist_type": "exponential"})]
 

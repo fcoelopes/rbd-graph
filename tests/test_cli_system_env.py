@@ -70,8 +70,8 @@ def test_positional_system_still_required_without_environment(monkeypatch):
 
     result = runner.invoke(cli.app, ["system", "topology", "--raw"], env={"RBD_SYSTEM": ""})
 
-    assert result.exit_code != 0
-    assert "SYSTEM" in result.output
+    assert result.exit_code == 2
+    assert "missing argument 'system'" in result.output.casefold()
 
 
 def test_list_commands_use_rbd_system(monkeypatch):

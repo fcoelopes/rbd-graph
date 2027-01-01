@@ -35,11 +35,13 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 LIFETIME_FIT_METHOD = "MLE"
 
 
-def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Distribution, list[AICcEntry], bool]:
+def fit_best(ttf: list[float], suspended: list[float] | None = None,
+             selected_distribution: str | None = None) -> tuple[Distribution, list[AICcEntry], bool]:
     from reliability.Fitters import (
-        Fit_Weibull_2P, Fit_Exponential_1P,
-        Fit_Normal_2P, Fit_Lognormal_2P,
+        Fit_Weibull_2P, Fit_Normal_2P, Fit_Lognormal_2P,
     )
+    from reliability.Probability_plotting import plotting_positions
+    from reliability.Utils import anderson_darling
 
     if not ttf:
         raise RuntimeError("Nenhum TTF fornecido para ajuste.")
@@ -55,7 +57,6 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
 
     for cls, build in [
         (Fit_Weibull_2P,     lambda r: Distribution("weibull",     {"beta": r.beta,  "eta": r.alpha},  float(r.AICc))),
-        (Fit_Exponential_1P, lambda r: Distribution("exponential", {"lambda_": r.Lambda},               float(r.AICc))),
         (Fit_Normal_2P,      lambda r: Distribution("normal",      {"mu": r.mu, "sigma": r.sigma},      float(r.AICc))),
         (Fit_Lognormal_2P,   lambda r: Distribution("lognormal",   {"mu_ln": r.mu, "sigma_ln": r.sigma},float(r.AICc))),
     ]:
@@ -63,23 +64,46 @@ def fit_best(ttf: list[float], suspended: list[float] | None = None) -> tuple[Di
             r = cls(**kw)
             fitted = build(r)
             fitted._mle = "MLE" in r.method
-            candidates.append((float(r.AICc), fitted, float(r.AD), "MLE" in r.method))
+            if math.isfinite(fitted.aicc) and all(math.isfinite(v) for v in fitted.params.values()):
+                candidates.append((float(r.AICc), fitted, float(r.AD), "MLE" in r.method))
         except Exception:
             pass
+
+    # The one-parameter exponential has a closed-form MLE. Using it
+    # avoids the numerical optimizer's scale-dependent stopping error.
+    observations = list(ttf) + list(suspended or [])
+    n = len(observations)
+    if n > 2 and all(math.isfinite(t) and t > 0 for t in observations):
+        rate = len(ttf) / math.fsum(observations)
+        ll = len(ttf) * math.log(rate) - rate * math.fsum(observations)
+        dist = Distribution("exponential", {"lambda_": rate}, 2 - 2 * ll + 4 / (n - 2))
+        dist._mle = True
+        x, y = plotting_positions(failures=ttf, right_censored=suspended or None)
+        ad = float(anderson_darling(-np.expm1(-rate * np.asarray(x)), y))
+        candidates.append((dist.aicc, dist, ad, True))
 
     if not candidates:
         raise RuntimeError("Nenhuma distribuição convergiu para os TTFs fornecidos.")
 
-    _, best_dist, _, _ = min(candidates, key=lambda x: x[0])
+    ranked = sorted(candidates, key=lambda x: x[0])
+    if selected_distribution is not None:
+        selected = next((row for row in ranked if row[1].dist_type == selected_distribution), None)
+        if selected is None:
+            raise ValueError(f"A distribuição manual '{selected_distribution}' não está disponível para estes dados. "
+                             "Revise o ajuste ou volte à seleção automática.")
+    else:
+        selected = ranked[0]
+    _, best_dist, _, _ = selected
     aicc_table = [
         AICcEntry(
-            dist_type=d.dist_type, aicc=d.aicc, ad=ad,
+            dist_type=d.dist_type, aicc=d.aicc, ad=ad, params=d.params,
+            fit_method="MLE" if mle else "Outro (fallback)",
             **diagnose(d.dist_type, ad, ttf, suspended, mle),
             selected=(d.dist_type == best_dist.dist_type),
         )
-        for _, d, ad, mle in sorted(candidates, key=lambda x: x[0])
+        for _, d, ad, mle in ranked
     ]
-    return best_dist, aicc_table, aicc_table[0].ad_warn
+    return best_dist, aicc_table, next(row.ad_warn for row in aicc_table if row.selected)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -350,6 +374,7 @@ class FailureModeNode:
     aicc_table:   list[AICcEntry]     = field(default_factory=list)
     ad_warn:      bool                = False
     new_prior:    dict | None         = None  # posterior após fit — para salvar
+    selected_distribution: str | None = None
 
     def fit(self, suspended_auto: list[float] | None = None):
         """
@@ -364,7 +389,8 @@ class FailureModeNode:
         """
         all_suspended = (suspended_auto or []) + self.suspended
 
-        if self.prior_params:
+        self.new_prior = None
+        if self.prior_params and self.selected_distribution is None:
             # Atualização Bayesiana sequencial
             try:
                 dist, new_prior = fit_bayesian_update(
@@ -394,9 +420,11 @@ class FailureModeNode:
         self.dist, self.aicc_table, self.ad_warn = fit_best(
             self.ttf,
             suspended=all_suspended if all_suspended else None,
+            selected_distribution=self.selected_distribution,
         )
-        # Inicializa prior para próxima atualização
-        self.new_prior = _init_prior_from_mle(self.dist, self.ttf, all_suspended)
+        # A escolha manual usa MLE, sem criar posterior sequencial.
+        if self.selected_distribution is None:
+            self.new_prior = _init_prior_from_mle(self.dist, self.ttf, all_suspended)
 
     def R(self, t: float) -> float:
         if self.dist is None:
@@ -424,6 +452,7 @@ class BlockNode:
     repair_effectiveness_q: float            = 0.0
     failure_modes: list[FailureModeNode]     = field(default_factory=list)
     _override_r:   float | None              = field(default=None, repr=False)
+    selected_distribution: str | None       = None
 
     def fit(self):
         if self.failure_modes:
@@ -450,6 +479,7 @@ class BlockNode:
             self.dist, self.aicc_table, self.ad_warn = fit_best(
                 self.ttf,
                 suspended=self.suspended if self.suspended else None,
+                selected_distribution=self.selected_distribution,
             )
         else:
             raise RuntimeError(
@@ -623,6 +653,7 @@ def _build_tree(raw: dict) -> GateNode:
                             ttf=fm["ttf"],
                             suspended=fm.get("suspended") or [],
                             prior_params=fm.get("prior_params"),
+                            selected_distribution=fm.get("selected_distribution"),
                         )
                         for fm in child.get("failure_modes") or []
                     ]
@@ -648,6 +679,7 @@ def _build_tree(raw: dict) -> GateNode:
                         repair_policy=child.get("repair_policy") or "perfect_repair",
                         repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
                         failure_modes=failure_modes,
+                        selected_distribution=child.get("selected_distribution"),
                     )
                 b.fit()
                 node.children.append(b)
@@ -962,8 +994,9 @@ def optimize_allocation(
         for b in all_blocks:
             b._override_r = None
 
-    if not active_idx:
-        # Nenhum bloco tem margem — retorna estado atual sem otimizar
+    if R_current >= R_target or not active_idx:
+        # Uma meta já atendida não exige investimento; componentes sem margem
+        # nunca podem produzir uma solução falsamente factível.
         block_results = [
             BlockAllocationResult(
                 name=all_blocks[i].name,
@@ -982,7 +1015,7 @@ def optimize_allocation(
             R_target=R_target, R_achieved=R_current,
             total_cost=0.0,
             blocks=block_results,
-            feasible=R_current >= R_target - 1e-4,
+            feasible=R_current >= R_target,
         )
 
     # Vetores apenas dos blocos ativos — SLSQP opera só neles
@@ -1013,49 +1046,97 @@ def optimize_allocation(
         for j in range(len(active_idx))
     ]
 
-    def log_total_cost(Rs_active: np.ndarray) -> float:
-        logs = [
+    def log_cost_and_gradient(Rs_active: np.ndarray) -> tuple[float, np.ndarray]:
+        logs = np.array([
             _log_cost(float(Rs_active[j]), R_mins_a[j], R_maxs_a[j], feas_a[j],
                       custos_a[j], custo_ref)
             for j in range(len(active_idx))
-        ]
-        largest = max(logs)
-        return largest + math.log(sum(math.exp(value - largest) for value in logs))
+        ])
+        largest = float(max(logs))
+        weights = np.exp(logs - largest)
+        weight_sum = float(np.sum(weights))
+        # Derivative of log(C_i). The log-sum-exp gradient is the
+        # cost-weighted derivative, avoiding overflow at high targets.
+        slopes = ((1.0 - np.asarray(feas_a)) *
+                  (np.asarray(R_maxs_a) - np.asarray(R_mins_a)) /
+                  (np.asarray(R_maxs_a) - Rs_active) ** 2)
+        return largest + math.log(weight_sum), weights / weight_sum * slopes
+
+    def sys_gradient(Rs_active: np.ndarray) -> np.ndarray:
+        # An independent RBD tree is multilinear in each component's R.
+        # Evaluate the exact Birnbaum derivative at the candidate, not a
+        # finite difference around the original reliability.
+        gradient = np.empty_like(Rs_active)
+        for j in range(len(Rs_active)):
+            probe = Rs_active.copy()
+            probe[j] = 1.0
+            high = sys_reliability(probe)
+            probe[j] = 0.0
+            low = sys_reliability(probe)
+            gradient[j] = high - low
+        return gradient
 
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
     R_max_system = sys_reliability(upper)
-    if R_max_system < R_target - 1e-6:
+    if R_max_system < R_target:
         raise ValueError(
             f"Meta R={R_target:.6f} não atingível: máximo configurado do sistema "
             f"é R={R_max_system:.6f}. Revise R_max ou a meta."
         )
 
-    # Começar em um ponto factível evita que o SLSQP se perca muito longe da
-    # restrição. A interpolação é monotônica para gates RBD suportados.
-    lo, hi = 0.0, 1.0
-    for _ in range(80):
-        mid = (lo + hi) / 2.0
-        candidate = lower + mid * (upper - lower)
-        if sys_reliability(candidate) >= R_target:
-            hi = mid
-        else:
-            lo = mid
-    x0 = lower + hi * (upper - lower)
+    def feasible_boundary(start: np.ndarray) -> np.ndarray:
+        """Find the first feasible point toward the feasible upper bounds."""
+        if sys_reliability(start) >= R_target:
+            return start.copy()
+        lo, hi = 0.0, 1.0
+        feasible = upper.copy()
+        for _ in range(80):
+            mid = (lo + hi) / 2.0
+            candidate = start + mid * (upper - start)
+            if sys_reliability(candidate) >= R_target:
+                hi, feasible = mid, candidate
+            else:
+                lo = mid
+        return feasible
 
-    res = minimize(
-        log_total_cost, x0, method="SLSQP",
-        bounds=bounds,
-        constraints=[{"type": "ineq", "fun": lambda Rs: sys_reliability(Rs) - R_target}],
-        options={"ftol": 1e-9, "maxiter": 1000},
-    )
-
-    R_achieved  = sys_reliability(res.x)
-    if not np.all(np.isfinite(res.x)) or R_achieved < R_target - 1e-6:
+    x0 = feasible_boundary(lower)
+    log_initial, initial_gradient = log_cost_and_gradient(x0)
+    # Constant positive scaling preserves the optimizer's minimizer and
+    # improves the relative conditioning of objective and constraint.
+    # Scale ftol by the same constant: the original 1e-9 objective
+    # tolerance is not relaxed. Keep the constraint in reliability units.
+    scales = [max(1.0, abs(log_initial)), max(1.0, float(np.max(np.abs(initial_gradient))))]
+    candidates = []
+    for scale in dict.fromkeys(scales):
+        res = minimize(
+            lambda Rs: log_cost_and_gradient(Rs)[0] / scale, x0, method="SLSQP",
+            jac=lambda Rs: log_cost_and_gradient(Rs)[1] / scale,
+            bounds=bounds,
+            constraints=[{"type": "ineq", "fun": lambda Rs: sys_reliability(Rs) - R_target,
+                          "jac": sys_gradient}],
+            options={"ftol": 1e-9 / scale, "maxiter": 1000},
+        )
+        if not res.success or not np.all(np.isfinite(res.x)):
+            continue
+        solution = np.clip(res.x, lower, upper)
+        # Do not accept an infeasible solver result as optimal. Only
+        # polish a small residual within the old 1e-6 validation limit,
+        # then require the actual recalculated R to meet the full target.
+        if sys_reliability(solution) < R_target - 1e-6:
+            continue
+        solution = feasible_boundary(solution)
+        if sys_reliability(solution) >= R_target:
+            candidates.append(solution)
+            break
+    if not candidates:
+        attained = sys_reliability(np.clip(res.x, lower, upper)) if np.all(np.isfinite(res.x)) else float("nan")
         raise RuntimeError(
             "O otimizador não convergiu para uma solução que satisfaça a meta "
-            f"(atingido={R_achieved:.6f}, meta={R_target:.6f}; {res.message})."
+            f"(atingido={attained:.6f}, meta={R_target:.6f}; {res.message})."
         )
+    solution = candidates[0]
+    R_achieved = sys_reliability(solution)
 
     # Monta resultado para todos os blocos
     # Ativos: valores otimizados; Inativos: fixos em R_atual com delta=0 e cost=0
@@ -1064,7 +1145,7 @@ def optimize_allocation(
     for i in range(n):
         if i in active_map:
             j        = active_map[i]
-            R_tgt    = float(res.x[j])
+            R_tgt    = float(solution[j])
             cost_val = _cost(R_tgt, R_mins_a[j], R_maxs_a[j], feas_a[j],
                              custos_a[j], custo_ref)
         else:
@@ -1090,7 +1171,7 @@ def optimize_allocation(
         R_target=R_target, R_achieved=R_achieved,
         total_cost=total_cost_value,
         blocks=block_results,
-        feasible=R_achieved >= R_target - 1e-4,
+        feasible=R_achieved >= R_target,
     )
 
 
