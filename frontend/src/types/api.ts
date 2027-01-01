@@ -29,6 +29,7 @@ export type Block = {
   model_type: BlockModelType;
   failure_process: string | null;
   repair_process: string | null;
+  observation_end?: number | null;
   ttf: number[];
   suspended: number[];
   repairable: boolean;
@@ -48,6 +49,7 @@ export type BlockCreatePayload = {
   model_type?: BlockModelType;
   failure_process?: string | null;
   repair_process?: string | null;
+  observation_end?: number | null;
   ttf?: number[];
   suspended?: number[];
   repairable?: boolean;

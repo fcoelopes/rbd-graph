@@ -368,11 +368,11 @@ def create_block(system: str, body: BlockCreate):
                     body.failure_process, body.repair_process,
                     body.repair_policy, body.repair_effectiveness_q,
                     body.feasibility, body.r_max, body.custo_pmm, body.codigo_bom,
-                    body.model_type)
+                    body.model_type, observation_end=body.observation_end)
     if body.corrective_cost is not None:
         db.update_block_corrective_cost(system, body.name, body.corrective_cost)
     return BlockResponse(
-        name=body.name, model_type=body.model_type,
+        name=body.name, model_type=body.model_type, observation_end=body.observation_end,
         failure_process=body.failure_process, repair_process=body.repair_process,
         ttf=body.ttf, suspended=body.suspended,
         repairable=body.repairable, repair_times=body.repair_times,
@@ -399,7 +399,12 @@ def update_block(system: str, block: str, body: BlockUpdate):
     next_name = body.name or block
     if next_name != block and db.block_exists(system, next_name):
         raise HTTPException(409, f"Bloco '{next_name}' já existe no sistema '{system}'.")
-    updated = db.update_block(system, block, body.model_dump())
+    data = body.model_dump()
+    if body.model_type == "repairable_crow" and "observation_end" not in body.model_fields_set:
+        data.pop("observation_end", None)
+    updated = db.update_block(system, block, data)
+    if not updated and "observation_end" not in data:
+        raise HTTPException(422, "Revise a exposição salva antes de atualizar as falhas.")
     if not updated:
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     return BlockResponse(**updated)
@@ -420,7 +425,7 @@ def append_block_ttf(system: str, block: str, body: BlockTTFAppend):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     updated = db.append_block_ttf(system, block, body.ttf)
     if not updated:
-        raise HTTPException(404, f"Bloco '{block}' não existe.")
+        raise HTTPException(422, "Revise o encerramento por tempo antes de acrescentar novas falhas.")
     return BlockResponse(**updated)
 
 

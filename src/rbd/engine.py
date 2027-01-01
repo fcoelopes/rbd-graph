@@ -170,6 +170,8 @@ def fit_crow_amsaa(times_between_failures: list[float], exposure: float | None =
         raise ValueError("TBF deve ser positivo e finito.")
     T   = np.cumsum(tbf)
     T_n = float(T[-1]) if exposure is None else exposure
+    if exposure is not None and math.isclose(T_n, float(T[-1]), rel_tol=1e-12):
+        T[-1] = T_n
     if not math.isfinite(T_n) or T_n < float(T[-1]):
         raise ValueError("A exposição deve alcançar pelo menos a última falha.")
 
@@ -502,7 +504,7 @@ class RepairableBlockNode:
     _override_a:  float | None = field(default=None, repr=False)
 
     def fit(self):
-        self.model       = fit_crow_amsaa(self.ttf)
+        self.model       = fit_crow_amsaa(self.ttf, self.observation_end)
         self.repair_process = infer_repair_process(model_type=self.model_type, repair_times=self.repair_times)
         self.repair_dist = fit_repair(self.repair_times) if len(self.repair_times) >= 2 else None
 
@@ -615,6 +617,7 @@ def _build_tree(raw: dict) -> GateNode:
                         repair_times=child.get("repair_times") or [],
                         model_type=model_type,
                         failure_process=child.get("failure_process") or "crow_amsaa",
+                        observation_end=child.get("observation_end"),
                         repair_process=child.get("repair_process") or "fitted_ttr",
                         repair_policy=child.get("repair_policy") or "perfect_repair",
                         repair_effectiveness_q=float(child.get("repair_effectiveness_q") or 0.0),
@@ -1838,7 +1841,7 @@ def arinc_allocation(
         blocks_data.append((b.name, lambda_hist, mttf_i))
 
     for b in all_r:
-        t_op = sum(b.ttf)
+        t_op = b.exposure
         lambda_hist = b.model.intensity(t_op)
         mttf_i = 1.0 / lambda_hist if lambda_hist > 0 else float("inf")
         blocks_data.append((b.name, lambda_hist, mttf_i))

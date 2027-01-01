@@ -2391,3 +2391,23 @@ p {
 .fit-curves-empty {
   margin: 0;
 }
+
+.fit-panel .fit-fold > summary {
+  cursor: pointer;
+  background: #f2f6fb;
+  color: #243f61;
+  padding: 9px 10px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.fit-panel .fit-fold[open] > summary { background: #e5eef9; }
+.fit-panel .growth-plot, .fit-panel .fit-fold > :not(summary):not(.fit-table) {
+  margin: 8px 10px;
+}
+.fit-panel .fit-fold > textarea { max-width: calc(100% - 20px); }
+.fit-panel .fit-fold small, .fit-panel .growth-plot small {
+  display: block;
+  color: #475b73;
+  font-size: 11px;
+  line-height: 1.5;
+}

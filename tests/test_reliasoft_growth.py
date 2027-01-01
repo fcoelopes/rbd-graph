@@ -109,3 +109,63 @@ def test_crow_ci_and_repair_independence():
     metrics, reliability = collect_diagram_metrics(raw,24)
     assert metrics['A']['availability'] is None
     assert reliability == pytest.approx(no_repair.R)
+
+
+@pytest.mark.parametrize('end',[None,620,700])
+def test_saved_observation_end(end):
+    raw = graph([4])
+    child = raw['gates']['G']['children'][0]
+    saved = BlockCreate(name='A', model_type='repairable_crow', ttf=TBF,
+                        repair_times=[4], observation_end=end)
+    child.update(BlockUpdate(**saved.model_dump()).model_dump())
+    response = engine.calc("S",raw,24)
+    row = response.blocks_r[0]
+    crow = row.confidence["crow"]
+    assert crow["termination"] == ("failure" if end is None else "time")
+    T = end or 620
+    assert crow["exposure"] == pytest.approx(T)
+    beta = 22/sum(math.log(T/t) for t in EVENTS)
+    assert row.metrics.beta == pytest.approx(beta)
+    assert response.R == pytest.approx(math.exp(-22*((1+24/T)**beta-1)))
+    assert _build_block_specs(raw)[0].initial_age == pytest.approx(T)
+    assert row.metrics.mttf_at_t == pytest.approx(T/(22*beta))
+    assert engine.calc("S",raw,24,exposures={"A":750}).blocks_r[0].confidence["crow"]["exposure"] == 750
+    assert child["observation_end"] == end
+
+
+@pytest.mark.parametrize("cls",[BlockCreate,BlockUpdate])
+def test_invalid_observation_end(cls):
+    for end in [0, 600, -5, float("inf")]:
+        with pytest.raises(ValueError):
+            cls(name="A",model_type="repairable_crow",ttf=EVENTS,time_format="tte",observation_end=end)
+    with pytest.raises(ValueError):
+        cls(name="A",model_type="non_repairable",ttf=TBF,observation_end=700)
+
+
+def test_crow_observation_api_round_trip(monkeypatch):
+    from fastapi.testclient import TestClient
+    from rbd import db, main
+    stored = {}
+    def create(system, name, *args, **kwargs):
+        stored.update(name=name, system=system, ttf=args[0], suspended=[], repairable=True,
+                      repair_times=[], model_type="repairable_crow", feasibility=.5, r_max=1,
+                      observation_end=kwargs["observation_end"])
+
+    def update(system, name, data):
+        stored.update(data)
+        return stored
+
+    monkeypatch.setattr(db, "system_exists", lambda _: True)
+    monkeypatch.setattr(db, "block_exists", lambda *args: bool(stored))
+    monkeypatch.setattr(db, "create_block", create)
+    monkeypatch.setattr(db, "update_block", update)
+    monkeypatch.setattr(db, "list_blocks", lambda _: [stored])
+    api = TestClient(main.app)
+    path = "/systems/S/blocks"
+    payload = dict(name="A",model_type="repairable_crow",ttf=TBF)
+    assert api.post(path,json=dict(payload,observation_end=700)).json()["observation_end"] == 700
+    assert api.patch(path+"/A",json=payload).json()["observation_end"] == 700
+    assert api.patch(path+"/A",json=dict(payload,observation_end=600)).status_code == 422
+    assert api.get(path).json()[0]["observation_end"] == 700
+    assert api.patch(path+"/A",json=dict(payload,observation_end=None)).status_code == 200
+    assert api.get(path).json()[0]["observation_end"] is None
