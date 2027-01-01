@@ -1,3 +1,4 @@
+import { LifetimeDialog } from "../components/panels/LifetimeDialog";
 import { BcoDialog } from "../components/panels/BcoDialog";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -99,6 +100,7 @@ function EditorContent() {
   const [status, setStatus] = useState("");
   const [topologyWarning, setTopologyWarning] = useState("");
   const [isBusy, setIsBusy] = useState(false);
+  const [showLifetime, setShowLifetime] = useState(false);
   const [bcoHours,setBcoHours] = useState<number | null>(null);
   const [analysisTime, setAnalysisTime] = useState("8760");
   const [canvasInterpretation, setCanvasInterpretation] = useState<"canvas" | "graph">("canvas");
@@ -1335,6 +1337,7 @@ function EditorContent() {
             setBcoHours(hours);
           }}
           onSummary={handleSummary}
+          onLifetime={() => setShowLifetime(true)}
           onSimulate={() => setIsRamDialogOpen(true)}
           onArincIC={() => setIsArincDialogOpen(true)}
           onMaintenanceCost={() => setIsMaintenanceDialogOpen(true)}
@@ -1557,6 +1560,7 @@ function EditorContent() {
         />
         <CommandConsole system={system} open={isConsoleOpen} busy={isBusy} onClose={() => setIsConsoleOpen(false)} onExecute={executeCommand} />
       </div>}
+      {showLifetime && <LifetimeDialog system={system} save={saveCurrentCanvas} close={() => setShowLifetime(false)} initial={analysisTime} />}
       {bcoHours!==null && <BcoDialog key={system} system={system} hours={bcoHours}
         names={canvasBlocks.map(b=>b.name)} save={saveCurrentCanvas} close={()=>setBcoHours(null)}/>}
       <MaintenanceCostDialog

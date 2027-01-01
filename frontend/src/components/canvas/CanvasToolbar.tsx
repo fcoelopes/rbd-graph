@@ -1,8 +1,9 @@
-import { Activity, BarChart3, FileDown, Grid2X2, Target, Wrench } from "lucide-react";
+import { Activity, BarChart3, Clock3, FileDown, Grid2X2, Target, Wrench } from "lucide-react";
 import { PaletteEntry } from "./Palette";
 
 type CanvasToolbarProps = {
   onBco: () => void;
+  onLifetime: () => void;
   onSummary: () => void;
   onSimulate: () => void;
   onArincIC: () => void;
@@ -16,6 +17,7 @@ type CanvasToolbarProps = {
 
 export function CanvasToolbar({
   onBco,
+  onLifetime,
   onSummary,
   onSimulate,
   onArincIC,
@@ -29,6 +31,7 @@ export function CanvasToolbar({
   const reportLabel = reportIncludesRam && reportIncludesArinc ? "PDF RAM + ARINC" : reportIncludesRam ? "PDF com RAM" : reportIncludesArinc ? "PDF com ARINC" : "Relatório PDF";
   const actions = [
     { label: "Resumo", hint: "Visão geral", icon: <BarChart3 size={18} />, onClick: onSummary },
+    { label: "Condicional e vida Bx", hint: "Probabilidade por idade", icon: <Clock3 size={18} />, onClick: onLifetime },
     { label: "Simular RAM", hint: "Disponibilidade", icon: <Activity size={18} />, onClick: onSimulate },
     { label: "Otimizar", hint: "Alocação ótima", icon: <Target size={18} />, onClick: onBco },
     { label: "ARINC-IC", hint: "Metas por ativo", icon: <Grid2X2 size={18} />, onClick: onArincIC },
