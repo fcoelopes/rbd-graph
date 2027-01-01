@@ -1486,6 +1486,8 @@ def test_calc_route_persists_snapshots_and_prior_updates(monkeypatch):
     assert response.status_code == 200
     assert saved_neo4j[0]["block"] == "B1"
     assert saved_neo4j[0]["R_componente"] == 0.9
+    assert saved_neo4j[0]["birnbaum_importance"] == 1.0
+    assert saved_neo4j[0]["criticality_importance"] == 1.0
     assert saved_tsdb == saved_neo4j
     assert saved_priors == [("S1", "B1", "M1", {"dist_type": "exponential"})]
 
@@ -2507,3 +2509,24 @@ def test_append_block_suspended_rejects_invalid_and_repairable_data(monkeypatch)
     client = TestClient(app)
     assert client.patch("/systems/S1/blocks/B1/suspended", json={"suspended": [0]}).status_code == 422
     assert client.patch("/systems/S1/blocks/B1/suspended", json={"suspended": [1000]}).status_code == 400
+
+
+def test_snapshot_separates_reliability_from_availability():
+    from rbd.main import _snapshot_importance
+    from rbd.models import ImportancePair, RGAMetrics
+
+    metrics = RGAMetrics(
+        lambda_=0.42, beta=0.61, trend="melhoria", mttf_at_t=45.88,
+        intensity_at_t=0.0218, expected_failures=22, mttr=5, mttr_dist="fixed",
+        availability=0.90, birnbaum_importance=0.8, criticality_importance=0.7,
+    )
+    assert _snapshot_importance(metrics, "availability") == {
+        "birnbaum_importance": None, "criticality_importance": None,
+    }
+    assert _snapshot_importance(metrics, "reliability") == {
+        "birnbaum_importance": 0.8, "criticality_importance": 0.7,
+    }
+    metrics.reliability_importance = ImportancePair(birnbaum=0.0, criticality=0.25)
+    assert _snapshot_importance(metrics, "availability") == {
+        "birnbaum_importance": 0.0, "criticality_importance": 0.25,
+    }
