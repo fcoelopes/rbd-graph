@@ -15,7 +15,7 @@ export function GrowthSample(){
     }catch(e){setMessage(getErrorMessage(e));}
     finally{setBusy(false);}
   }
-  return <details className="fit-section">
+  return <details className="fit-section fit-fold">
     <summary>Ajuste independente · grupos e frotas</summary>
     <label className="fit-select">Dados por linha
       <select disabled={busy} value={mode} onChange={e=>{setMode(e.target.value);setInput("");setMessage("");}}>

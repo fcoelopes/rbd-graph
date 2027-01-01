@@ -5,9 +5,11 @@
 Use o exemplo [Development Test Data](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/crow-amsaa_nhpp.html) com 22 eventos. Os valores de referência estão em `tests/test_reliasoft_growth.py`.
 
 1. Em um bloco reparável Crow-AMSAA, escolha **TTE** antes de colar a coluna de horas acumuladas. Confira 22 eventos e 620 h. No formato TBF, informe intervalos positivos na ordem cronológica. A troca de formato converte a tabela existente.
-2. Deixe os TTRs vazios. Salve o bloco, calcule uma missão de 24 h e abra **Life Data**.
-3. Abra **Limites de confiança**, use 0,90 bilateral e deixe a exposição vazia para encerramento na falha. Para encerramento por tempo, informe a exposição total de operação, incluindo a observação sem falha no fim. Essa alteração vale para a análise atual.
+2. Deixe os TTRs vazios. Em **Encerramento do ensaio**, selecione **Failure Terminated**. Salve o bloco, calcule uma missão de 24 h e abra **Life Data**.
+3. Em **Limites de confiança**, use 0,90 bilateral. Selecione a curva em **Gráfico**. Os intervalos e os testes de aderência ficam em seções expansíveis.
 4. Confira β = 0,6142104, λ = 0,4239422, intensidade acumulada 22/620, intensidade instantânea 0,02179456/h, MTBF acumulado 28,18 h e inverso da intensidade 45,88 h.
+
+Para um ensaio de duração fixa, escolha **Time Terminated** e informe a exposição operacional total. Exemplo: 700 h incluem 80 h sem falhas após o último evento. A missão começa em 700 h. A exposição pode coincidir com a última falha se o fim foi definido por tempo. O desenho de observação ainda altera a inferência. O campo `observation_end` da API recebe o total em horas. O valor nulo restaura o encerramento por falha. A escolha fica salva no bloco. Os blocos antigos continuam encerrados na última falha.
 
 Os dados salvos continuam em TBF. A API de criação e edição aceita `time_format: "tte"` com os tempos no campo `ttf`. Reabrir o bloco mostra intervalos. Históricos antigos acumulados por engano devem ser reinseridos a partir da fonte.
 
