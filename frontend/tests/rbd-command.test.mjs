@@ -33,7 +33,7 @@ test("rejects incomplete or invalid observations before API writes", () => {
   assert.throws(() => parseRbdCommand("block add BLK_01 ttf=400x0,850"), /quantidade inválida/);
   assert.throws(() => parseRbdCommand("block add BLK_01 ttf=400x10001"), /quantidade inválida/);
   assert.throws(() => parseRbdCommand("block add BLK_01 ttf=400,850 modelo=abc"), /Opção desconhecida/);
-  assert.throws(() => parseRbdCommand("block add BLK_01 model=repairable_crow ttf=400,850"), /tempos de reparo/);
+  assert.deepEqual(parseRbdCommand("block add BLK_01 model=repairable_crow ttf=400,850").repairTimes, []);
 });
 
 test("accepts the same rbd system create syntax used in SYS.txt", () => {

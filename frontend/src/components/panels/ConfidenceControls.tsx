@@ -45,9 +45,10 @@ export function ConfidenceControls({system,time,blocks,ci,result,visible,toggle}
         </select>
       </label>
       <label className="fit-select">Nível do IC
-        <select value={level} onChange={e=>setLevel(e.target.value)}>
-          {[.90,.95,.99].map(v=><option key={v} value={v}>{Math.round(100*v)}%</option>)}
-        </select>
+        <input type="number" list="crow-levels" step="any" min="0.500001" max="0.999999"
+          value={level} onChange={e=>setLevel(e.target.value)}/>
+        <datalist id="crow-levels">{[.90,.95,.99].map(v=><option key={v} value={v}>{v*100}%</option>)}</datalist>
+        <small>Fração entre 0,5 e 1. Ex. 0,90 para 90%.</small>
       </label>
       <label className="fit-select">Tipo de limite
         <select value={side} onChange={e=>setSide(e.target.value)}>

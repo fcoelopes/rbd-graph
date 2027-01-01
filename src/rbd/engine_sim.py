@@ -563,6 +563,8 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
                 f"Bloco reparável '{b.name}' sem modelo Crow-AMSAA ajustado. "
                 "Rode rbd calc antes de simular."
             )
+        if b.mttr is None:
+            raise ValueError(f"{b.name}: informe MTTR ou TTR para simulação RAM.")
         rd_type   = b.repair_dist.dist_type   if b.repair_dist else None
         rd_params = b.repair_dist.params      if b.repair_dist else None
         rd_mean   = b.repair_dist.mean        if b.repair_dist else b.mttr

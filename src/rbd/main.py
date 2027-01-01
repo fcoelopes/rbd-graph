@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
+from rbd.growth import GrowthSample, pooled_fit
 from rbd.portfolio import Catalog, Portfolio, optimize_portfolio
 from rbd.continuous_bco import Improvement, improve
 from rbd.bco import Allocation, BlockAllocation, allocate, allocate_blocks, block_inputs
@@ -1305,6 +1306,15 @@ def system_summary(
         return engine.summary(system, raw, t)
     except RuntimeError as e:
         raise HTTPException(500, str(e))
+
+
+@app.post("/systems/analysis/crow")
+def growth_analysis(body: GrowthSample):
+    """Independent, non-persistent analysis of grouped or fleet data."""
+    try:
+        return pooled_fit(body)
+    except (ArithmeticError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/systems/{system}/confidence", response_model=CalcResponse)

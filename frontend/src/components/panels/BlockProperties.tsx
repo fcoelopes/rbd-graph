@@ -1,3 +1,4 @@
+import {epochs,intervals} from "../../utils/crow";
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { FitDiagnosticsDialog } from "./FitDiagnosticsDialog";
@@ -35,6 +36,16 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
   const [status, setStatus] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const hasRepairProcess = modelHasRepairProcess(form.model_type);
+  const crow = form.model_type === "repairable_crow";
+  const cumulative = crow && form.format === "tte";
+  let preview = "";
+  if (crow) {
+    try {
+      const gaps = intervals(parseTimeRows(form.ttf, "Tempos", true), cumulative);
+      if (gaps.length) preview = gaps.length + " eventos · última falha em " +
+        gaps.reduce((a,b)=>a+b,0).toLocaleString("pt-BR",{maximumFractionDigits:8}) + " h";
+    } catch (e) { preview = (e as Error).message; }
+  }
   const usesModes = modelUsesFailureModes(form.model_type);
   const [modes, setModes] = useState<FailureMode[]>([]);
   const [modesLoading, setModesLoading] = useState(true);
@@ -162,11 +173,39 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
 
         {!usesModes ? (
           <>
+            {crow && <>
+              <label>Formato dos tempos
+                <select value={form.format} disabled={isSaving} onChange={event=>{
+                  try {
+                    const gaps = intervals(parseTimeRows(form.ttf,"Tempos",true),cumulative);
+                    const format = event.target.value;
+                    setForm({...form,format,ttf:rowsFromValues(format==="tte"?epochs(gaps):gaps)});
+                    setError("");
+                  } catch (e) { setError((e as Error).message); }
+                }}>
+                  <option value="tbf">TBF · intervalos</option>
+                  <option value="tte">TTE · tempos acumulados</option>
+                </select>
+              </label>
+              <small>Trocar o formato converte os dados. Salvo em TBF.</small>
+              <label>Colar coluna de tempos (h)
+                <textarea rows={2} disabled={isSaving} placeholder="Cole para substituir a tabela" value=""
+                  readOnly onPaste={e=>{
+                    e.preventDefault();
+                    const text=e.clipboardData.getData("text").trim();
+                    if(!text) return;
+                    const values=text.split(/[;\s]+/);
+                    if(values.length>100000) return setError("Máximo de 100.000 eventos.");
+                    setForm({...form,ttf:values.map(v=>makeTimeRow(v))});
+                  }}/>
+              </label>
+              <output>{preview}</output>
+            </>}
             <TimeSheet
-              label={form.model_type === "repairable_crow" ? "TBF (h)" : "TTF (h)"}
+              label={crow ? (cumulative ? "TTE (h)" : "TBF (h)") : "TTF (h)"}
               rows={form.ttf}
               disabled={isSaving}
-              showQuantity
+              showQuantity={!cumulative}
               onChange={(index, field, value) => setTimeRow("ttf", index, field, value)}
               onAdd={() => addTimeRow("ttf")}
               onRemove={(index) => removeTimeRow("ttf", index)}
@@ -188,7 +227,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
         {hasRepairProcess ? (
           <>
             <TimeSheet
-              label={form.model_type === "replaceable" ? "Tempo de troca / retorno (h)" : "Tempos de reparo / TTR (h)"}
+              label={crow ? "TTR opcional · 1 valor = MTTR fixo (h)" : form.model_type === "replaceable" ? "Tempo de troca / retorno (h)" : "Tempos de reparo / TTR (h)"}
               rows={form.repair_times}
               disabled={isSaving}
               onChange={(index, field, value) => setTimeRow("repair_times", index, field, value)}
@@ -411,6 +450,12 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
   }
 
   function setField(field: Exclude<keyof BlockForm, TimeField>, value: string) {
+    if (field === "model_type" && cumulative && value !== "repairable_crow") {
+      try {
+        setForm({...form,model_type:value,format:"tbf",ttf:rowsFromValues(intervals(parseTimeRows(form.ttf,"TTE",true),true))});
+      } catch (e) { setError((e as Error).message); }
+      return;
+    }
     setForm((current) => ({ ...current, [field]: value }));
   }
 
@@ -547,6 +592,7 @@ function TimeSheet({ label, rows, disabled, showQuantity = false, onChange, onAd
 type BlockForm = {
   name: string;
   model_type: string;
+  format: string;
   ttf: TimeRow[];
   suspended: TimeRow[];
   repair_times: TimeRow[];
@@ -563,6 +609,7 @@ function blockToForm(block: Block): BlockForm {
   return {
     name: block.name,
     model_type: block.model_type,
+    format: "tbf",
     ttf: rowsFromValues(block.ttf, true),
     suspended: rowsFromValues(block.suspended, true),
     repair_times: rowsFromValues(block.repair_times),
@@ -591,7 +638,7 @@ function formToPayload(form: BlockForm): BlockUpdatePayload {
     failure_process: expectedFailureProcess(form.model_type),
     repair_process: expectedRepairProcess(form.model_type, repairable, repairTimes),
     repairable,
-    ttf: parseTimeRows(form.ttf, "TTF/TBF", true),
+    ttf: intervals(parseTimeRows(form.ttf, "TTF/TBF", true), repairable && form.format==="tte"),
     suspended: form.model_type === "repairable_crow" ? [] : parseTimeRows(form.suspended, "Suspensões", true),
     repair_times: repairTimes,
     repair_policy: hasRepairProcess ? form.repair_policy : "perfect_repair",
@@ -619,7 +666,7 @@ function expectedRepairProcess(modelType: string, repairable: boolean, repairTim
   if (modelType === "replaceable" || modelType === "repairable_crow" || modelType === "repairable_failure_modes" || repairable) {
     if (repairTimes.length >= 2) return "fitted_ttr";
     if (repairTimes.length === 1) return "fixed_mttr";
-    return "fallback_1h";
+    return repairable ? "unknown" : "fallback_1h";
   }
   return "none";
 }
