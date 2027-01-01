@@ -35,7 +35,7 @@ from rbd.models import (
     SystemConnectRequest,
     SystemCreate, SystemResponse, SystemUpdate,
     AuthRequest, TokenResponse, UserResponse,
-    SummaryResponse, CalcResponse,
+    SummaryResponse, CalcResponse, BlockMetrics, RGAMetrics,
 )
 
 load_dotenv()
@@ -1266,6 +1266,19 @@ def confidence_analysis(system: str, body: ConfidenceRequest):
         raise HTTPException(422, str(exc)) from exc
 
 
+def _snapshot_importance(metrics: BlockMetrics | RGAMetrics, basis: str) -> dict[str, float | None]:
+    """Snapshots describe reliability. Legacy scalars follow the primary metric."""
+    pair = metrics.reliability_importance
+    if pair is not None:
+        return {"birnbaum_importance": pair.birnbaum, "criticality_importance": pair.criticality}
+    if basis == "reliability":
+        return {
+            "birnbaum_importance": metrics.birnbaum_importance,
+            "criticality_importance": metrics.criticality_importance,
+        }
+    return {"birnbaum_importance": None, "criticality_importance": None}
+
+
 @app.get("/systems/{system}/calc", response_model=CalcResponse)
 def calc(
     system: str,
@@ -1309,8 +1322,7 @@ def calc(
                 "mttf":                    b.metrics.mttf,
                 "bx_life":                 b.metrics.bx_life,
                 "hazard_t":                b.metrics.hazard_t,
-                "birnbaum_importance":     b.metrics.reliability_importance.birnbaum,
-                "criticality_importance":  b.metrics.reliability_importance.criticality,
+                **_snapshot_importance(b.metrics, result.metrics.metric_type),
                 "beta_crow":               None,
                 "dist":                    b.dist,
                 "ad_warn":                 b.ad_warn,
@@ -1328,8 +1340,7 @@ def calc(
                 "mttf":                    b.metrics.mttf_at_t,
                 "bx_life":                 None,
                 "hazard_t":                b.metrics.intensity_at_t,
-                "birnbaum_importance":     b.metrics.reliability_importance.birnbaum,
-                "criticality_importance":  b.metrics.reliability_importance.criticality,
+                **_snapshot_importance(b.metrics, result.metrics.metric_type),
                 "beta_crow":               b.metrics.beta,
                 "dist":                    b.model,
                 "ad_warn":                 False,
