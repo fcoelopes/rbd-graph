@@ -1,3 +1,4 @@
+import { LifetimeDialog } from "../components/panels/LifetimeDialog";
 import { BcoDialog } from "../components/panels/BcoDialog";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -97,6 +98,7 @@ function EditorContent() {
   const [status, setStatus] = useState("");
   const [topologyWarning, setTopologyWarning] = useState("");
   const [isBusy, setIsBusy] = useState(false);
+  const [showLifetime, setShowLifetime] = useState(false);
   const [bcoHours,setBcoHours] = useState<number | null>(null);
   const [analysisTime, setAnalysisTime] = useState("8760");
   const [canvasInterpretation, setCanvasInterpretation] = useState<"canvas" | "graph">("canvas");
@@ -1339,6 +1341,7 @@ function EditorContent() {
             <button className="studio-calculate" type="button" onClick={handleCalc} disabled={isBusy}><Activity size={18} /> Calcular</button>
             <details className="studio-more">
               <summary>Mais análises</summary>
+              {showLifetime && <LifetimeDialog system={system} save={saveCurrentCanvas} close={() => setShowLifetime(false)} initial={analysisTime} />}
               <CanvasToolbar
                 onBco={() => {
                   const hours = getAnalysisTime();
@@ -1349,6 +1352,7 @@ function EditorContent() {
                   }
                   setBcoHours(hours);
                 }}
+                onLifetime={() => setShowLifetime(true)}
                 onSummary={handleSummary}
                 onSimulate={() => setIsRamDialogOpen(true)}
                 onArincIC={() => setIsArincDialogOpen(true)}
