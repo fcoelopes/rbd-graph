@@ -20,15 +20,18 @@ def test_weibull_age_replacement_has_interior_minimum():
     assert len(result["curve"]) == 101
 
 
-def test_exponential_has_no_finite_optimum_in_horizon():
+def test_exponential_recommends_running_to_failure():
     result = optimize_replacement_cost(
         lambda hours: math.exp(-hours / 1000),
         preventive_cost=100,
         corrective_cost=1000,
         max_interval=5000,
     )
-    assert result["optimal_interval"] == 5000
-    assert result["at_horizon_limit"]
+    assert result["optimal_interval"] is None
+    assert result["policy"] == "run_to_failure"
+    assert result["minimum_cost_rate"] == pytest.approx(1.)
+    assert result["savings_percent"] == 0
+    assert not result["at_horizon_limit"]
 
 
 def test_maintenance_cost_validation():
@@ -48,9 +51,10 @@ def test_block_uses_pmm_as_preventive_cost():
         BlockUpdate(custo_pmm=1000, corrective_cost=100)
 
 
-def test_pdf_renders_maintenance_cost_chart():
+@pytest.mark.parametrize("beta",[1,2])
+def test_pdf_renders_maintenance_cost_chart(beta):
     result = optimize_replacement_cost(
-        lambda hours: math.exp(-(hours / 1000) ** 2), 100, 1000, 5000
+        lambda hours: math.exp(-(hours / 1000) ** beta), 100, 1000
     )
     result.update({"block": "Bomba", "distribution": "Weibull", "model_type": "non_repairable"})
     assert _maintenance_cost_chart(result, 400) is not None
@@ -113,5 +117,46 @@ def test_maintenance_cost_endpoint_uses_canvas_interpretation(monkeypatch):
         "block": "Bomba", "max_interval": 5000,
     })
     assert response.status_code == 200
+    automatic = TestClient(app).get("/systems/Teste/maintenance-cost",params={"block":"Bomba"})
+    assert automatic.status_code == 200
+    assert automatic.json() == response.json()
     assert seen["raw"] == {"canvas": True}
     assert response.json()["optimal_interval"] == pytest.approx(336.45, rel=0.01)
+
+
+@pytest.mark.parametrize("legacy_limit",[None,3000,4380,8000])
+def test_weibullpp_air_filter(legacy_limit):
+    """Reference Normal fit in the Weibull++ long-run replacement example."""
+    from rbd.models import Distribution
+    normal = Distribution("normal", dict(mu=4357.849993,sigma=196.276345),0)
+    result = optimize_replacement_cost(normal.R,1,5,legacy_limit)
+    assert result["policy"] == "preventive"
+    assert result["optimal_interval"] == pytest.approx(3843.852,abs=.0005)
+    assert result["minimum_cost_rate"] == pytest.approx(.00026476626973,rel=1e-8)
+    assert result["run_to_failure_rate"] == pytest.approx(5/4357.849993)
+    assert result["savings_percent"] == pytest.approx(76.9237663)
+    assert result["curve"][50]["interval"] == result["optimal_interval"]
+
+
+@pytest.mark.parametrize("scale",[.0001,1e8])
+def test_scale_independent_search(scale):
+    result=optimize_replacement_cost(lambda t: math.exp(-(t/scale)**2),1,10)
+    assert result["optimal_interval"]/scale == pytest.approx(.33645,abs=.0001)
+    assert result["mttf"]/scale == pytest.approx(math.sqrt(math.pi)/2)
+
+
+def test_decreasing_hazard_and_no_convergence():
+    out=optimize_replacement_cost(lambda t: math.exp(-math.sqrt(t/1000)),1,10)
+    assert out["policy"]=="run_to_failure"
+    assert out["mttf"]==pytest.approx(2000.)
+    with pytest.raises(ValueError,match="escala"):
+        optimize_replacement_cost(lambda t: 1.,1,10)
+
+
+def test_narrow_lifetime_transition_is_not_skipped():
+    def survival(t):
+        return math.erfc((t-1000)/.1/math.sqrt(2))/2
+    result=optimize_replacement_cost(survival,.99,1)
+    assert result["mttf"] == pytest.approx(1000,abs=1e-7)
+    assert result["optimal_interval"] == pytest.approx(999.728,abs=.001)
+    assert result["minimum_cost_rate"] < result["run_to_failure_rate"]

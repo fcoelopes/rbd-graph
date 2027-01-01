@@ -706,7 +706,7 @@ def report(
     analyst:     str           = Query("",          description="Nome do analista"),
     company:     str           = Query("",          description="Empresa / Unidade"),
     maintenance_block: str | None = Query(None, description="Bloco para análise do custo de substituição por idade"),
-    max_interval: float | None = Query(None, gt=0, description="Horizonte de busca do intervalo preventivo (h)"),
+    max_interval: float | None = Query(None, gt=0, deprecated=True, description="Legado, sem efeito sobre a busca"),
 ):
     """
     Gera relatório PDF completo do estudo RBD.
@@ -730,12 +730,12 @@ def report(
         if maintenance_block is not None:
             from rbd.maintenance_cost import analyze_maintenance_cost
             maintenance_data = [analyze_maintenance_cost(
-                diagram_raw, maintenance_block, max_interval if max_interval is not None else t * 10,
+                diagram_raw, maintenance_block, max_interval,
             )]
         elif diagram_raw.get("root_gate"):
             from rbd.maintenance_cost import analyze_configured_maintenance_costs
             maintenance_data = analyze_configured_maintenance_costs(
-                diagram_raw, max_interval if max_interval is not None else t * 10
+                diagram_raw, max_interval
             )
         metrics, R_sys = collect_diagram_metrics(diagram_raw, t)
         svg_str = generate_rbd_svg(system, diagram_raw, t, metrics, R_sys)
@@ -822,7 +822,7 @@ def report(
 def maintenance_cost(
     system: str,
     block: str = Query(..., min_length=1),
-    max_interval: float = Query(..., gt=0),
+    max_interval: float | None = Query(None, gt=0, deprecated=True, description="Legado, sem efeito sobre a busca"),
 ):
     """Custo ótimo de substituição preventiva por idade para um bloco."""
     from rbd.maintenance_cost import analyze_maintenance_cost

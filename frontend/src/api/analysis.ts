@@ -46,7 +46,6 @@ export type ArincICResponse = {
 
 export type MaintenanceCostParams = {
   block: string;
-  max_interval: number;
 };
 
 export type MaintenanceCostResponse = MaintenanceCostParams & {
@@ -54,7 +53,22 @@ export type MaintenanceCostResponse = MaintenanceCostParams & {
   corrective_cost: number;
   model_type: string;
   distribution: string;
-  optimal_interval: number;
+  policy: "preventive" | "run_to_failure";
+  optimal_interval: number | null;
+  method?: "wara_infinity";
+  recommended_strategy?: "static" | "failure_limit" | "run_to_failure";
+  optimal_virtual_age?: number | null;
+  static_interval?: number | null;
+  static_cost_rate?: number;
+  failure_limit_age?: number | null;
+  failure_limit_cost_rate?: number;
+  repair_effectiveness_q?: number;
+  grid_relative_difference?: number;
+  parameter_source?: string;
+  max_interval: number;
+  mttf: number;
+  run_to_failure_rate: number;
+  savings_percent: number;
   minimum_cost_rate: number;
   at_horizon_limit: boolean;
   curve: Array<{ interval: number; cost_rate: number }>;
@@ -96,7 +110,7 @@ export async function downloadReport(system: string, t: number, ramParams?: Simu
       t,
       ...(ramParams ?? {}),
       ...(arincParams ? { mtbf_target: arincParams.mtbf_target, f_max: arincParams.f_max } : {}),
-      ...(maintenanceParams ? { maintenance_block: maintenanceParams.block, max_interval: maintenanceParams.max_interval } : {}),
+      ...(maintenanceParams ? { maintenance_block: maintenanceParams.block } : {}),
     },
     responseType: "blob",
   });

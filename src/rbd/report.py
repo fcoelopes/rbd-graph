@@ -163,11 +163,16 @@ def _maintenance_cost_chart(data: dict, max_width: float):
     fig, ax = plt.subplots(figsize=(7.2, 3.8))
     ax.plot([point["interval"] for point in points], [point["cost_rate"] for point in points],
             color="#1e3a5f", linewidth=2.4)
-    ax.scatter([data["optimal_interval"]], [data["minimum_cost_rate"]],
-               color="#d4920a", s=50, zorder=5, label="Melhor intervalo no horizonte")
-    ax.axvline(data["optimal_interval"], color="#d4920a", linestyle="--", linewidth=1)
+    ax.axhline(data["run_to_failure_rate"], color="#0f766e", linestyle="--",
+               linewidth=1.5, label="Operar até a falha")
+    wara = data.get("method") == "wara_infinity"
+    static_interval = data.get("static_interval") if wara else data["optimal_interval"]
+    if static_interval is not None:
+        ax.scatter([static_interval], [data["static_cost_rate"] if wara else data["minimum_cost_rate"]],
+                   color="#d4920a", s=50, zorder=5, label="Melhor intervalo estático" if wara else "Troca preventiva ótima")
+        ax.axvline(static_interval, color="#d4920a", linestyle="--", linewidth=1)
     ax.set_title("Custo esperado de manutenção por hora", fontsize=11, fontweight="bold")
-    ax.set_xlabel("Intervalo preventivo (h)", fontsize=9)
+    ax.set_xlabel("Intervalo estático (h)" if wara else "Intervalo preventivo (h)", fontsize=9)
     ax.set_ylabel("Custo / h (escala log)", fontsize=9)
     ax.set_yscale("log")
     ax.grid(True, color="#e2e8f0", linewidth=0.8)
@@ -1234,17 +1239,34 @@ def generate_report_pdf(
         story.append(Paragraph("Custo ótimo de manutenção preventiva", s["section"]))
         story.append(HRFlowable(width=CONTENT_W, thickness=0.5, color=colors.HexColor("#e2e8f0")))
         story.append(Spacer(1, 0.3*cm))
+        if cost_data.get("error"):
+            story.append(Paragraph(f"Bloco: {xml_escape(cost_data['block'])}. "
+                                   f"Cálculo não realizado: {xml_escape(cost_data['error'])}", s["body"]))
+            continue
         story.append(Paragraph(
-            f"Bloco: {xml_escape(cost_data['block'])}. Política de substituição por idade.",
+            f"Bloco: {xml_escape(cost_data['block'])}. " + ("WARA∞ / Kijima II." if cost_data.get("method") == "wara_infinity" else "Política de substituição por idade."),
             s["body"],
         ))
         rows = [
             ["Custo PMM / preventivo (Cp)", f"{cost_data['preventive_cost']:,.2f}"],
             ["Custo corretivo (Cf)", f"{cost_data['corrective_cost']:,.2f}"],
-            ["Horizonte de busca", f"{cost_data['max_interval']:,.2f} h"],
-            ["Melhor intervalo no horizonte", f"{cost_data['optimal_interval']:,.2f} h"],
-            ["Custo esperado mínimo", f"{cost_data['minimum_cost_rate']:,.4f} / h"],
+            ["Política recomendada",
+             f"Limite: {cost_data['optimal_virtual_age']:.3f} h (idade virtual)"
+             if cost_data.get("recommended_strategy") == "failure_limit" else
+             "Operar até a falha" if cost_data["optimal_interval"] is None else
+             f"{'PM estática' if cost_data.get('method') == 'wara_infinity' else 'Trocar'} em {cost_data['optimal_interval']:.3f} h"],
+            ["Operar até a falha", f"{cost_data['run_to_failure_rate']:.8g} / h"],
+            ["Custo mínimo de longo prazo", f"{cost_data['minimum_cost_rate']:.8g} / h"],
+            ["Economia estimada", f"{cost_data['savings_percent']:.2f}%"],
         ]
+        if cost_data.get("method") == "wara_infinity":
+            for label, field, cost in [
+                ("Intervalo estático", "static_interval", "static_cost_rate"),
+                ("Limite de idade virtual", "failure_limit_age", "failure_limit_cost_rate"),
+            ]:
+                parameter = cost_data[field]
+                rows.append([label, ("Sem PM" if parameter is None else f"{parameter:.3f} h")
+                             + f" | {cost_data[cost]:.6g} / h"])
         table = Table(rows, colWidths=[7*cm, CONTENT_W-7*cm])
         table.setStyle(TableStyle([
             ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
@@ -1261,12 +1283,6 @@ def generate_report_pdf(
             story.append(chart)
         story.append(Spacer(1, 0.3*cm))
         story.append(Paragraph(xml_escape(cost_data["method_note"]), s["note"]))
-        if cost_data["at_horizon_limit"]:
-            story.append(Paragraph(
-                "O melhor ponto está no limite do horizonte: amplie a busca antes de definir uma política.",
-                s["note"],
-            ))
-
     # ── Constrói ──────────────────────────────────────────────────────────────
     doc.build(story)
     return buf.getvalue()
