@@ -1,3 +1,4 @@
+import {GrowthPanel} from "./GrowthPanel";
 import {ConfidenceControls} from "./ConfidenceControls";
 import { useEffect, useMemo, useState } from "react";
 import { useResultsStore } from "../../store/results";
@@ -674,7 +675,7 @@ function FitPanel({
         <strong>{intervalName(fit.ci)} · {methodName(fit.ci)} · {Number(fit.ci.events)} falhas</strong>
         <div>R(t) · {limits(fit.ci.R,false,fit.ci.side)}</div>
         <div>{fit.repairable?"ρ":"h"}(t) · {limits(fit.ci.hazard,true,fit.ci.side)} /h</div>
-        {fit.repairable && <div>A aprox. · {limits(fit.ci.availability,false,fit.ci.side)} · MTTR fixo</div>}
+        {fit.repairable && fit.ci.availability!=null && <div>A aprox. · {limits(fit.ci.availability,false,fit.ci.side)} · MTTR fixo</div>}
         {Number(fit.ci.events)<10 && <small>Poucas falhas. Interprete os limites com cautela.</small>}
       </div>}
       {fit.ci.crow!=null && <div className="fit-section">
@@ -682,9 +683,11 @@ function FitPanel({
         <div>{asRecord(fit.ci.crow).termination==="time"?"Por tempo":"Última falha"} · {formatHours(numberValue(asRecord(fit.ci.crow).exposure))}</div>
         <div>β · {limits(asRecord(fit.ci.crow).beta,true,fit.ci.side)}</div>
         <div>Falhas esperadas até T · {limits(asRecord(fit.ci.crow).cumulative,true,fit.ci.side)}</div>
+        <div>Intensidade acumulada · {limits(asRecord(fit.ci.crow).cumulative_rate,true,fit.ci.side)} /h</div>
         <div>ρ(T) · {limits(asRecord(fit.ci.crow).intensity,true,fit.ci.side)} /h</div>
         <small>Qui-quadrado para β e Λ(T). Intensidade conservadora por Bonferroni no fim da observação.</small>
       </div>}
+      {fit.ci.crow!=null && <GrowthPanel data={asRecord(fit.ci.crow).growth} visible={visible} side={String(fit.ci.side)}/>}
       {typeof fit.ci.reason==="string" && <p>{fit.ci.reason}</p>}
       <div className="fit-curves">
         {fit.lifeCurve.length > 1 ? (
@@ -990,7 +993,7 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
     parameters: parsed,
     settings: [
       stringValue(block.failure_process, "-").replace(/_/g, " "),
-      stringValue(block.repair_process, "-").replace(/_/g, " "),
+      block.repair_process==="unknown" ? "Sem TTR" : stringValue(block.repair_process, "-").replace(/_/g, " "),
       `TBF ${sourceBlock?.ttf.length ?? "-"}`,
       `TTR ${sourceBlock?.repair_times.length ?? "-"}`,
     ],
@@ -999,9 +1002,9 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
       { label: "1/ρ atual", value: formatHours(numberValue(metrics.mttf_at_t)) },
       { label: "Intensidade t", value: formatNumber(numberValue(metrics.intensity_at_t)) },
       { label: "Falhas esp.", value: formatNumber(numberValue(metrics.expected_failures)) },
-      { label: "MTTR", value: formatHours(numberValue(metrics.mttr)) },
+      { label: "MTTR", value: metrics.mttr==null?"Não informado":formatHours(numberValue(metrics.mttr)) },
       { label: "Reparo", value: repairDist },
-      { label: "A estimada", value: formatPercent(numberValue(metrics.availability)) },
+      { label: "A estimada", value: metrics.availability==null?"Indisponível":formatPercent(numberValue(metrics.availability)) },
     ],
     alternatives: [],
     warning: null,
@@ -1077,6 +1080,12 @@ function parseDistribution(value: string) {
 }
 
 function parseCrowAmsaa(model: string, metrics: Record<string, unknown>) {
+  const lambda = numberValue(metrics.lambda_), beta = numberValue(metrics.beta);
+  if (lambda !== null && beta !== null) {
+    const options = {maximumSignificantDigits: 7};
+    return [{label:"Lambda",value:lambda.toLocaleString("pt-BR",options)},
+            {label:"Beta",value:beta.toLocaleString("pt-BR",options)}];
+  }
   const parsed = parseDistribution(model);
   if (parsed.parameters.length > 0 && parsed.parameters[0].label !== "Modelo") {
     return parsed.parameters;

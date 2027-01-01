@@ -166,6 +166,8 @@ def fit_crow_amsaa(times_between_failures: list[float], exposure: float | None =
     if n < 2:
         raise ValueError("Crow-AMSAA requer ao menos 2 tempos entre falhas.")
 
+    if not all(math.isfinite(x) and x > 0 for x in tbf):
+        raise ValueError("TBF deve ser positivo e finito.")
     T   = np.cumsum(tbf)
     T_n = float(T[-1]) if exposure is None else exposure
     if not math.isfinite(T_n) or T_n < float(T[-1]):
@@ -501,28 +503,31 @@ class RepairableBlockNode:
 
     def fit(self):
         self.model       = fit_crow_amsaa(self.ttf)
-        self.repair_dist = fit_repair(self.repair_times)
+        self.repair_process = infer_repair_process(model_type=self.model_type, repair_times=self.repair_times)
+        self.repair_dist = fit_repair(self.repair_times) if len(self.repair_times) >= 2 else None
 
     @property
-    def mttr(self) -> float:
+    def mttr(self) -> float | None:
         """MTTR da distribuição ajustada (média analítica)."""
         if self.repair_dist is not None:
             return self.repair_dist.mean
-        return float(np.mean(self.repair_times))
+        return float(np.mean(self.repair_times)) if self.repair_times else None
 
     @property
     def mttf_current(self) -> float:
         return self.model.mttf_at(self.exposure)
 
     @property
-    def availability(self) -> float:
+    def availability(self) -> float | None:
         if self._override_a is not None:
             return self._override_a
         mttf = self.mttf_current
         mttr = self.mttr
-        return mttf / (mttf + mttr)
+        return mttf / (mttf + mttr) if mttr is not None else None
 
     def A(self) -> float:
+        if self.availability is None:
+            raise ValueError(f"{self.name}: informe MTTR ou TTR para calcular disponibilidade.")
         return self.availability
 
     def R(self, t: float) -> float:
@@ -607,7 +612,7 @@ def _build_tree(raw: dict) -> GateNode:
                     b = RepairableBlockNode(
                         name=child["name"],
                         ttf=child["ttf"],
-                        repair_times=child["repair_times"],
+                        repair_times=child.get("repair_times") or [],
                         model_type=model_type,
                         failure_process=child.get("failure_process") or "crow_amsaa",
                         repair_process=child.get("repair_process") or "fitted_ttr",
@@ -726,7 +731,7 @@ def calc(
         return ImportancePair(birnbaum=ib, criticality=ci)
 
     R_sys = root.R(t)
-    A_sys = root.A(t) if all_r else None
+    A_sys = root.A(t) if all_r and all(b.mttr is not None for b in all_r) else None
 
     def indices(leaf):
         rel = importance(leaf, False, R_sys)
@@ -837,7 +842,8 @@ def calc(
         system=system_name, t=t, R=R_sys, F=1-R_sys, availability=A_sys,
         blocks_nr=non_repairable_results(), blocks_r=repairable_results(),
         metrics=SystemMetrics(metric_type="availability", value=A_sys, availability=A_sys,
-                              availability_method="current_intensity_proxy"),
+                              availability_method="current_intensity_proxy") if A_sys is not None else
+                SystemMetrics(metric_type="reliability", value=R_sys),
         curve=[(ct, root.R(ct)) for ct in curve_ts] if curve_ts else None,
     )
     attach(response, root, all_nr + all_r, method, level, side)
@@ -1050,6 +1056,19 @@ def optimize_allocation(
         options={"ftol": 1e-9, "maxiter": 1000},
     )
 
+    # Near R_max the cost gradient can overwhelm the probability constraint.
+    # A positive constant rescales the objective without moving its minimum.
+    if not res.success or sys_reliability(res.x) < R_target - 1e-6:
+        scale = max(1., abs(log_total_cost(x0)))
+        retry = minimize(
+            lambda x: log_total_cost(x) / scale, x0, method="SLSQP",
+            bounds=bounds,
+            constraints=[{"type": "ineq", "fun": lambda x: sys_reliability(x) - R_target}],
+            options={"ftol": 1e-11, "maxiter": 1000},
+        )
+        if retry.success and sys_reliability(retry.x) >= R_target - 1e-6:
+            res = retry
+
     R_achieved  = sys_reliability(res.x)
     if not np.all(np.isfinite(res.x)) or R_achieved < R_target - 1e-6:
         raise RuntimeError(
@@ -1140,6 +1159,9 @@ def summary(system_name: str, raw: dict, t: float) -> SummaryResponse:
     summary_r: list[RepairableBlockNode] = []
     _collect_nodes(root, summary_nr, summary_r)
     metric_kind = "mixed" if summary_nr and summary_r else ("r" if summary_r else "nr")
+
+    if any(b.mttr is None for b in summary_r):
+        metric_kind = "nr"
 
     def node_value(node) -> float:
         return node.A() if metric_kind == "r" else node.R(t)
