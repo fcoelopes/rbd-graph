@@ -1225,6 +1225,18 @@ def _canvas_analysis_raw(system: str, raw: dict) -> dict:
     return raw_ordered_by_canvas(raw, canvas) or raw
 
 
+@app.get("/systems/{system}/lifetime")
+def system_lifetime(system: str, age: float = Query(ge=0),
+                    interval: float = Query(gt=0), x: float = Query(gt=0, lt=100)):
+    from rbd.lifetime import lifetime
+
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
+    try:
+        return lifetime(raw, age, interval, x)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.get("/systems/{system}/summary", response_model=SummaryResponse)
 def system_summary(
     system: str,
