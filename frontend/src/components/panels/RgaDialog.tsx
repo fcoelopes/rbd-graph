@@ -1,3 +1,4 @@
+import {CrowExtended} from "./CrowExtended";
 import {useEffect, useRef, useState, type FormEvent} from "react";
 import type {Block} from "../../types/api";
 import {getErrorMessage} from "../../api/client";
@@ -69,6 +70,7 @@ export function RgaDialog({blocks,selected,onClose}:{blocks:Block[];selected?:st
   const assets=blocks.filter(b=>b.model_type==="repairable_crow");
   const dialog=useRef<HTMLDialogElement>(null);
   const [input,setInput]=useState(()=>source(assets.find(b=>b.name===selected)??assets[0]));
+  const [extended,setExtended]=useState(false);
   const [mode,setMode]=useState<Mode>("goal");
   const [confidence,setConfidence]=useState(90);
   const [target,setTarget]=useState("");
@@ -110,8 +112,11 @@ export function RgaDialog({blocks,selected,onClose}:{blocks:Block[];selected?:st
     <header><div><small>RGA · Crow-AMSAA</small><h2 id="rga-name">Crescimento da confiabilidade</h2></div>
       <button type="button" aria-label="Fechar RGA" onClick={onClose}>×</button></header>
     <nav aria-label="Estudos RGA">{(Object.keys(modes) as Mode[]).map(m=>
-      <button key={m} disabled={busy} aria-pressed={mode===m} onClick={()=>{clear();setMode(m)}}>{modes[m]}</button>)}</nav>
-    <div className="rga-body">
+      <button key={m} disabled={busy} aria-pressed={!extended && mode===m} onClick={()=>{clear();setExtended(false);setMode(m)}}>{modes[m]}</button>)}
+      <button disabled={busy} aria-pressed={extended} onClick={()=>setExtended(true)}>Crow Extended</button>
+    </nav>
+    <div hidden={!extended}><CrowExtended assets={assets} selected={selected}/></div>
+    {!extended && <div className="rga-body">
       <form onSubmit={run} onChange={clear}>
         <fieldset disabled={busy}>
           <label>Fonte dos dados<select value={input.name} onChange={e=>setInput(source(assets.find(b=>b.name===e.target.value)))}>
@@ -150,6 +155,6 @@ export function RgaDialog({blocks,selected,onClose}:{blocks:Block[];selected?:st
         {error&&<p role="alert">{error}</p>}
       </section>}
       </div>
-    </div>
+    </div>}
   </dialog>;
 }
