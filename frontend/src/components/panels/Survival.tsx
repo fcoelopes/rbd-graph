@@ -1,3 +1,4 @@
+import {ApplyProfile,type StudyInput} from "./OperatingScenario";
 import {useState,useEffect,type FormEvent} from "react";
 import {api,getErrorMessage} from "../../api/client";
 import {example,parseStudy,type Dataset,type Feature} from "./survivalData";
@@ -32,7 +33,7 @@ function Results({result:r,mission}:{result:Result;mission:string}){
   </section>;
 }
 
-export function Survival({url}:{url:string}){
+export function Survival({url,onClose}:{url:string;onClose:()=>void}){
   const [snapshot,setSnapshot]=useState<Dataset>();
   const [data,setData]=useState<Dataset>();
   const [manual,setManual]=useState(false);
@@ -42,6 +43,7 @@ export function Survival({url}:{url:string}){
   const [model,setModel]=useState("cox");
   const [mission,setMission]=useState("");
   const [profiles,setProfiles]=useState([0,1]);
+  const [study,record]=useState<StudyInput>();
   const [result,show]=useState<Result>();
   const [error,fail]=useState("");
   const [busy,wait]=useState(false);
@@ -69,8 +71,10 @@ export function Survival({url}:{url:string}){
         if(selected.some(i=>!values[i]))throw Error("Falta uma leitura em "+label+". Complete a covariável ou desmarque-a.");
         return {...other,values:selected.map(i=>values[i])};
       });
-      const response=await api.post<Result>("/systems/analysis/survival",{model,mission:Number(mission),
-        profiles,features:selected.map(i=>data.features[i]),rows});
+      const input={model,mission:Number(mission),
+        profiles,features:selected.map(i=>data.features[i]),rows};
+      const response=await api.post<Result>("/systems/analysis/survival",input);
+      record(input);
       show(response.data);
     }catch(e){fail(getErrorMessage(e))}finally{wait(false)}
   }
@@ -78,7 +82,7 @@ export function Survival({url}:{url:string}){
   const longitudinal=!!data.rows[0]?.subject;
   return <form className="survival" onSubmit={fit} onChange={clear}>
     <fieldset disabled={busy}>
-      <p>{manual?"Amostra temporária":"Dados da versão"} · {data.rows.length} registros. O ajuste não altera a distribuição do bloco nem o cálculo do diagrama.</p>
+      <p>{manual?"Amostra temporária":"Dados da versão"} · {data.rows.length} registros. Aplique o perfil após o ajuste para recalcular a missão.</p>
       {data.reason&&<p className="versions-note">{data.reason}</p>}
       {!!data.excluded.length&&<p>Sem vínculo individual ou sem variação entre unidades · {data.excluded.join(", ")}.</p>}
       <details><summary>Estudo com dados independentes ou intervalos por unidade</summary>
@@ -118,5 +122,6 @@ export function Survival({url}:{url:string}){
     </fieldset>
     {error&&<p role="alert">{error}</p>}
     {result&&<Results result={result} mission={mission}/>}
+    {result&&study&&<ApplyProfile study={study} onClose={onClose}/>}
   </form>;
 }

@@ -1,0 +1,13 @@
+.versions fieldset.operating-edit,.operating-panel{border:1px solid #b9dcd7;border-radius:9px;background:#f2fbfa;color:#15334c;padding:12px;margin:12px 0;overflow-wrap:anywhere}
+.operating-edit .version-pair{margin-top:10px}
+.versions .operating-edit button,.operating-panel>button{background:#107972;color:white;padding:8px;cursor:pointer;border:0;border-radius:6px}
+.operating-panel{font-size:13px;flex-shrink:0;margin:10px}
+.operating-panel small{display:block;line-height:1.5;color:#415b70}
+.operating-panel summary{cursor:pointer;font-weight:600;margin:10px 0}
+.operating-panel details{max-height:240px;overflow:auto}
+.operating-panel .operating-item{padding:8px 0;border-top:1px solid #d5e5e5;margin-top:6px}
+.operating-panel .operating-item button{float:right;color:#126c67;background:white;border:1px solid #b9dcd7;border-radius:5px;cursor:pointer;font-size:12px}
+.operating-panel table{width:100%;font-variant-numeric:tabular-nums;text-align:right;margin-bottom:10px}
+.operating-panel th:first-child{text-align:left}
+.operating-panel select{display:block;width:100%;padding:6px;border:1px solid #c7d6e1;border-radius:5px;background:white}
+.operating-panel>button{margin-top:10px}

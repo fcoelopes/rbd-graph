@@ -1,3 +1,4 @@
+import type {ConditionalResult} from "../panels/OperatingScenario";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { Box } from "lucide-react";
 import { useResultsStore } from "../../store/results";
@@ -7,12 +8,18 @@ import { componentMetrics, formatPercent, statusLabel, toneFor } from "../panels
 
 export function BlockNode({ data, selected }: NodeProps<RbdFlowNode>) {
   const block = data.entityType === "block" ? (data.raw as Block) : null;
-  const { lastResult, lastSystem, basis } = useResultsStore();
+  const { lastResult, lastSystem, basis, lastType } = useResultsStore();
   const result = lastSystem === block?.system && lastResult && typeof lastResult === "object" && !Array.isArray(lastResult)
     ? lastResult as Record<string, unknown>
     : null;
   const metric = block && result ? componentMetrics(result, basis).find((item) => item.name === block.name) : null;
-  const tone = toneFor(metric?.value ?? null);
+  const operating=block&&lastType==="conditional"&&result?.profiles?result as unknown as ConditionalResult:null;
+  const row=block?operating?.components[block.name]:undefined;
+  const applied=block?operating?.profiles[block.name]:undefined;
+  const av=basis==="availability"&&operating?.availability!=null;
+  const pair=av?row?.availability_importance:row?.reliability_importance;
+  const score=row?(av?row.availability:row.R):metric?.value;
+  const tone = toneFor(score ?? null);
   const crow = block?.model_type==="repairable_crow";
   const fit = metric?.crow;
   const hours = (v:number) => v.toLocaleString("pt-BR",{maximumFractionDigits:2})+" h";
@@ -26,18 +33,20 @@ export function BlockNode({ data, selected }: NodeProps<RbdFlowNode>) {
       <div className="node-title" title={data.label}>
         <Box size={16} aria-hidden="true" />
         <span>{data.label}</span>
-        {metric ? <span className="node-status">{statusLabel(tone)}</span> : null}
+        {row||metric ? <span className="node-status">{statusLabel(tone)}</span> : null}
       </div>
       <div className="node-body">
         <div className="node-metric-row">
-          <strong className="node-value">{metric ? `${metric.label} ${formatPercent(metric.value)}` : "—"}</strong>
-          {crow && fit && mission && metric?.label==="R"
+          <strong className="node-value">{row&&score!=null?(av?"A ":"R ")+formatPercent(score):metric ? `${metric.label} ${formatPercent(metric.value)}` : "—"}</strong>
+          {pair?<small className="node-ci">CI {pair.criticality.toLocaleString("pt-BR",{maximumSignificantDigits:4})}</small>:crow && fit && mission && metric?.label==="R"
             ? <small className="node-ci">Missão {mission}</small>
             : metric?.ci !== null && metric?.ci !== undefined
             ? <small className="node-ci">CI {metric.ci.toLocaleString("pt-BR", { maximumFractionDigits: 4 })}</small>
             : null}
         </div>
-        {crow && (!metric || fit) ? <>
+        {row?<><small className="node-model">{applied?"Perfil · "+applied.model.toUpperCase():"Cenário · modelo original"}</small>
+          <small className="node-detail">Birnbaum {pair?.birnbaum.toLocaleString("pt-BR",{maximumSignificantDigits:4})}</small>
+        </>:crow && (!metric || fit) ? <>
           <small className="node-model">Crow-AMSAA · {block.crow_scenario==="rga_frozen"
             ? "RGA · ρ fixa" : block.crow_scenario==="rga_continued"
             ? "RGA · continuidade" : fit?.trend || "NHPP"}</small>

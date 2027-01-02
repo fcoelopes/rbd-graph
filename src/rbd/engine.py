@@ -720,6 +720,35 @@ build_tree_ram = build_tree
 # CÁLCULO PRINCIPAL
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _mission_probability(root, values, forced=None, state=None):
+    if root is forced:
+        return state
+    if isinstance(root, GateNode):
+        return root._combine([_mission_probability(c, values, forced, state) for c in root.children])
+    return values[root.name]
+
+
+def _mission_importance(root, leaf, values, probability):
+    up = _mission_probability(root,values,leaf,1.)
+    down = _mission_probability(root,values,leaf,0.)
+    ib = up-down
+    ci = ib*(1-values[leaf.name])/(1-probability) if probability<1 else 0.
+    return ImportancePair(birnbaum=ib, criticality=ci)
+
+
+def mission_values(root, leaves, reliability, availability):
+    r = _mission_probability(root,reliability)
+    a = (_mission_probability(root,availability)
+         if availability and None not in availability.values() else None)
+    blocks = {}
+    for leaf in leaves:
+        blocks[leaf.name] = dict(
+            R=reliability[leaf.name], availability=availability.get(leaf.name) if availability else None,
+            reliability_importance=_mission_importance(root,leaf,reliability,r).model_dump(),
+            availability_importance=_mission_importance(root,leaf,availability,a).model_dump() if a is not None else None)
+    return dict(R=r, availability=a, components=blocks)
+
+
 def calc(
     system_name: str,
     raw:         dict,
@@ -756,29 +785,14 @@ def calc(
             ))
         return points
 
-    # Same basis for every leaf within a ranking. For an independent
-    # tree, Birnbaum is the exact difference between forcing up and down.
-    def importance(leaf, availability, system_probability):
-        def conditional(node, forced):
-            if node is leaf:
-                return forced
-            if isinstance(node, GateNode):
-                return node._combine([conditional(child, forced) for child in node.children])
-            if availability and isinstance(node, RepairableBlockNode):
-                return node.availability
-            return node.R(t)
-
-        ib = conditional(root, 1.) - conditional(root, 0.)
-        value = leaf.availability if availability and isinstance(leaf, RepairableBlockNode) else leaf.R(t)
-        ci = ib * (1 - value) / (1 - system_probability) if system_probability < 1 else 0.
-        return ImportancePair(birnbaum=ib, criticality=ci)
-
-    R_sys = root.R(t)
-    A_sys = root.A(t) if all_r and all(b.mttr is not None for b in all_r) else None
+    probabilities = {b.name:b.R(t) for b in all_nr+all_r}
+    availability = {**probabilities, **{b.name:b.availability for b in all_r}}
+    R_sys = _mission_probability(root,probabilities)
+    A_sys = _mission_probability(root,availability) if all_r and None not in availability.values() else None
 
     def indices(leaf):
-        rel = importance(leaf, False, R_sys)
-        avail = importance(leaf, True, A_sys) if A_sys is not None else None
+        rel = _mission_importance(root,leaf,probabilities,R_sys)
+        avail = _mission_importance(root,leaf,availability,A_sys) if A_sys is not None else None
         primary = avail or rel
         return dict(reliability_importance=rel, availability_importance=avail,
                     birnbaum_importance=primary.birnbaum, criticality_importance=primary.criticality)
