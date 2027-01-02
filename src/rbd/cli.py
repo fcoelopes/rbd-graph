@@ -283,7 +283,7 @@ def system_rename(
 
 @system_app.command("topology")
 def system_topology(
-    system: str = typer.Argument(..., help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system: str = typer.Argument(..., help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     raw: bool = typer.Option(False, "--raw", help="Imprime o JSON bruto expandido"),
 ):
     """Mostra a topologia expandida que será enviada ao motor RBD/RAM."""
@@ -954,7 +954,7 @@ def _bar(r: float, width: int = 25) -> str:
 @analyze_app.command("calc")
 @app.command(hidden=True)
 def calc(
-    system: str           = typer.Argument(...,  help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system: str           = typer.Argument(...,  help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:      float         = typer.Option(...,    "--t",     help="Instante t para R(t)"),
     bx:     float         = typer.Option(10.0,   "--bx",    help="Percentil Bx (ex: 10 para B10, 5 para B5)"),
     curve:  Optional[str] = typer.Option(None,   "--curve", help="Instantes adicionais ex: 500,1000,3000"),
@@ -1090,7 +1090,7 @@ def calc(
 @analyze_app.command("summary")
 @app.command(hidden=True)
 def summary(
-    system: str   = typer.Argument(...,       help="Nome do estudo/sistema", envvar="RBD_SYSTEM"),
+    system: str   = typer.Argument(...,       help="Nome do estudo/sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:      float = typer.Option(..., "--t",  help="Instante t para R(t)"),
 ):
     """Visão hierárquica do sistema por equipamento."""
@@ -1131,7 +1131,7 @@ def summary(
 @analyze_app.command("criteria")
 @app.command(hidden=True)
 def criteria(
-    system: str   = typer.Argument(...,        help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system: str   = typer.Argument(...,        help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:      float = typer.Option(...,  "--t",  help="Instante t para avaliação"),
     bx:     float = typer.Option(10.0, "--bx", help="Percentil Bx"),
 ):
@@ -1183,7 +1183,7 @@ def criteria(
 @allocate_app.command("optimize")
 @app.command(hidden=True)
 def optimize(
-    system:   str   = typer.Argument(...,        help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system:   str   = typer.Argument(...,        help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:        float = typer.Option(...,  "--t",  help="Instante t para análise"),
     r_target: float = typer.Option(...,  "--target", help="Meta de confiabilidade do sistema (ex: 0.95)"),
 ):
@@ -1255,7 +1255,7 @@ def _render_bocpd(system: str, block: str, metric: str, data: dict) -> None:
 
 @app.command(hidden=True)
 def bocpd(
-    system:        str   = typer.Argument(...,                   help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system:        str   = typer.Argument(...,                   help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     block:         str   = typer.Option(...,  "--block",  "-b",  help="Nome do bloco"),
     metric:        str   = typer.Option("criticality_importance", "--metric", "-m",
                                         help="criticality_importance | birnbaum_importance | R_componente | mttf | beta_crow | ttf"),
@@ -1284,7 +1284,7 @@ def block_bocpd(
 @analyze_app.command("importance-curve")
 @app.command("importance-curve", hidden=True)
 def importance_curve_cmd(
-    system:   str = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system:   str = typer.Argument(...,            help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     n_points: int = typer.Option(50, "--n-points", help="Número de pontos na curva"),
 ):
     """Curva de importância IB(t) e CI(t) ao longo do tempo."""
@@ -1320,7 +1320,7 @@ def importance_curve_cmd(
 @allocate_app.command("arinc")
 @app.command(hidden=True)
 def arinc(
-    system:      str   = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system:      str   = typer.Argument(...,            help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
     mtbf_target: float = typer.Option(...,  "--mtbf-target", help="MTBF alvo do sistema em horas (ex: 2000)"),
 ):
@@ -1367,7 +1367,7 @@ def arinc(
 @allocate_app.command("arinc-ic")
 @app.command("arinc-ic", hidden=True)
 def arinc_ic(
-    system:      str   = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system:      str   = typer.Argument(...,            help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:           float = typer.Option(...,  "--t",      help="Instante t para avaliação (horas)"),
     mtbf_target: float = typer.Option(...,  "--mtbf-target", help="MTBF alvo do sistema em horas (ex: 2000)"),
     f_max:       float = typer.Option(0.75, "--f-max",  help="Limiar de feasibility — blocos acima são excluídos (padrão 0.75)"),
@@ -1456,7 +1456,7 @@ def arinc_ic(
 @ram_app.command("simulate")
 @app.command(hidden=True)
 def simulate(
-    system:     str   = typer.Argument(...,              help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system:     str   = typer.Argument(...,              help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     T:          float = typer.Option(...,  "--T",        help="Horizonte de simulação em horas (ex: 8760 = 1 ano)"),
     n_sim:      int   = typer.Option(10_000, "--n-sim",  help="Número de iterações MCS (padrão 10.000)"),
     n_points:   int   = typer.Option(50,   "--n-points", help="Pontos nas curvas R(t) e A(t)"),
@@ -1577,7 +1577,7 @@ def simulate(
 @ram_app.command("diagram")
 @app.command(hidden=True)
 def diagram(
-    system: str            = typer.Argument(..., help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system: str            = typer.Argument(..., help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:      float          = typer.Option(...,   "--t",      help="Instante t para métricas R(t)"),
     output: Optional[str]  = typer.Option(None,  "--output", "-o",
                              help="Arquivo de saída .svg (padrão: {system}_t{t}.svg)"),
@@ -1613,7 +1613,7 @@ def diagram(
 @ram_app.command("report")
 @app.command(hidden=True)
 def report(
-    system:      str            = typer.Argument(...,            help="Nome do sistema", envvar="RBD_SYSTEM"),
+    system:      str            = typer.Argument(...,            help="Nome do sistema", metavar="SYSTEM", envvar="RBD_SYSTEM"),
     t:           float          = typer.Option(...,  "--t",      help="Instante t para avaliação"),
     mtbf_target: Optional[float]= typer.Option(None, "--mtbf-target", help="MTBF alvo para ARINC-IC (opcional)"),
     f_max:       float          = typer.Option(0.75, "--f-max",  help="Limiar feasibility ARINC-IC"),

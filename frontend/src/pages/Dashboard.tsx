@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useNavigate } from "react-router-dom";
-import { connectBlockToGate, createBlock } from "../api/blocks";
-import { connectGateToGate, connectGateToSystem, createGate } from "../api/gates";
 import { createSystem, deleteSystem, listSystems, updateSystem } from "../api/systems";
 import { getErrorMessage } from "../api/client";
 import { useAuthStore } from "../store/auth";
@@ -103,13 +101,13 @@ export function Dashboard() {
     setTemplateCreating(template.id);
     try {
       const name = nextSystemName(template.systemPrefix, systems);
-      const created = await createSystem(name);
-      await buildTemplateSystem(created.name, template);
+      const created = await createSystem(name, template);
       setSystems((items) => [...items, created].sort((a, b) => a.name.localeCompare(b.name)));
       clearResults();
       navigate(`/systems/${encodeURIComponent(created.name)}`);
     } catch (err) {
       setError(getErrorMessage(err));
+      void listSystems().then(setSystems).catch(() => {});
     } finally {
       setTemplateCreating(null);
     }
@@ -283,22 +281,6 @@ export function Dashboard() {
       </div>
     </main>
   );
-}
-
-async function buildTemplateSystem(system: string, template: EquipmentTemplate) {
-  await createGate(system, template.rootGate);
-  await connectGateToSystem(system, template.rootGate.name);
-
-  for (const gate of template.gates) {
-    await createGate(system, gate);
-  }
-  for (const link of template.gateLinks) {
-    await connectGateToGate(system, link.gate, link.target, link.position);
-  }
-  for (const { gate, position, ...payload } of template.blocks) {
-    const created = await createBlock(system, payload);
-    await connectBlockToGate(system, created.name, gate, position);
-  }
 }
 
 function nextSystemName(prefix: string, systems: System[]) {

@@ -236,7 +236,8 @@ def create_block(system: str, name: str, ttf: list[float],
                  feasibility: float = 0.5, r_max: float = 1.0,
                  custo_pmm: float | None = None, codigo_bom: str | None = None,
                  model_type: str | None = None,
-                 corrective_cost: float | None = None):
+                 corrective_cost: float | None = None,
+                 observation_end: float | None = None):
     repair_times = repair_times or []
     model_type = infer_block_model_type(
         model_type=model_type,
@@ -261,6 +262,7 @@ def create_block(system: str, name: str, ttf: list[float],
                 suspended:    $suspended,
                 repairable:   $repairable,
                 repair_times: $repair_times,
+                observation_end: $observation_end,
                 repair_policy: $repair_policy,
                 repair_effectiveness_q: $repair_effectiveness_q,
                 feasibility:  $feasibility,
@@ -272,7 +274,7 @@ def create_block(system: str, name: str, ttf: list[float],
         """, name=name, system=system, model_type=model_type, ttf=ttf,
              failure_process=failure_process, repair_process=repair_process,
              suspended=suspended or [],
-             repairable=repairable, repair_times=repair_times,
+             repairable=repairable, repair_times=repair_times, observation_end=observation_end,
              repair_policy=repair_policy, repair_effectiveness_q=repair_effectiveness_q,
              feasibility=feasibility, r_max=r_max,
              custo_pmm=custo_pmm, codigo_bom=codigo_bom,
@@ -328,9 +330,14 @@ def update_block_feasibility(system: str, name: str, feasibility: float) -> None
 def update_block(system: str, name: str, data: dict) -> dict:
     new_name = data.get("name") or name
     fields = {key: value for key, value in data.items() if key != "name"}
+    # Legacy clients omit this field. Only an explicit null clears an existing end.
+    fields["preserve_end"] = "observation_end" not in data and data.get("model_type") == "repairable_crow"
+    fields.setdefault("observation_end", None)
     with session() as s:
         result = s.run("""
             MATCH (b:Block {name: $name, system: $system})
+            WHERE NOT $preserve_end OR b.observation_end IS NULL OR
+                  reduce(t=0.0, dt IN $ttf | t+dt) <= b.observation_end * (1 + 1e-12)
             SET b.name = $new_name,
                 b.model_type = $model_type,
                 b.failure_process = $failure_process,
@@ -339,6 +346,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
                 b.suspended = $suspended,
                 b.repairable = $repairable,
                 b.repair_times = $repair_times,
+                b.observation_end = CASE WHEN $preserve_end THEN b.observation_end ELSE $observation_end END,
                 b.repair_policy = $repair_policy,
                 b.repair_effectiveness_q = $repair_effectiveness_q,
                 b.feasibility = $feasibility,
@@ -355,6 +363,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
             WITH b
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
+                   b.observation_end AS observation_end,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
@@ -379,9 +388,15 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
     with session() as s:
         result = s.run("""
             MATCH (b:Block {name: $name, system: $system})
-            SET b.ttf = coalesce(b.ttf, []) + $new_ttf
+            SET b._append_lock = true
+            REMOVE b._append_lock
+            WITH b, coalesce(b.ttf, []) + $new_ttf AS times
+            WHERE b.observation_end IS NULL OR
+                  reduce(t=0.0, dt IN times | t+dt) <= b.observation_end * (1 + 1e-12)
+            SET b.ttf = times
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
+                   b.observation_end AS observation_end,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
@@ -413,6 +428,7 @@ def append_block_suspended(system: str, name: str, new_suspended: list[float]) -
             SET b.suspended = coalesce(b.suspended, []) + $new_suspended
             RETURN b.name AS name, coalesce(b.ttf, []) AS ttf,
                    b.model_type AS model_type,
+                   b.observation_end AS observation_end,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    b.suspended AS suspended,
@@ -458,6 +474,7 @@ def list_blocks(system: str) -> list[dict]:
             OPTIONAL MATCH (fm:FailureMode {block: b.name, system: $system})
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
+                   b.observation_end AS observation_end,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
@@ -1049,6 +1066,7 @@ def _load_single(s, system_name: str) -> dict:
             CASE WHEN child:Block THEN child.model_type                 ELSE null END AS child_model_type,
             CASE WHEN child:Block THEN child.failure_process            ELSE null END AS child_failure_process,
             CASE WHEN child:Block THEN child.repair_process             ELSE null END AS child_repair_process,
+            CASE WHEN child:Block THEN child.observation_end ELSE null END AS child_observation_end,
             CASE WHEN child:Block THEN child.ttf                        ELSE null END AS child_ttf,
             CASE WHEN child:Block THEN coalesce(child.suspended, [])    ELSE null END AS child_suspended,
             CASE WHEN child:Block THEN child.repairable                 ELSE null END AS child_repairable,
@@ -1112,6 +1130,7 @@ def _load_single(s, system_name: str) -> dict:
                 "failure_process": block_fields["failure_process"],
                 "repair_process": block_fields["repair_process"],
                 "ttf":           list(row["child_ttf"] or []),
+                "observation_end": row.get("child_observation_end"),
                 "suspended":     list(row.get("child_suspended") or []),
                 "repairable":    row.get("child_repairable") or False,
                 "repair_times":  list(row.get("child_repair_times") or []),

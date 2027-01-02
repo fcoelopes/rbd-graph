@@ -1117,6 +1117,8 @@ def collect_diagram_metrics(raw: dict, t: float) -> tuple[dict[str, dict], float
     _collect_nodes(root, all_nr, all_r)
     dominant = "mixed" if all_nr and all_r else ("r" if all_r else "nr")
 
+    if any(b.mttr is None for b in all_r):
+        dominant = "nr"
     R_sys = root.A(t) if dominant == "mixed" else (root.A() if dominant == "r" else root.R(t))
     F_sys = 1.0 - R_sys
     metrics: dict[str, dict] = {}
@@ -1139,12 +1141,11 @@ def collect_diagram_metrics(raw: dict, t: float) -> tuple[dict[str, dict], float
         }
 
     for b in all_r:
-        t_op = sum(b.ttf)
+        t_op = b.exposure
         lam  = b.model.intensity(t_op)
         mttf = b.model.mttf_at(t_op) if hasattr(b.model, "mttf_at") else (1.0/lam if lam > 0 else 0)
-        mttr = b.mttr
-        avail = mttf / (mttf + mttr) if (mttf + mttr) > 0 else 0
-        R_i  = b.A()
+        avail = b.availability if dominant != "nr" else None
+        R_i = b.R(t) if avail is None else avail
         metrics[b.name] = {
             "R_t":          R_i,
             "model_type":    getattr(b, "model_type", "repairable_crow"),
