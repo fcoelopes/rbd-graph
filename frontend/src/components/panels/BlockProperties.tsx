@@ -200,6 +200,19 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
                   }}/>
               </label>
               <output>{preview}</output>
+              <label>Encerramento do ensaio
+                <select disabled={isSaving} value={form.termination} onChange={e=>setField("termination",e.target.value)}>
+                  <option value="failure">Failure Terminated · por falha</option>
+                  <option value="time">Time Terminated · por tempo</option>
+                </select>
+              </label>
+              {form.termination==="time" ? <>
+                <label>Exposição total (h)
+                  <input required disabled={isSaving} inputMode="decimal" value={form.observationEnd}
+                    onChange={e=>setField("observationEnd",e.target.value)} placeholder="Ex. 700"/>
+                </label>
+                <small>Inclua as horas de operação sem falhas após o último evento. A missão começa no fim dessa exposição.</small>
+              </> : <small>O último evento encerra a observação. A missão começa nesse instante.</small>}
             </>}
             <TimeSheet
               label={crow ? (cumulative ? "TTE (h)" : "TBF (h)") : "TTF (h)"}
@@ -593,6 +606,8 @@ type BlockForm = {
   name: string;
   model_type: string;
   format: string;
+  termination: string;
+  observationEnd: string;
   ttf: TimeRow[];
   suspended: TimeRow[];
   repair_times: TimeRow[];
@@ -610,6 +625,8 @@ function blockToForm(block: Block): BlockForm {
     name: block.name,
     model_type: block.model_type,
     format: "tbf",
+    termination: block.observation_end == null ? "failure" : "time",
+    observationEnd: String(block.observation_end ?? ""),
     ttf: rowsFromValues(block.ttf, true),
     suspended: rowsFromValues(block.suspended, true),
     repair_times: rowsFromValues(block.repair_times),
@@ -629,6 +646,10 @@ function formToPayload(form: BlockForm): BlockUpdatePayload {
   const repairTimes = hasRepairProcess
     ? parseTimeRows(form.repair_times, form.model_type === "replaceable" ? "Tempos de troca" : "Tempos de reparo")
     : [];
+  const ttf = intervals(parseTimeRows(form.ttf, "TTF/TBF", true), repairable && form.format==="tte");
+  const end = repairable && form.termination==="time" ? parseRequiredNumber(form.observationEnd.trim(), "Exposição total") : null;
+  if(end!==null && (end<=0 || end*(1+1e-12)<ttf.reduce((s,t)=>s+t,0)))
+    throw new Error("A exposição deve ser positiva e alcançar a última falha.");
   const name = form.name.trim();
   if (!name) throw new Error("Nome do bloco e obrigatorio.");
   if (name.includes("/")) throw new Error("Nome do bloco nao pode conter '/'.");
@@ -638,7 +659,7 @@ function formToPayload(form: BlockForm): BlockUpdatePayload {
     failure_process: expectedFailureProcess(form.model_type),
     repair_process: expectedRepairProcess(form.model_type, repairable, repairTimes),
     repairable,
-    ttf: intervals(parseTimeRows(form.ttf, "TTF/TBF", true), repairable && form.format==="tte"),
+    ttf, observation_end: end,
     suspended: form.model_type === "repairable_crow" ? [] : parseTimeRows(form.suspended, "Suspensões", true),
     repair_times: repairTimes,
     repair_policy: hasRepairProcess ? form.repair_policy : "perfect_repair",

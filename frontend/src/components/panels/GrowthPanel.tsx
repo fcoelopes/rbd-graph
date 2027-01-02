@@ -1,23 +1,17 @@
-import {GrowthSample} from "./GrowthSample";
-import {useState} from "react";
-
-const titles = {
+export const growthTitles = {
   rate:"Intensidade acumulada (/h)", current:"Intensidade instantânea (/h)",
   mtbf:"MTBF acumulado (h)", local:"MTBF instantâneo (h)",
   count:"Falhas acumuladas", duane:"Duane · MTBF (log–log)",
   forecast:"Previsão · falhas adicionais", residual:"Resíduos · incremento de Λ"
 };
-type Key = keyof typeof titles;
+type Key = keyof typeof growthTitles;
 type Growth = {
   forecast:number[][]; curves:Record<Exclude<Key,"residual"|"forecast">,number[][]>;
-  observations:number[][]; stride:number; cumulative_rate:number; cumulative_mtbf:number;
-  trend_p:number; cvm_p:number|null; cvm:number|null; beta_corrected:number|null;
-  lambda_corrected:number|null; duane:number;
+  observations:number[][]; stride:number;
 };
 const fmt = (v:number|null) => v==null?"—":v.toLocaleString("pt-BR",{maximumSignificantDigits:6});
 
-export function GrowthPanel({data,visible,side}:{data:unknown;visible:boolean;side:string}){
-  const [key,select]=useState<Key>("rate");
+export function GrowthPanel({data,visible,side,chart:key}:{data:unknown;visible:boolean;side:string;chart:Key}){
   const g=data as Growth;
   if(!g?.curves)return null;
   const residual=key==="residual", log=key==="duane";
@@ -37,19 +31,8 @@ export function GrowthPanel({data,visible,side}:{data:unknown;visible:boolean;si
   const X=(v:number)=>55+235*scale(v,xmin,xmax);
   const Y=(v:number)=>161-144*scale(v,ymin,ymax);
   const tick=(v:number)=>v.toLocaleString("pt-BR",{maximumSignificantDigits:3,notation:v>99999||v>0&&v<.001?"scientific":"standard"});
-  return <section className="fit-section">
-    <strong>Crescimento da confiabilidade</strong>
-    <div>Intensidade acumulada · {fmt(g.cumulative_rate)} /h</div>
-    <div>MTBF acumulado · {fmt(g.cumulative_mtbf)} h</div>
-    <div>Duane (1 − β) · {fmt(g.duane)}</div>
-    <div>β corrigido · {fmt(g.beta_corrected)} · λ recalculado · {fmt(g.lambda_corrected)}</div>
-    <small>Correção de viés para comparação. O diagrama usa máxima verossimilhança.</small>
-    <label className="fit-select">Gráfico
-      <select value={key} onChange={e=>select(e.target.value as Key)}>
-        {Object.entries(titles).map(([k,v])=><option key={k} value={k}>{v}</option>)}
-      </select>
-    </label>
-    <svg role="img" aria-label={titles[key]} viewBox="0 0 310 194" width="100%" style={{fontSize:10,fill:"currentColor"}}>
+  return <div className="growth-plot">
+    <svg role="img" aria-label={growthTitles[key]} viewBox="0 0 310 194" width="100%" style={{fontSize:10,fill:"currentColor"}}>
       {[0,.25,.5,.75,1].map(q=>{
         const y=log?Math.exp(Math.log(ymin)*(1-q)+Math.log(ymax)*q):ymax*q;
         return <g key={q}><path d={'M55 '+Y(y)+' h235'} stroke="currentColor" opacity=".18"/>
@@ -66,9 +49,5 @@ export function GrowthPanel({data,visible,side}:{data:unknown;visible:boolean;si
     <small>{residual?"Traço em 1 · referência exponencial": "Azul · ajuste MLE"}
       {bands?" · tracejado · IC pontual de Fisher (log)":""}
       {dots.length?" · pontos observados"+(g.stride>1?" (1 em "+g.stride+")":""):""}</small>
-    <div>Tendência (H₀ β = 1) · p = {fmt(g.trend_p)}</div>
-    <div>Cramér–von Mises · W² = {fmt(g.cvm)} · p = {fmt(g.cvm_p)}</div>
-    <small>{g.cvm_p==null?"Teste disponível de 3 a 2.000 eventos interiores.":"Aderência condicional · 999 réplicas com reestimação de β."}</small>
-    <GrowthSample/>
-  </section>;
+  </div>;
 }

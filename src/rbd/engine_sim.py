@@ -580,7 +580,7 @@ def _build_block_specs(raw: dict) -> list[_BlockSpec]:
             repair_process  = repair_process,
             repair_policy   = getattr(b, "repair_policy", "perfect_repair"),
             repair_effectiveness_q = getattr(b, "repair_effectiveness_q", 0.0),
-            initial_age = float(sum(b.ttf)),
+            initial_age = float(b.exposure),
             crow_beta   = b.model.beta,
             crow_lambda = b.model.lambda_,
             repair_dist_type   = rd_type,
@@ -994,7 +994,7 @@ def simulate_ram(
             mttf_analytic = _mttf(lambda t_, _b=b: _b.dist.R(t_))
         elif name in block_map_r:
             b = block_map_r[name]
-            t_op = sum(b.ttf)
+            t_op = b.exposure
             mttf_analytic = b.model.mttf_at(t_op) if hasattr(b.model, 'mttf_at') else 1.0 / b.model.intensity(t_op)
         else:
             mttf_analytic = 0.0

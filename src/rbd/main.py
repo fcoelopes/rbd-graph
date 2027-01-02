@@ -37,7 +37,7 @@ from rbd.models import (
     SystemConnectRequest,
     SystemCreate, SystemResponse, SystemUpdate,
     AuthRequest, TokenResponse, UserResponse,
-    SummaryResponse, CalcResponse,
+    SummaryResponse, CalcResponse, BlockMetrics, RGAMetrics,
 )
 
 load_dotenv()
@@ -370,11 +370,11 @@ def create_block(system: str, body: BlockCreate):
                     body.failure_process, body.repair_process,
                     body.repair_policy, body.repair_effectiveness_q,
                     body.feasibility, body.r_max, body.custo_pmm, body.codigo_bom,
-                    body.model_type)
+                    body.model_type, observation_end=body.observation_end)
     if body.corrective_cost is not None:
         db.update_block_corrective_cost(system, body.name, body.corrective_cost)
     return BlockResponse(
-        name=body.name, model_type=body.model_type,
+        name=body.name, model_type=body.model_type, observation_end=body.observation_end,
         failure_process=body.failure_process, repair_process=body.repair_process,
         ttf=body.ttf, suspended=body.suspended,
         repairable=body.repairable, repair_times=body.repair_times,
@@ -401,7 +401,12 @@ def update_block(system: str, block: str, body: BlockUpdate):
     next_name = body.name or block
     if next_name != block and db.block_exists(system, next_name):
         raise HTTPException(409, f"Bloco '{next_name}' já existe no sistema '{system}'.")
-    updated = db.update_block(system, block, body.model_dump())
+    data = body.model_dump()
+    if body.model_type == "repairable_crow" and "observation_end" not in body.model_fields_set:
+        data.pop("observation_end", None)
+    updated = db.update_block(system, block, data)
+    if not updated and "observation_end" not in data:
+        raise HTTPException(422, "Revise a exposição salva antes de atualizar as falhas.")
     if not updated:
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     return BlockResponse(**updated)
@@ -474,7 +479,7 @@ def append_block_ttf(system: str, block: str, body: BlockTTFAppend):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     updated = db.append_block_ttf(system, block, body.ttf)
     if not updated:
-        raise HTTPException(404, f"Bloco '{block}' não existe.")
+        raise HTTPException(422, "Revise o encerramento por tempo antes de acrescentar novas falhas.")
     return BlockResponse(**updated)
 
 
@@ -1327,6 +1332,19 @@ def confidence_analysis(system: str, body: ConfidenceRequest):
         raise HTTPException(422, str(exc)) from exc
 
 
+def _snapshot_importance(metrics: BlockMetrics | RGAMetrics, basis: str) -> dict[str, float | None]:
+    """Snapshots describe reliability. Legacy scalars follow the primary metric."""
+    pair = metrics.reliability_importance
+    if pair is not None:
+        return {"birnbaum_importance": pair.birnbaum, "criticality_importance": pair.criticality}
+    if basis == "reliability":
+        return {
+            "birnbaum_importance": metrics.birnbaum_importance,
+            "criticality_importance": metrics.criticality_importance,
+        }
+    return {"birnbaum_importance": None, "criticality_importance": None}
+
+
 @app.get("/systems/{system}/calc", response_model=CalcResponse)
 def calc(
     system: str,
@@ -1370,12 +1388,7 @@ def calc(
                 "mttf":                    b.metrics.mttf,
                 "bx_life":                 b.metrics.bx_life,
                 "hazard_t":                b.metrics.hazard_t,
-                "birnbaum_importance":     (b.metrics.reliability_importance.birnbaum
-                                             if b.metrics.reliability_importance is not None
-                                             else b.metrics.birnbaum_importance),
-                "criticality_importance":  (b.metrics.reliability_importance.criticality
-                                             if b.metrics.reliability_importance is not None
-                                             else b.metrics.criticality_importance),
+                **_snapshot_importance(b.metrics, result.metrics.metric_type),
                 "beta_crow":               None,
                 "dist":                    b.dist,
                 "ad_warn":                 b.ad_warn,
@@ -1393,12 +1406,7 @@ def calc(
                 "mttf":                    b.metrics.mttf_at_t,
                 "bx_life":                 None,
                 "hazard_t":                b.metrics.intensity_at_t,
-                "birnbaum_importance":     (b.metrics.reliability_importance.birnbaum
-                                             if b.metrics.reliability_importance is not None
-                                             else b.metrics.birnbaum_importance),
-                "criticality_importance":  (b.metrics.reliability_importance.criticality
-                                             if b.metrics.reliability_importance is not None
-                                             else b.metrics.criticality_importance),
+                **_snapshot_importance(b.metrics, result.metrics.metric_type),
                 "beta_crow":               b.metrics.beta,
                 "dist":                    b.model,
                 "ad_warn":                 False,

@@ -64,9 +64,9 @@ def block_inputs(blocks):
         if block.get("model_type") == "repairable_crow":
             from rbd.engine import fit_crow_amsaa
             try:
-                model = fit_crow_amsaa(block["ttf"])
+                model = fit_crow_amsaa(block["ttf"], block.get("observation_end"))
                 row.update(model="crow", params=dict(beta=model.beta, lambda_=model.lambda_),
-                           age=sum(block["ttf"]))
+                           age=block.get("observation_end") or sum(block["ttf"]))
             except (ValueError, RuntimeError, ArithmeticError):
                 row["error"] = "Confira os tempos entre falhas do Crow-AMSAA."
         elif block.get("model_type") not in ("non_repairable", "replaceable") or block.get("failure_modes"):
