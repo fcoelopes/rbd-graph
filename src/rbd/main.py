@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
+from rbd.rga import Study, analyze as analyze_rga
 from rbd.growth import GrowthSample, pooled_fit
 from rbd.portfolio import Catalog, Portfolio, optimize_portfolio
 from rbd.continuous_bco import Improvement, improve
@@ -1303,6 +1304,17 @@ def system_summary(
         return engine.summary(system, raw, t)
     except RuntimeError as e:
         raise HTTPException(500, str(e))
+
+
+@app.post("/systems/analysis/rga")
+def rga_study(body: Study):
+    """Estudo independente de eventos individuais em horas acumuladas."""
+    try:
+        return analyze_rga(body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ArithmeticError as exc:
+        raise HTTPException(422, "Escala numérica inválida. Revise os tempos.") from exc
 
 
 @app.post("/systems/analysis/crow")

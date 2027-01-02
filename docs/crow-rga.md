@@ -71,3 +71,62 @@ Referências
 - [ReliaSoft, Crow-AMSAA Confidence Bounds](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/crow-amsaa_confidence_bounds.html)
 - [ReliaSoft, Crow-AMSAA NHPP](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/crow-amsaa_nhpp.html)
 - Rausand e Høyland, System Reliability Theory, 2ª ed., seções 7.4.4 e 7.4.5.
+
+## Estudos de crescimento no editor
+
+Abra **Mais análises → RGA**. O módulo usa os TBF do bloco Crow selecionado
+convertidos em tempos acumulados, ou uma coluna manual de TTE em ordem cronológica.
+Use ponto e vírgula, espaços ou quebras de linha entre tempos. A vírgula é decimal.
+O estudo é temporário e não atualiza o diagrama, a configuração de missão ou os dados
+salvos. Para ensaio por tempo, inclua a exposição sem falhas após o último evento.
+Cada aba é uma análise independente. Não aplique a meta Crow convencional a dados
+com janelas de observação ausentes ou misturando regimes de crescimento.
+
+### Meta de MTBF
+
+Compare o limite inferior unilateral do MTBF instantâneo com a meta, em horas.
+O encerramento altera o pivô Crow. A projeção pontual usa
+T_meta = T (meta / MTBF(T))^(1/(1−β)) quando β < 1 e a tendência continua.
+Se o MTBF já atingiu a meta, o tempo adicional pontual é zero, mesmo que o
+limite inferior ainda seja insuficiente. Uma intensidade fixa ou crescente não
+alcança uma meta superior à estimativa atual. A curva mostra no máximo 5T.
+O cálculo de prazo não estima o tempo necessário para uma demonstração estatística.
+
+### Duane
+
+A regressão por mínimos quadrados usa ln(t/N(t)) = ln(b) + α ln(t) nos tempos
+distintos de falha. Empates usam a última contagem acumulada naquele instante.
+MTBF acumulado = b t^α. MTBF instantâneo = b t^α/(1−α) quando α < 1.
+Os pontos acumulados são dependentes. Interprete R² como medida descritiva.
+A regressão usa todos os tempos distintos e exibe até 500 pontos no gráfico.
+Compare α com 1−β do ajuste Crow por máxima verossimilhança.
+
+### Mudança de inclinação
+
+Informe a hora c da intervenção com base no histórico de engenharia.
+O primeiro segmento inclui falhas em c. O segundo mantém a idade original.
+São exigidas duas falhas em cada segmento. Para n1 falhas até c e n2 após c,
+β2 = n2 / [n1 ln(T/c) + Σ ln(T/ti)] com a soma apenas sobre ti > c.
+λ2 = (n1+n2)/T^β2. As curvas não são forçadas a coincidir em c.
+A ferramenta não procura automaticamente uma ruptura nem testa causalidade.
+
+### Lacunas
+
+Use uma linha por intervalo (início, fim] em horas. Intervalos adjacentes são
+permitidos. Omitir um período sem monitoramento é diferente de registrar uma
+janela observada sem falha. Com encerramento por falha, a falha terminal precisa
+permanecer observada. Para as janelas válidas (a,b], o ajuste perfilado usa
+λ = n / Σ(b^β−a^β), com n eventos mantidos e 0,00001 < β < 100.
+A quantidade esperada em cada lacuna é o incremento da função média ajustada.
+Nenhum evento é imputado. A curva sem exclusão serve apenas para comparação.
+
+### API e validação
+
+POST `/systems/analysis/rga` recebe `events` (2 a 100.000 TTE), `end` (nulo para
+encerramento por falha) e `mode`. Use `goal` com `target`, `confidence` e `frozen`,
+`duane`, `slope` com `change`, ou `gaps` com até 100 pares em `gaps`.
+
+Os exemplos da [ReliaSoft](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/crow-amsaa_nhpp.html)
+em `tests/test_rga_study.py` verificam o limite inferior de 10,8170 h em 300 h,
+a intervenção em 400 h num ensaio de 660 h e uma lacuna de 500 a 625 h em 1.000 h.
+Consulte também o [modelo de Duane](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/duane_model.html).
