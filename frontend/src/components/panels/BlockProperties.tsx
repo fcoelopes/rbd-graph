@@ -1,3 +1,5 @@
+import { JournalDialog } from "./JournalDialog";
+import { listBlocks } from "../../api/blocks";
 import {epochs,intervals} from "../../utils/crow";
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
@@ -30,6 +32,30 @@ const modelOptions: Array<{ value: BlockModelType; label: string }> = [
 const repairPolicies = ["perfect_repair", "minimal_repair", "imperfect_kijima_i", "imperfect_kijima_ii"];
 
 export function BlockProperties({ system, block, onSaved, onDelete, onModesChanged, gateNames, currentGateName, onConnectToGate, connectionBusy }: BlockPropertiesProps) {
+  const [journal,openJournal]=useState<{mode:string;variables:boolean}|null>(null);
+  const dirty=useRef(false);
+  function actions(mode=""){
+    function show(variables:boolean){
+      if(dirty.current||modeDraft){
+        setError("Salve as alterações pendentes no bloco antes de abrir o histórico.");
+        return;
+      }
+      openJournal({mode,variables});
+    }
+    return <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+      <button type="button" className="compact-button" disabled={isSaving||modeBusy} onClick={()=>show(false)}>+ Registrar falha</button>
+      <button type="button" className="compact-button" disabled={isSaving||modeBusy} onClick={()=>show(true)}>Covariáveis</button>
+    </div>;
+  }
+  async function refreshJournal(){
+    openJournal(null);
+    onModesChanged();
+    try{
+      const updated=(await listBlocks(system)).find(b=>b.name===block.name);
+      if(!updated)throw Error("Bloco não encontrado.");
+      onSaved(updated);
+    }catch(e){setError("Registro salvo. Reabra o sistema para atualizar os dados. "+getErrorMessage(e))}
+  }
   const [form, setForm] = useState(() => blockToForm(block));
   const [targetGateName, setTargetGateName] = useState(currentGateName ?? "");
   const [error, setError] = useState("");
@@ -61,10 +87,12 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
   }, [block.name, currentGateName]);
 
   useEffect(() => {
+    dirty.current=false;
     setForm(blockToForm(block));
     setError("");
     setStatus("");
   }, [block]);
+  useEffect(()=>openJournal(null),[block.name]);
 
   useEffect(() => {
     let active = true;
@@ -79,7 +107,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
       .catch((err) => { if (active) setModeError(getErrorMessage(err)); })
       .finally(() => { if (active) setModesLoading(false); });
     return () => { active = false; };
-  }, [system, block.name]);
+  }, [system, block]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -132,6 +160,8 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
       {(block.model_type === "non_repairable" || block.model_type === "replaceable") && (
         <button type="button" className="compact-button fit-diagnostic-trigger" disabled={isSaving} onClick={() => setDiagnostic({})}>Diagnóstico de ajuste</button>
       )}
+      {!modelUsesFailureModes(block.model_type)&&actions()}
+      {journal&&<JournalDialog system={system} block={block} {...journal} onClose={()=>openJournal(null)} onSaved={refreshJournal}/>}
       {diagnostic && <FitDiagnosticsDialog system={system} block={block.name} mode={diagnostic.mode} onClose={() => setDiagnostic(null)} onSaved={onModesChanged} />}
       <div className="block-gate-assignment">
         <label htmlFor={`block-gate-${block.name}`}>Gate do bloco</label>
@@ -156,7 +186,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
         {!currentGateName && <small>{gateNames.length ? "Bloco ainda não conectado." : "Crie um gate para conectar este bloco."}</small>}
       </div>
 
-      <form className="block-editor-form" onSubmit={handleSubmit}>
+      <form className="block-editor-form" onChange={()=>{dirty.current=true}} onSubmit={handleSubmit}>
         <label>
           <span>Nome</span>
           <input value={form.name} onChange={(event) => setField("name", event.target.value)} disabled={isSaving} />
@@ -196,6 +226,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
                     if(!text) return;
                     const values=text.split(/[;\s]+/);
                     if(values.length>100000) return setError("Máximo de 100.000 eventos.");
+                    dirty.current=true;
                     setForm({...form,ttf:values.map(v=>makeTimeRow(v))});
                   }}/>
               </label>
@@ -369,6 +400,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
                     }}>Editar</button>
                   </div>
                   <button type="button" className="compact-button fit-diagnostic-trigger" disabled={modeBusy} onClick={() => setDiagnostic({ mode: mode.name })}>Diagnóstico de ajuste</button>
+                  {actions(mode.name)}
                   {editingMode === mode.name && modeDraft ? renderModeDraft() : null}
                 </div>
               ))}
@@ -496,6 +528,7 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
   }
 
   function removeTimeRow(field: TimeField, index: number) {
+    dirty.current=true;
     setForm((current) => ({
       ...current,
       [field]: current[field].length === 1
