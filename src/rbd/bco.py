@@ -64,9 +64,9 @@ def block_inputs(blocks):
         if block.get("model_type") == "repairable_crow":
             from rbd.engine import fit_crow_amsaa
             try:
-                model = fit_crow_amsaa(block["ttf"])
+                model = fit_crow_amsaa(block["ttf"], block.get("observation_end"))
                 row.update(model="crow", params=dict(beta=model.beta, lambda_=model.lambda_),
-                           age=sum(block["ttf"]))
+                           age=block.get("observation_end") or sum(block["ttf"]))
             except (ValueError, RuntimeError, ArithmeticError):
                 row["error"] = "Confira os tempos entre falhas do Crow-AMSAA."
         elif block.get("model_type") not in ("non_repairable", "replaceable") or block.get("failure_modes"):
@@ -75,12 +75,14 @@ def block_inputs(blocks):
             row["error"] = "Cadastre os TTFs no bloco."
         else:
             try:
-                dist, table, warn = fit_best(block["ttf"], block.get("suspended"))
+                override = block.get("selected_distribution")
+                options = {"selected_distribution": override} if override is not None else {}
+                dist, table, warn = fit_best(block["ttf"], block.get("suspended"), **options)
                 if not all(map(math.isfinite, dist.params.values())):
                     raise ValueError
                 row.update(model=dist.dist_type, params=dist.params, ad_warn=warn)
                 if table:
-                    row.update(table[0].model_dump(include={"ad", "ad_p", "ad_reason", "ad_replicates"}))
+                    row.update(next(entry for entry in table if entry.selected).model_dump(include={"ad", "ad_p", "ad_reason", "ad_replicates"}))
             except (RuntimeError, ValueError, ArithmeticError):
                 row["error"] = "Não foi possível ajustar os TTFs e suspensões."
     return rows

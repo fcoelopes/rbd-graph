@@ -1,3 +1,4 @@
+import type { EquipmentTemplate } from "../data/equipment-templates";
 import type { Edge } from "@xyflow/react";
 import type { Block, CanvasPayload, Gate } from "../types/api";
 import type { RbdFlowNode } from "./graph-to-flow";
@@ -143,4 +144,55 @@ export function organize(nodes:RbdFlowNode[], edges:Edge[]) {
     const y=160+(peers.indexOf(n)-(peers.length-1)/2)*156-Number(n.style?.height??84)/2;
     return {...n,position:{x:column*248,y}};
   });
+}
+
+// Templates describe a tree. Only the physical blocks and voting gates need
+// database identities in v4. A parallel fork shares its inlet and ends at a junction.
+export function templateFlow(template: EquipmentTemplate, blocks: Block[], votes: Gate[]) {
+  const groups = new Map([template.rootGate, ...template.gates].map(g=>[g.name,g]));
+  const assets = new Map(blocks.map(b=>[b.name,b]));
+  const voting = new Map(votes.map(g=>[g.name,g]));
+  const visited = new Set<string>();
+  const nodes = [terminal(start,0,112)];
+  const edges: Edge[] = [];
+  let branchOrder = 0;
+
+  function append(node:RbdFlowNode, inputs:string[]) {
+    node.position.y = branchOrder++;
+    nodes.push(node);
+    for (const input of inputs) edges.push(wire(input,node.id));
+    return node.id;
+  }
+
+  function visit(name:string, inlet:string):string {
+    const gate = groups.get(name);
+    if (!gate || visited.has(name)) throw new Error("Grupo inválido ou repetido: "+name);
+    visited.add(name);
+    const children = [
+      ...template.gateLinks.filter(link=>link.target===name).map(link=>({
+        position:link.position, connect:(source:string)=>visit(link.gate,source)
+      })),
+      ...template.blocks.filter(b=>b.gate===name).map(b=>({
+        position:b.position, connect:(source:string)=>{
+          const asset = assets.get(b.name);
+          if (!asset || nodes.some(n=>n.id==="block:"+b.name)) throw new Error("Bloco inválido: "+b.name);
+          return append(directNode(asset,{x:0,y:0}),[source]);
+        }
+      }))
+    ].sort((a,b)=>(a.position??Infinity)-(b.position??Infinity));
+    if (!children.length) throw new Error("Grupo vazio: "+name);
+    if (gate.type==="series") return children.reduce((src,c)=>c.connect(src),inlet);
+    const outlets = children.map(c=>c.connect(inlet));
+    if (gate.type==="parallel") return append(junctionNode({x:0,y:0},"junction:"+name),outlets);
+    const vote = voting.get(name);
+    if (!vote || !Number.isInteger(vote.k) || vote.k<1 || vote.k>outlets.length || vote.k!==(gate.k??1))
+      throw new Error("Votação inválida: "+name);
+    return append(directNode(vote,{x:0,y:0}),outlets);
+  }
+
+  const outlet = visit(template.rootGate.name,start);
+  if (visited.size!==groups.size || nodes.filter(n=>n.type==="block").length!==template.blocks.length)
+    throw new Error("O modelo contém componentes desconectados.");
+  append(terminal(end,0,112),[outlet]);
+  return {nodes:organize(nodes,edges),edges};
 }

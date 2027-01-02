@@ -138,7 +138,6 @@ export function parseRbdCommand(input: string, currentSystem?: string): RbdComma
     if (["non_repairable", "replaceable", "repairable_crow"].includes(model) && ttf.length < 2) throw new Error("Informe ao menos dois TTF/TBF para este modelo.");
     if (["failure_modes", "repairable_failure_modes"].includes(model) && ttf.length) throw new Error("Para modelos por modo, use mode add para informar TTFs por modo.");
     if (["non_repairable", "failure_modes"].includes(model) && repairTimes.length) throw new Error("Este modelo não usa TTR.");
-    if (model === "repairable_crow" && repairTimes.length < 2) throw new Error("Reparável Crow-AMSAA exige ao menos dois tempos de reparo em ttr=.");
     if (["failure_modes", "repairable_failure_modes"].includes(model) && suspended.length) throw new Error("Informe suspensões por modo com mode add.");
     return { kind: "block", name: args[1], gate: opts.gate, model, ttf, suspended, repairTimes };
   }

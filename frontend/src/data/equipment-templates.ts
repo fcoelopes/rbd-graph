@@ -6,7 +6,7 @@ export type EquipmentTemplate = {
   systemPrefix: string;
   rootGate: GateSpec;
   gates: GateSpec[];
-  blocks: Array<BlockCreatePayload & { gate: string; position?: number }>;
+  blocks: Array<BlockCreatePayload & { gate: string; position?: number; modes?: Array<{name:string; ttf:number[]; suspended:number[]}> }>;
   gateLinks: Array<{ gate: string; target: string; position?: number }>;
 };
 
@@ -16,7 +16,46 @@ type GateSpec = {
   k?: number;
 };
 
+// ReliaSoft, Development Test Data. The API stores operating intervals.
+const epochs = [2.7,10.3,12.5,30.6,57,61.3,80,109.5,125,128.6,143.8,167.9,
+  229.2,296.7,320.6,328.2,366.2,396.7,421.1,438.2,501.2,620];
+const train = "MR_01";
 export const equipmentTemplates: EquipmentTemplate[] = [
+  {
+    id: "gear-drive-crow",
+    label: "Motoredutor · NHPP",
+    description: "Motor com 22 eventos da ReliaSoft e redutor com dados simulados. Experimente uma missão de 24 h.",
+    systemPrefix: "DEMO_MOTOREDUTOR",
+    rootGate: { name: train, type: "series" },
+    gates: [],
+    gateLinks: [],
+    blocks: [
+      {
+        ...block("M01_MOTOR", train, epochs.map((t,i)=>Number((t-(epochs[i-1]??0)).toFixed(1))), 0),
+        model_type: "repairable_crow", repairable: true, repair_policy: "minimal_repair",
+        repair_effectiveness_q: 1,
+      },
+      // Synthetic failure histories for the mechanical components.
+      block("R01_ENTRADA_LA", train, [540,1220,1930,2460,3180,3790,4470,5610,6070,7400,9850,13400], 1),
+      block("R02_ENTRADA_LOA", train, [1210,2530,3690,4300,5260,6120,6860,7820,8880,9850,11600,14520], 2),
+      {
+        ...block("G01_PINHAO", train, [], 3), model_type: "failure_modes",
+        modes: [
+          {name:"Pitting nos flancos", ttf:[980,2430,3510,4120,6020,7830,9750,12310], suspended:[]},
+          {name:"Fratura na raiz do dente", ttf:[460,1610,3280,5290,6370,8290,11240,15140], suspended:[]},
+        ],
+      },
+      {
+        ...block("G02_COROA", train, [], 4), model_type: "failure_modes",
+        modes: [
+          {name:"Desgaste abrasivo", ttf:[1840,3210,5540,6870,8210,9620,11380,15210], suspended:[]},
+          {name:"Fadiga de contato", ttf:[2530,4110,6260,7130,8950,10480,13450,17720], suspended:[]},
+        ],
+      },
+      block("R03_SAIDA_LA", train, [710,1540,2380,3560,4420,5620,6450,7540,8700,9880,11570,14300], 5),
+      block("R04_SAIDA_LOA", train, [1600,2920,4160,5480,6310,7290,8420,9780,10820,12180,14360,16600], 6),
+    ],
+  },
   {
     id: "motor-pump",
     label: "Moto-bomba",
@@ -82,7 +121,7 @@ export const equipmentTemplates: EquipmentTemplate[] = [
   {
     id: "mixed-figure-2-2",
     label: "Sistema misto (Fig. 2.2)",
-    description: "Cria os nove blocos e os sete gates da figura. Informe TTFs reais para calcular R(t).",
+    description: "Cria nove blocos com ligações em série e em paralelo no editor livre. Informe TTFs reais para calcular R(t).",
     systemPrefix: "TPL_SISTEMA_MISTO",
     // a · { [b · ((c · d) || e)] || [(g || h) · f] } · k
     rootGate: { name: "SERIE_SISTEMA", type: "series" },

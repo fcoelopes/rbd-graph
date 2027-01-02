@@ -55,6 +55,16 @@ export type MaintenanceCostResponse = MaintenanceCostParams & {
   distribution: string;
   policy: "preventive" | "run_to_failure";
   optimal_interval: number | null;
+  method?: "wara_infinity";
+  recommended_strategy?: "static" | "failure_limit" | "run_to_failure";
+  optimal_virtual_age?: number | null;
+  static_interval?: number | null;
+  static_cost_rate?: number;
+  failure_limit_age?: number | null;
+  failure_limit_cost_rate?: number;
+  repair_effectiveness_q?: number;
+  grid_relative_difference?: number;
+  parameter_source?: string;
   max_interval: number;
   mttf: number;
   run_to_failure_rate: number;

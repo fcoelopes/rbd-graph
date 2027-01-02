@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator, model_serializer
 from scipy.stats import norm as _norm
 
 BlockModelType = Literal[
@@ -18,7 +18,7 @@ BlockModelType = Literal[
     "repairable_failure_modes",
 ]
 FailureProcess = Literal["fitted_lifetime", "competing_modes", "crow_amsaa"]
-RepairProcess = Literal["none", "replacement", "fitted_ttr", "fixed_mttr", "fallback_1h"]
+RepairProcess = Literal["none", "replacement", "fitted_ttr", "fixed_mttr", "fallback_1h", "unknown"]
 RepairPolicy = Literal[
     "perfect_repair",
     "minimal_repair",
@@ -81,7 +81,7 @@ def infer_repair_process(
             return "fitted_ttr"
         if len(repair_times) == 1:
             return "fixed_mttr"
-        return "fallback_1h"
+        return "unknown" if model_type == "repairable_crow" or repairable else "fallback_1h"
     return "none"
 
 
@@ -280,6 +280,8 @@ class BlockCreate(BaseModel):
     model_type:   BlockModelType | None = None
     failure_process: FailureProcess | None = None
     repair_process:  RepairProcess | None = None
+    observation_end: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    time_format: Literal["tbf", "tte"] = Field(default="tbf", exclude=True)
     ttf:          list[float] = []
     suspended:    list[float] = []    # right-censored: itens ainda em operação
     repairable:   bool        = False
@@ -352,6 +354,8 @@ class BlockUpdate(BaseModel):
     model_type:   BlockModelType | None = None
     failure_process: FailureProcess | None = None
     repair_process:  RepairProcess | None = None
+    observation_end: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    time_format: Literal["tbf", "tte"] = Field(default="tbf", exclude=True)
     ttf:          list[float] = []
     suspended:    list[float] = []
     repairable:   bool        = False
@@ -423,6 +427,8 @@ class BlockUpdate(BaseModel):
 
 
 def _normalize_block_semantics(block: BlockCreate | BlockUpdate, *, update: bool) -> None:
+    if not all(math.isfinite(t) for t in block.ttf + block.repair_times):
+        raise ValueError("Tempos devem ser finitos.")
     if block.model_type == "repairable_crow":
         block.repairable = True
     if block.repairable and block.model_type is None:
@@ -433,14 +439,30 @@ def _normalize_block_semantics(block: BlockCreate | BlockUpdate, *, update: bool
         )
     if update or block.failure_process is None:
         block.failure_process = infer_failure_process(model_type=block.model_type)
+    if block.time_format == "tte":
+        if block.model_type != "repairable_crow":
+            raise ValueError("TTE é exclusivo do Crow-AMSAA.")
+        gaps = [t - prev for prev, t in zip([0.] + block.ttf, block.ttf)]
+        if any(gap <= 0 for gap in gaps):
+            raise ValueError("Os tempos acumulados devem ser estritamente crescentes.")
+        block.ttf = gaps
+        block.time_format = "tbf"
+    if block.observation_end is not None:
+        if block.model_type != "repairable_crow":
+            raise ValueError("Exposição final é exclusiva do Crow-AMSAA.")
+        last = math.fsum(block.ttf)
+        if block.observation_end < last and not math.isclose(block.observation_end, last, rel_tol=1e-12):
+            raise ValueError("O encerramento por tempo deve alcançar a última falha.")
     if update or block.repair_process is None:
         block.repair_process = infer_repair_process(
             model_type=block.model_type,
             repairable=block.repairable,
             repair_times=block.repair_times,
         )
-    if block.repairable and len(block.repair_times) < 2:
-        raise ValueError("Blocos reparáveis precisam de ao menos 2 repair_times.")
+    if block.model_type == "repairable_crow":
+        block.repair_process = infer_repair_process(model_type=block.model_type, repair_times=block.repair_times)
+    elif block.repair_process == "unknown":
+        raise ValueError("Reparo desconhecido é exclusivo do Crow-AMSAA.")
     if update and block.ttf and len(block.ttf) < 2:
         raise ValueError("Mínimo 2 TTFs para ajuste.")
     if block.repair_policy == "perfect_repair":
@@ -639,6 +661,7 @@ class SystemResponse(BaseModel):
 
 
 class BlockResponse(BaseModel):
+    observation_end: float | None = None
     name:         str
     model_type:   BlockModelType
     failure_process: FailureProcess | None = None
@@ -655,6 +678,13 @@ class BlockResponse(BaseModel):
     corrective_cost: float | None = None
     codigo_bom:   str | None = None
     system:       str
+
+    @model_serializer(mode="wrap")
+    def serialize_block(self, handler):
+        data = handler(self)
+        if self.model_type != "repairable_crow":
+            data.pop("observation_end", None)
+        return data
 
     @model_validator(mode="after")
     def fill_processes(self) -> "BlockResponse":
@@ -711,6 +741,8 @@ class FailureModeCalcResult(BaseModel):
 
 class AICcEntry(BaseModel):
     dist_type: str
+    params: dict[str, float] = Field(default_factory=dict)
+    fit_method: str = "MLE"
     aicc:      float
     ad:        float         # estatística Anderson-Darling
     ad_warn:   bool
@@ -797,9 +829,9 @@ class RGAMetrics(AnalyticalImportance):
     mttf_at_t:               float
     intensity_at_t:          float
     expected_failures:       float
-    mttr:                    float
+    mttr:                    float | None
     mttr_dist:               str     # distribuição ajustada aos repair times
-    availability:            float
+    availability:            float | None
     birnbaum_importance:     float
     criticality_importance:  float
 

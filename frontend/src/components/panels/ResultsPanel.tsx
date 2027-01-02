@@ -1,3 +1,5 @@
+import {GrowthSample} from "./GrowthSample";
+import {GrowthPanel,growthTitles} from "./GrowthPanel";
 import {ConfidenceControls} from "./ConfidenceControls";
 import { useEffect, useMemo, useState } from "react";
 import { useResultsStore } from "../../store/results";
@@ -10,6 +12,7 @@ import type { Block } from "../../types/api";
 type Tone = "good" | "warn" | "bad" | "muted";
 
 export type ComponentMetric = {
+  crow?: {age:number|null; beta:number|null; trend:string; mtbf:number|null; mttr:number|null};
   name: string;
   modelType: string;
   process: string;
@@ -132,7 +135,7 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
       </div>
 
       {!isRamResult && t!==null && ci.level!=null && <ConfidenceControls key={system+"-"+t}
-        system={systemName} time={t} ci={ci} result={result} blocks={asArray(result.blocks_r).map(asRecord)}
+        system={systemName} time={t} ci={ci} result={result}
         visible={bandsVisible} toggle={setBandsVisible}/>}
       {paired && <>
         <label className="ranking-title">Base dos cartões e da criticidade
@@ -270,7 +273,7 @@ export function ResultsPanel({ blocks = [], system }: ResultsPanelProps) {
       ) : null}
 
       {activeTab === "life" && selectedFit ? (
-        <FitPanel visible={bandsVisible}
+        <FitPanel key={selectedFit.name} visible={bandsVisible}
           fit={selectedFit}
           fits={fitModels}
           selectedName={selectedFit.name}
@@ -613,6 +616,17 @@ function FitPanel({
   onSelect: (name: string) => void;
   missionTime: number | null;
 }) {
+  const crow = asRecord(fit.ci.crow);
+  const growth = asRecord(crow.growth);
+  const hasGrowth = Boolean(growth.curves);
+  const [chart,setChart] = useState<keyof typeof growthTitles | "reliability" | "hazard">(
+    hasGrowth ? "rate" : "reliability"
+  );
+  const current = hasGrowth || chart==="hazard" ? chart : "reliability";
+  const bound = (v:unknown, rate=true) => limits(v,rate,fit.ci.side);
+  const rows = (items:[string,string][]) => items.map(([label,value])=>
+    <div className="fit-row" key={label}><span>{label}</span><strong>{value}</strong></div>);
+  const stat = (v:unknown) => numberValue(v)?.toLocaleString("pt-BR",{maximumSignificantDigits:5}) ?? "—";
   return (
     <section className="fit-panel" aria-label="Ajuste do modelo">
       <div className="fit-titlebar">
@@ -622,7 +636,7 @@ function FitPanel({
 
       <div className="fit-section">
         <div className="fit-section-heading">
-          <strong>Distribution</strong>
+          <strong>Modelo</strong>
           <span title="Distribuicao escolhida pela API">i</span>
         </div>
         <label className="fit-select">
@@ -638,7 +652,7 @@ function FitPanel({
 
       <div className="fit-section">
         <div className="fit-section-heading">
-          <strong>Analysis Settings</strong>
+          <strong>Configuração</strong>
         </div>
         <div className="fit-settings">
           {fit.settings.map((setting) => (
@@ -649,17 +663,17 @@ function FitPanel({
 
       <div className="fit-section">
         <div className="fit-section-heading dark">
-          <strong>Analysis Summary</strong>
+          <strong>Resumo do ajuste</strong>
         </div>
         <div className="fit-table">
-          <div className="fit-table-title">Parameters</div>
+          <div className="fit-table-title">Parâmetros</div>
           {fit.parameters.map((param) => (
             <div className="fit-row" key={param.label}>
               <span>{param.label}</span>
               <strong>{param.value}</strong>
             </div>
           ))}
-          <div className="fit-table-title">Other</div>
+          <div className="fit-table-title">{fit.repairable?"Fim da observação":"Indicadores"}</div>
           {fit.summary.map((item) => (
             <div className="fit-row" key={item.label}>
               <span>{item.label}</span>
@@ -670,44 +684,59 @@ function FitPanel({
         </div>
       </div>
 
-      {fit.ci.level!=null && <div className="fit-section">
-        <strong>{intervalName(fit.ci)} · {methodName(fit.ci)} · {Number(fit.ci.events)} falhas</strong>
-        <div>R(t) · {limits(fit.ci.R,false,fit.ci.side)}</div>
-        <div>{fit.repairable?"ρ":"h"}(t) · {limits(fit.ci.hazard,true,fit.ci.side)} /h</div>
-        {fit.repairable && <div>A aprox. · {limits(fit.ci.availability,false,fit.ci.side)} · MTTR fixo</div>}
-        {Number(fit.ci.events)<10 && <small>Poucas falhas. Interprete os limites com cautela.</small>}
-      </div>}
-      {fit.ci.crow!=null && <div className="fit-section">
-        <strong>Crow-AMSAA · {intervalName(fit.ci)}</strong>
-        <div>{asRecord(fit.ci.crow).termination==="time"?"Por tempo":"Última falha"} · {formatHours(numberValue(asRecord(fit.ci.crow).exposure))}</div>
-        <div>β · {limits(asRecord(fit.ci.crow).beta,true,fit.ci.side)}</div>
-        <div>Falhas esperadas até T · {limits(asRecord(fit.ci.crow).cumulative,true,fit.ci.side)}</div>
-        <div>ρ(T) · {limits(asRecord(fit.ci.crow).intensity,true,fit.ci.side)} /h</div>
-        <small>Qui-quadrado para β e Λ(T). Intensidade conservadora por Bonferroni no fim da observação.</small>
-      </div>}
-      {typeof fit.ci.reason==="string" && <p>{fit.ci.reason}</p>}
-      <div className="fit-curves">
-        {fit.lifeCurve.length > 1 ? (
-          <>
+      <div className="fit-section">
+        <label className="fit-select">
+          <span>Gráfico</span>
+          <select value={current} onChange={e=>setChart(e.target.value as typeof chart)}>
+            {hasGrowth && <optgroup label="Histórico e projeção">
+              {Object.entries(growthTitles).map(([k,v])=><option value={k} key={k}>{v}</option>)}
+            </optgroup>}
+            {fit.lifeCurve.length>1 && <optgroup label="Missão">
+              <option value="reliability">Confiabilidade R(t)</option>
+              <option value="hazard">{fit.repairable?"Intensidade na missão ρ(T + t)":"Taxa de risco h(t)"}</option>
+            </optgroup>}
+          </select>
+        </label>
+        {current==="reliability" || current==="hazard" ?
+          fit.lifeCurve.length>1 ? <div className="fit-curves">
             <LifeCurveChart
-              title="Confiabilidade R(t)"
-              subtitle={fit.repairable ? "Sem falhas nos próximos t h" : "Probabilidade de sobrevivência"}
+              title={current==="reliability"?"Confiabilidade R(t)":fit.repairable?"Intensidade ρ(T + t)":"Taxa de risco h(t)"}
+              subtitle={current==="hazard"?"Falhas por hora":fit.repairable?"Sem falhas nos próximos t h":"Probabilidade de sobrevivência"}
               points={fit.lifeCurve} settings={fit.ci} visible={visible}
-              bands={asArray(fit.ci.bands).map(pair=>numberArray(asArray(pair)[0]))}
-              field="reliability"
-              missionTime={missionTime}
-            />
-            <LifeCurveChart
-              title={fit.repairable ? "Intensidade de falha ρ(t)" : "Taxa de risco h(t)"}
-              subtitle="Falhas por hora"
-              points={fit.lifeCurve} settings={fit.ci} visible={visible}
-              bands={asArray(fit.ci.bands).map(pair=>numberArray(asArray(pair)[1]))}
-              field="hazard"
-              missionTime={missionTime}
-            />
-          </>
-        ) : <p className="fit-curves-empty">Recalcule o sistema para visualizar as curvas deste componente.</p>}
+              bands={asArray(fit.ci.bands).map(pair=>numberArray(asArray(pair)[current==="reliability"?0:1]))}
+              field={current} missionTime={missionTime}/>
+          </div> : <p className="fit-curves-empty">Recalcule para visualizar as curvas.</p>
+          : <GrowthPanel data={growth} chart={current} visible={visible} side={String(fit.ci.side)}/>}
       </div>
+
+      {fit.ci.level!=null && <details className="fit-section fit-fold">
+        <summary>Intervalos de confiança · {intervalName(fit.ci)}</summary>
+        <div className="fit-table">
+          <div className="fit-table-title">Missão de {formatHours(missionTime)} · {methodName(fit.ci)}</div>
+          {rows([["R(t)",bound(fit.ci.R,false)],[fit.repairable?"ρ(T + t) /h":"h(t) /h",bound(fit.ci.hazard)]])}
+          {fit.ci.availability!=null && rows([["A · MTTR fixo",bound(fit.ci.availability,false)]])}
+          {fit.ci.crow!=null && <>
+            <div className="fit-table-title">Crow · exposição de {formatHours(numberValue(crow.exposure))}</div>
+            {rows([["β",bound(crow.beta)],["Falhas Λ(T)",bound(crow.cumulative)],
+              ["Intensidade acum. /h",bound(crow.cumulative_rate)],["ρ(T) /h",bound(crow.intensity)]])}
+            <small>Qui-quadrado para β e Λ(T). Limites conservadores de Bonferroni para ρ(T).</small>
+          </>}
+          {Number(fit.ci.events)<10 && <small>Poucas falhas. Interprete os limites com cautela.</small>}
+          {typeof fit.ci.reason==="string" && <p>{fit.ci.reason}</p>}
+        </div>
+      </details>}
+      {hasGrowth && <details className="fit-section fit-fold">
+        <summary>Tendência e aderência</summary>
+        <div className="fit-table">
+          {rows([["Duane (1 − β)",stat(growth.duane)],["Tendência · p (β = 1)",stat(growth.trend_p)],
+             ["Cramér–von Mises · W²",stat(growth.cvm)],["Aderência · p",stat(growth.cvm_p)]])}
+          <small>{growth.cvm_p==null?"Teste disponível de 3 a 2.000 eventos interiores.":"Teste condicional com 999 réplicas e reestimação de β."}</small>
+          <div className="fit-table-title">Correção de viés</div>
+          {rows([["β corrigido",stat(growth.beta_corrected)],["λ recalculado",stat(growth.lambda_corrected)]])}
+          <small>Valores para comparação. O diagrama usa máxima verossimilhança.</small>
+        </div>
+      </details>}
+      {hasGrowth && <GrowthSample/>}
     </section>
   );
 }
@@ -977,6 +1006,9 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
   const metrics = asRecord(block.metrics);
   const model = stringValue(block.model, "-");
   const parsed = parseCrowAmsaa(model, metrics);
+  const ci = asRecord(block.confidence);
+  const crow = asRecord(ci.crow);
+  const growth = asRecord(crow.growth);
   const repairDist = stringValue(block.repair_dist, stringValue(metrics.mttr_dist, "-"));
 
   return {
@@ -989,19 +1021,24 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
     distributionType: "Crow-AMSAA",
     parameters: parsed,
     settings: [
-      stringValue(block.failure_process, "-").replace(/_/g, " "),
-      stringValue(block.repair_process, "-").replace(/_/g, " "),
-      `TBF ${sourceBlock?.ttf.length ?? "-"}`,
-      `TTR ${sourceBlock?.repair_times.length ?? "-"}`,
+      crow.termination==="time" ? "Time Terminated" : "Failure Terminated",
+      "Exposição "+formatHours(numberValue(crow.exposure)),
+      (ci.events ?? sourceBlock?.ttf.length ?? "—")+" falhas",
+      metrics.mttr==null?"Sem TTR":block.repair_process==="fixed_mttr"?"MTTR fixo":"Reparo ajustado",
     ],
     summary: [
-      { label: "Tendencia", value: stringValue(metrics.trend, "-") },
-      { label: "1/ρ atual", value: formatHours(numberValue(metrics.mttf_at_t)) },
-      { label: "Intensidade t", value: formatNumber(numberValue(metrics.intensity_at_t)) },
-      { label: "Falhas esp.", value: formatNumber(numberValue(metrics.expected_failures)) },
-      { label: "MTTR", value: formatHours(numberValue(metrics.mttr)) },
-      { label: "Reparo", value: repairDist },
-      { label: "A estimada", value: formatPercent(numberValue(metrics.availability)) },
+      { label: "Tendência", value: stringValue(metrics.trend, "-") },
+      { label: "Última falha", value: formatHours(numberValue(crow.last_failure)) },
+      { label: "MTBF instantâneo", value: formatHours(numberValue(metrics.mttf_at_t)) },
+      { label: "MTBF acumulado", value: formatHours(numberValue(growth.cumulative_mtbf)) },
+      { label: "Intensidade ρ(T) /h", value: formatNumber(numberValue(metrics.intensity_at_t)) },
+      { label: "Intensidade acum. /h", value: formatNumber(numberValue(growth.cumulative_rate)) },
+      { label: "Falhas esperadas Λ(T)", value: formatNumber(numberValue(metrics.expected_failures)) },
+      ...(metrics.mttr==null ? [] : [
+        { label: "MTTR", value: formatHours(numberValue(metrics.mttr)) },
+        { label: "Reparo", value: block.repair_process==="fixed_mttr"?"Fixo":repairDist },
+        { label: "A estimada", value: formatPercent(numberValue(metrics.availability)) },
+      ]),
     ],
     alternatives: [],
     warning: null,
@@ -1021,7 +1058,7 @@ function calcBlockMetric(block: Record<string, unknown>, repairable: boolean, av
   const mttr = numberValue(metrics.mttr);
   const beta = numberValue(metrics.beta);
   const detail = repairable
-    ? `1/ρ ${formatHours(mttf)} · MTTR ${formatHours(mttr)}${beta !== null ? ` · beta ${formatNumber(beta)}` : ""}`
+    ? [`MTBF inst. ${formatHours(mttf)}`, beta===null?null:`β ${formatNumber(beta)}`, mttr===null?null:`MTTR ${formatHours(mttr)}`].filter(Boolean).join(" · ")
     : `MTTF ${formatHours(mttf)} · ${stringValue(block.dist, "-")}`;
 
   return {
@@ -1031,6 +1068,10 @@ function calcBlockMetric(block: Record<string, unknown>, repairable: boolean, av
     value,
     label: availability ? "A" : "R",
     detail,
+    crow: repairable ? {
+      age:numberValue(asRecord(asRecord(block.confidence).crow).exposure),
+      beta, trend:stringValue(metrics.trend,""), mtbf:mttf, mttr
+    } : undefined,
     ib: numberValue(pair.birnbaum) ?? numberValue(metrics.birnbaum_importance),
     ci: numberValue(pair.criticality) ?? numberValue(metrics.criticality_importance),
   };
@@ -1077,6 +1118,12 @@ function parseDistribution(value: string) {
 }
 
 function parseCrowAmsaa(model: string, metrics: Record<string, unknown>) {
+  const lambda = numberValue(metrics.lambda_), beta = numberValue(metrics.beta);
+  if (lambda !== null && beta !== null) {
+    const options = {maximumSignificantDigits: 7};
+    return [{label:"Lambda",value:lambda.toLocaleString("pt-BR",options)},
+            {label:"Beta",value:beta.toLocaleString("pt-BR",options)}];
+  }
   const parsed = parseDistribution(model);
   if (parsed.parameters.length > 0 && parsed.parameters[0].label !== "Modelo") {
     return parsed.parameters;
@@ -1140,6 +1187,8 @@ export function toneFor(value: number | null): Tone {
 
 export function formatPercent(value: number | null) {
   if (value === null || !Number.isFinite(value)) return "-";
+  if (value>0 && value<.00005) return (value*100).toLocaleString("pt-BR",{maximumSignificantDigits:3,notation:value<1e-7?"scientific":"standard"})+"%";
+  if (value<1 && value>.99995) return ">99,995%";
   return `${(value * 100).toFixed(2).replace(".", ",")}%`;
 }
 

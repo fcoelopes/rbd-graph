@@ -9,6 +9,8 @@ from ipaddress import ip_address
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
+from typing import Literal
+from pydantic import BaseModel
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
@@ -17,6 +19,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
+from rbd.growth import GrowthSample, pooled_fit
 from rbd.portfolio import Catalog, Portfolio, optimize_portfolio
 from rbd.continuous_bco import Improvement, improve
 from rbd.bco import Allocation, BlockAllocation, allocate, allocate_blocks, block_inputs
@@ -34,7 +37,7 @@ from rbd.models import (
     SystemConnectRequest,
     SystemCreate, SystemResponse, SystemUpdate,
     AuthRequest, TokenResponse, UserResponse,
-    SummaryResponse, CalcResponse,
+    SummaryResponse, CalcResponse, BlockMetrics, RGAMetrics,
 )
 
 load_dotenv()
@@ -367,11 +370,11 @@ def create_block(system: str, body: BlockCreate):
                     body.failure_process, body.repair_process,
                     body.repair_policy, body.repair_effectiveness_q,
                     body.feasibility, body.r_max, body.custo_pmm, body.codigo_bom,
-                    body.model_type)
+                    body.model_type, observation_end=body.observation_end)
     if body.corrective_cost is not None:
         db.update_block_corrective_cost(system, body.name, body.corrective_cost)
     return BlockResponse(
-        name=body.name, model_type=body.model_type,
+        name=body.name, model_type=body.model_type, observation_end=body.observation_end,
         failure_process=body.failure_process, repair_process=body.repair_process,
         ttf=body.ttf, suspended=body.suspended,
         repairable=body.repairable, repair_times=body.repair_times,
@@ -398,10 +401,67 @@ def update_block(system: str, block: str, body: BlockUpdate):
     next_name = body.name or block
     if next_name != block and db.block_exists(system, next_name):
         raise HTTPException(409, f"Bloco '{next_name}' já existe no sistema '{system}'.")
-    updated = db.update_block(system, block, body.model_dump())
+    data = body.model_dump()
+    if body.model_type == "repairable_crow" and "observation_end" not in body.model_fields_set:
+        data.pop("observation_end", None)
+    updated = db.update_block(system, block, data)
+    if not updated and "observation_end" not in data:
+        raise HTTPException(422, "Revise a exposição salva antes de atualizar as falhas.")
     if not updated:
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     return BlockResponse(**updated)
+
+
+class LifetimeDistributionUpdate(BaseModel):
+    distribution: Literal["weibull", "exponential", "normal", "lognormal"] | None
+
+
+def _lifetime_diagnostic_data(system: str, block: str, mode: str | None):
+    _require_system(system)
+    asset = next((b for b in db.list_blocks(system) if b["name"] == block), None)
+    if asset is None:
+        raise HTTPException(404, "Bloco não encontrado.")
+    modes = db.list_failure_modes(system, block)
+    if asset.get("model_type") == "repairable_crow":
+        raise HTTPException(422, "Crow-AMSAA exige um diagnóstico específico de processo reparável.")
+    if mode is None:
+        if modes or asset.get("model_type") in ("failure_modes", "repairable_failure_modes"):
+            raise HTTPException(422, "Selecione um modo de falha para avaliar o ajuste.")
+        return asset, asset.get("ttf") or [], asset.get("suspended") or [], False
+    item = next((m for m in modes if m["name"] == mode), None)
+    if not item:
+        raise HTTPException(404, "Modo de falha não encontrado.")
+    # Mesmo tratamento dos riscos competitivos do motor.
+    censored = list(item.get("suspended") or [])
+    censored.extend(t for other in modes if other["name"] != mode for t in other.get("ttf") or [])
+    return item, item.get("ttf") or [], censored, bool(db.load_prior(system, block, mode))
+
+
+@app.get("/systems/{system}/blocks/{block}/fit-diagnostics")
+def fit_diagnostics(system: str, block: str, mode: str | None = Query(None)):
+    from rbd.fit_diagnostics import lifetime_diagnostics
+
+    item, ttf, censored, has_prior = _lifetime_diagnostic_data(system, block, mode)
+    try:
+        return lifetime_diagnostics(ttf, censored, item.get("selected_distribution"), has_prior=has_prior)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.put("/systems/{system}/blocks/{block}/fit-diagnostics")
+def select_lifetime_distribution(system: str, block: str, body: LifetimeDistributionUpdate, mode: str | None = Query(None)):
+    _, ttf, censored, _ = _lifetime_diagnostic_data(system, block, mode)
+    if body.distribution is not None:
+        try:
+            from rbd.fit_diagnostics import lifetime_diagnostics
+            diagnostic = lifetime_diagnostics(ttf, censored, body.distribution)
+            if not diagnostic["selected_available"]:
+                raise ValueError("Distribuição indisponível para estes dados.")
+        except (ValueError, RuntimeError, ArithmeticError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+    if not db.set_lifetime_distribution(system, block, body.distribution, mode):
+        raise HTTPException(404, "Bloco ou modo não encontrado.")
+    return {"selected_distribution": body.distribution}
 
 
 @app.delete("/systems/{system}/blocks/{block}", status_code=204)
@@ -419,7 +479,7 @@ def append_block_ttf(system: str, block: str, body: BlockTTFAppend):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     updated = db.append_block_ttf(system, block, body.ttf)
     if not updated:
-        raise HTTPException(404, f"Bloco '{block}' não existe.")
+        raise HTTPException(422, "Revise o encerramento por tempo antes de acrescentar novas falhas.")
     return BlockResponse(**updated)
 
 
@@ -1241,6 +1301,15 @@ def system_summary(
         raise HTTPException(500, str(e))
 
 
+@app.post("/systems/analysis/crow")
+def growth_analysis(body: GrowthSample):
+    """Independent, non-persistent analysis of grouped or fleet data."""
+    try:
+        return pooled_fit(body)
+    except (ArithmeticError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.post("/systems/{system}/confidence", response_model=CalcResponse)
 def confidence_analysis(system: str, body: ConfidenceRequest):
     """Reanalyse saved data without persisting snapshots or updating priors."""
@@ -1249,6 +1318,19 @@ def confidence_analysis(system: str, body: ConfidenceRequest):
         return engine.calc(system, raw, **body.model_dump())
     except (ArithmeticError, ValueError, RuntimeError) as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+def _snapshot_importance(metrics: BlockMetrics | RGAMetrics, basis: str) -> dict[str, float | None]:
+    """Snapshots describe reliability. Legacy scalars follow the primary metric."""
+    pair = metrics.reliability_importance
+    if pair is not None:
+        return {"birnbaum_importance": pair.birnbaum, "criticality_importance": pair.criticality}
+    if basis == "reliability":
+        return {
+            "birnbaum_importance": metrics.birnbaum_importance,
+            "criticality_importance": metrics.criticality_importance,
+        }
+    return {"birnbaum_importance": None, "criticality_importance": None}
 
 
 @app.get("/systems/{system}/calc", response_model=CalcResponse)
@@ -1294,8 +1376,7 @@ def calc(
                 "mttf":                    b.metrics.mttf,
                 "bx_life":                 b.metrics.bx_life,
                 "hazard_t":                b.metrics.hazard_t,
-                "birnbaum_importance":     b.metrics.reliability_importance.birnbaum,
-                "criticality_importance":  b.metrics.reliability_importance.criticality,
+                **_snapshot_importance(b.metrics, result.metrics.metric_type),
                 "beta_crow":               None,
                 "dist":                    b.dist,
                 "ad_warn":                 b.ad_warn,
@@ -1313,8 +1394,7 @@ def calc(
                 "mttf":                    b.metrics.mttf_at_t,
                 "bx_life":                 None,
                 "hazard_t":                b.metrics.intensity_at_t,
-                "birnbaum_importance":     b.metrics.reliability_importance.birnbaum,
-                "criticality_importance":  b.metrics.reliability_importance.criticality,
+                **_snapshot_importance(b.metrics, result.metrics.metric_type),
                 "beta_crow":               b.metrics.beta,
                 "dist":                    b.model,
                 "ad_warn":                 False,
