@@ -524,8 +524,13 @@ class RepairableBlockNode:
     model:        CrowAMSAA | None = None
     repair_dist:  RepairDistribution | None = None
     observation_end: float | None = None
+    crow_scenario: str = "operational"
     custo_pmm: float | None = None
     corrective_cost: float | None = None
+
+    @property
+    def frozen(self):
+        return self.crow_scenario == "rga_frozen"
 
     @property
     def exposure(self):
@@ -566,6 +571,8 @@ class RepairableBlockNode:
         """Confiabilidade de missão condicional: probabilidade de zero falhas nos próximos t."""
         if t <= 0:
             return 1.0
+        if self.frozen:
+            return math.exp(-self.model.intensity(self.exposure)*t)
         current_age = self.exposure
         expected_now = self.model.expected_failures(current_age)
         expected_end = self.model.expected_failures(current_age + t)
@@ -647,6 +654,7 @@ def _build_tree(raw: dict) -> GateNode:
                         repair_times=child.get("repair_times") or [],
                         model_type=model_type,
                         failure_process=child.get("failure_process") or "crow_amsaa",
+                        crow_scenario=child.get("crow_scenario") or "operational",
                         observation_end=child.get("observation_end"),
                         repair_process=child.get("repair_process") or "fitted_ttr",
                         repair_policy=child.get("repair_policy") or "perfect_repair",
@@ -835,7 +843,7 @@ def calc(
                 repair_dist=_repair_dist_str(b.repair_dist) if b.repair_dist else "—",
                 life_curve=life_curve(
                     horizon, b.R,
-                    lambda time, block=b, age=t_op: block.model.intensity(age + time),
+                    lambda time, block=b, age=t_op: block.model.intensity(age if block.frozen else age + time),
                 ),
                 metrics=RGAMetrics(
                     lambda_=b.model.lambda_, beta=b.model.beta, trend=b.model.trend,

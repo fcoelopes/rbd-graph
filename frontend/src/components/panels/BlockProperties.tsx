@@ -200,6 +200,18 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
                   }}/>
               </label>
               <output>{preview}</output>
+              <label>Cenário da missão
+                <select disabled={isSaving} value={form.scenario} onChange={e=>setField("scenario",e.target.value)}>
+                  <option value="operational">Operação · sistema reparável</option>
+                  <option value="rga_continued">RGA · continuar melhorias</option>
+                  <option value="rga_frozen">RGA · configuração demonstrada</option>
+                </select>
+              </label>
+              <small>{form.scenario==="rga_frozen"
+                ? "Sem novas melhorias. A intensidade permanece em ρ(T) durante a missão."
+                : form.scenario==="rga_continued"
+                ? "Prolonga a fase de ensaio com a mesma tendência de crescimento ou deterioração."
+                : "Assume reparo mínimo e mantém a tendência observada na idade operacional."}</small>
               <label>Encerramento do ensaio
                 <select disabled={isSaving} value={form.termination} onChange={e=>setField("termination",e.target.value)}>
                   <option value="failure">Failure Terminated · por falha</option>
@@ -606,6 +618,7 @@ type BlockForm = {
   name: string;
   model_type: string;
   format: string;
+  scenario: NonNullable<Block["crow_scenario"]>;
   termination: string;
   observationEnd: string;
   ttf: TimeRow[];
@@ -625,6 +638,7 @@ function blockToForm(block: Block): BlockForm {
     name: block.name,
     model_type: block.model_type,
     format: "tbf",
+    scenario: block.crow_scenario ?? "operational",
     termination: block.observation_end == null ? "failure" : "time",
     observationEnd: String(block.observation_end ?? ""),
     ttf: rowsFromValues(block.ttf, true),
@@ -660,6 +674,7 @@ function formToPayload(form: BlockForm): BlockUpdatePayload {
     repair_process: expectedRepairProcess(form.model_type, repairable, repairTimes),
     repairable,
     ttf, observation_end: end,
+    crow_scenario: repairable ? form.scenario : "operational",
     suspended: form.model_type === "repairable_crow" ? [] : parseTimeRows(form.suspended, "Suspensões", true),
     repair_times: repairTimes,
     repair_policy: hasRepairProcess ? form.repair_policy : "perfect_repair",

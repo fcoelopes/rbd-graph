@@ -24,11 +24,14 @@ export type BlockModelType =
   | "repairable_crow"
   | "repairable_failure_modes";
 
+export type CrowScenario = "operational" | "rga_continued" | "rga_frozen";
+
 export type Block = {
   name: string;
   model_type: BlockModelType;
   failure_process: string | null;
   repair_process: string | null;
+  crow_scenario?: CrowScenario;
   observation_end?: number | null;
   ttf: number[];
   suspended: number[];
@@ -49,6 +52,7 @@ export type BlockCreatePayload = {
   model_type?: BlockModelType;
   failure_process?: string | null;
   repair_process?: string | null;
+  crow_scenario?: CrowScenario;
   observation_end?: number | null;
   ttf?: number[];
   suspended?: number[];

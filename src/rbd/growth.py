@@ -11,6 +11,7 @@ from scipy.special import logsumexp
 
 import numpy as np
 from scipy.stats import chi2, norm
+from rbd.crow_inference import trend_and_fit
 
 
 def _cvm(log_ratios):
@@ -63,13 +64,17 @@ def diagnostics(block, tail):
     forecast = []
     for step in range(41):
         delta = T * step / 80
+        if block.frozen:
+            forecast.append([delta, n*beta*delta/T])
+            continue
         exponent = beta * math.log1p(delta / T)
         if exponent > 600:
             break
         forecast.append([delta, n * math.expm1(exponent)])
     increments = np.diff(np.r_[0., n * (events/T)**beta])
     stride = max(1, math.ceil(n/500))
-    return dict(beta_mle=beta, beta_corrected=corrected,
+    return dict(**trend_and_fit(events[:m], T, corrected), handbook_stat=float(pivot),
+                handbook_df=2*m, beta_mle=beta, beta_corrected=corrected,
                 lambda_corrected=n/T**corrected if corrected and corrected*math.log(T)<700 else None,
                 duane=1-beta, cumulative_rate=n/T, cumulative_mtbf=T/n,
                 trend_p=float(p), cvm=w, cvm_p=goodness, interior=m,
