@@ -337,8 +337,16 @@ def update_block(system: str, name: str, data: dict) -> dict:
     with session() as s:
         result = s.run("""
             MATCH (b:Block {name: $name, system: $system})
-            WHERE NOT $preserve_end OR b.observation_end IS NULL OR
+            SET b._editing=true REMOVE b._editing
+            WITH b
+            WHERE (NOT $preserve_end OR b.observation_end IS NULL OR
                   reduce(t=0.0, dt IN $ttf | t+dt) <= b.observation_end * (1 + 1e-12)
+            )
+              AND (b.protected_count IS NULL OR
+                   ($ttf[..b.protected_count] = coalesce(b.ttf,[])[..b.protected_count] AND
+                    $suspended[..b.protected_censored] = coalesce(b.suspended,[])[..b.protected_censored]))
+              AND (b.repair_links IS NULL OR ($repair_times[..size(b.repair_links)] =
+                   b.repair_times[..size(b.repair_links)] AND $model_type = coalesce(b.model_type,$model_type)))
             SET b.name = $new_name,
                 b.model_type = $model_type,
                 b.failure_process = $failure_process,
@@ -609,6 +617,11 @@ def update_failure_mode(system: str, block: str, name: str, new_name: str,
     with session() as s:
         result = s.run("""
             MATCH (fm:FailureMode {name: $name, block: $block, system: $system})
+            SET fm._editing=true REMOVE fm._editing
+            WITH fm
+            WHERE fm.protected_count IS NULL OR
+                ($ttf[..fm.protected_count] = fm.ttf[..fm.protected_count] AND
+                 $suspended[..fm.protected_censored] = coalesce(fm.suspended,[])[..fm.protected_censored])
             SET fm.name = $new_name,
                 fm.ttf = $ttf,
                 fm.suspended = $suspended,
@@ -628,6 +641,11 @@ def delete_failure_mode(system: str, block: str, name: str):
     with session() as s:
         s.run("""
             MATCH (fm:FailureMode {name: $name, block: $block, system: $system})
+            MATCH (b:Block {name:$block, system:$system})
+            SET b._editing=true REMOVE b._editing
+            WITH fm,b,[id IN b.repair_links |
+                CASE WHEN id IN coalesce(fm.linked_ids,[]) THEN '' ELSE id END] AS remaining
+            SET b.repair_links=CASE WHEN any(id IN remaining WHERE id <> '') THEN remaining ELSE null END
             DETACH DELETE fm
         """, name=name, block=block, system=system)
 

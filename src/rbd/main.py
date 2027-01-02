@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from rbd import db, engine
+from rbd import db, engine, occurrences
 from rbd.crow_extended import ExtendedStudy, analyze_extended
 from rbd.rga import Study, analyze as analyze_rga
 from rbd.growth import GrowthSample, pooled_fit
@@ -414,7 +414,7 @@ def update_block(system: str, block: str, body: BlockUpdate):
     if not updated and "observation_end" not in data:
         raise HTTPException(422, "Revise a exposição salva antes de atualizar as falhas.")
     if not updated:
-        raise HTTPException(404, f"Bloco '{block}' não existe.")
+        raise HTTPException(409, "Preserve os dados vinculados. Edite tempos e reparos em Registrar falha.")
     return BlockResponse(**updated)
 
 
@@ -476,6 +476,28 @@ def delete_block(system: str, block: str):
     if not db.block_exists(system, block):
         raise HTTPException(404, f"Bloco '{block}' não existe.")
     db.delete_block(system, block)
+
+
+@app.get("/systems/{system}/blocks/{block}/occurrences", response_model=occurrences.Journal)
+def get_occurrences(system: str, block: str, mode: str | None = None):
+    return _journal(system, block, mode)
+
+
+@app.put("/systems/{system}/blocks/{block}/occurrences", status_code=204)
+def save_occurrences(system: str, block: str, body: occurrences.Journal, mode: str | None = None):
+    _journal(system, block, mode, body)
+
+
+def _journal(system, block, mode, body=None):
+    _require_system(system)
+    try:
+        return occurrences.access(system, block, mode, body)
+    except occurrences.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, "Bloco ou modo não encontrado.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.patch("/systems/{system}/blocks/{block}/ttf", response_model=BlockResponse, status_code=200)
@@ -999,7 +1021,7 @@ def update_failure_mode(system: str, block: str, mode: str, body: FailureModeUpd
         raise HTTPException(409, f"Modo '{body.name}' já existe no bloco '{block}'.")
     updated = db.update_failure_mode(system, block, mode, body.name, body.ttf, body.suspended)
     if not updated:
-        raise HTTPException(404, f"Modo '{mode}' não existe no bloco '{block}'.")
+        raise HTTPException(409, "Preserve os dados vinculados. Edite tempos e reparos em Registrar falha.")
     return FailureModeResponse(**updated)
 
 

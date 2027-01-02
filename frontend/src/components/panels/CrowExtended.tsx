@@ -1,3 +1,4 @@
+import {journalUrl,type Journal} from "./journal";
 import {useMemo, useRef, useState, type FormEvent} from "react";
 import {api, getErrorMessage} from "../../api/client";
 import type {Block} from "../../types/api";
@@ -83,6 +84,24 @@ export function CrowExtended({assets,selected}:{assets:Block[];selected?:string}
   function patch(code:string,change:Partial<Entry>){
     setCatalog(old=>new Map(old).set(code,{...(old.get(code)??empty),...change}));
   }
+  async function importJournal(){
+    const block=assets.find(b=>b.name===input.name);
+    if(!block)return;
+    clear();setBusy(true);
+    try{
+      const {data}=await api.get<Journal>(journalUrl(block.system,block.name));
+      const entries=new Map<string,Entry>();
+      let time=0;
+      const lines=data.events.map(e=>{
+        time+=e.time;
+        const prior=entries.get(e.code)??empty;
+        if(e.code)entries.set(e.code,{kind:e.kind||prior.kind,action:e.action||prior.action,
+          fef:e.fef==null?prior.fef:String(Number((e.fef*100).toPrecision(12)))});
+        return Number(time.toPrecision(15))+"; "+e.code;
+      });
+      setCatalog(entries);setInput({...load(block),lines:lines.join("\n")});
+    }catch(e){setError(getErrorMessage(e))}finally{setBusy(false)}
+  }
   async function run(e:FormEvent){
     e.preventDefault();clear();
     if(invalid)return setError("Confira o tempo e o código na linha "+invalid+".");
@@ -111,6 +130,7 @@ export function CrowExtended({assets,selected}:{assets:Block[];selected?:string}
           }}>
             {assets.map(b=><option key={b.name}>{b.name}</option>)}<option value="">Entrada manual</option>
           </select></label>
+          {input.name&&<button type="button" onClick={importJournal}>Carregar registros FRACAS</button>}
           <label>TTE (h) e código por linha<textarea rows={9} required placeholder={"2,7; VED\n10,3; ISO"}
             value={input.lines} onChange={e=>setInput({...input,lines:e.target.value})}/></label>
           <small>Edite a cópia dos tempos. Separe hora e código por ponto e vírgula ou tabulação. Repita o código nas reincidências.</small>
