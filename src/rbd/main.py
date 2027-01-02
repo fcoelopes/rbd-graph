@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from rbd import db, engine
+from rbd.crow_extended import ExtendedStudy, analyze_extended
 from rbd.rga import Study, analyze as analyze_rga
 from rbd.growth import GrowthSample, pooled_fit
 from rbd.portfolio import Catalog, Portfolio, optimize_portfolio
@@ -1304,6 +1305,17 @@ def system_summary(
         return engine.summary(system, raw, t)
     except RuntimeError as e:
         raise HTTPException(500, str(e))
+
+
+@app.post("/systems/analysis/rga/extended")
+def crow_extended_study(body: ExtendedStudy):
+    """Projeção de ações corretivas de uma fase, sem persistência."""
+    try:
+        return analyze_extended(body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ArithmeticError as exc:
+        raise HTTPException(422, "Revise a escala dos tempos e fatores.") from exc
 
 
 @app.post("/systems/analysis/rga")

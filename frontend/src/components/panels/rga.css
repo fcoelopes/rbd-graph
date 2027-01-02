@@ -55,3 +55,19 @@ dialog.rga-dialog {
   .rga-dialog nav button { font-size: 12px; padding: 8px; }
   .rga-output { padding: 14px; }
 }
+.rga-dialog .extended-form { padding: 0; background: white; }
+.rga-dialog .extended-form fieldset { grid-template-columns: minmax(0,1fr); }
+.extended-source { display: grid; align-content: start; gap: 12px; padding: 20px; background: #f4f8fc; }
+.extended-source small, .extended-result small { display: block; color: #516581; line-height: 1.45; font-weight: 400; }
+.rga-dialog .extended-source button { border: 1px solid #aac7d5; color: #00655b; }
+.extended-catalog { max-height: 275px; overflow: auto; margin: 12px 0; }
+.extended-row { display: grid; grid-template-columns: 1fr 105px 2fr 82px; gap: 8px; align-items: center; padding: 9px 0; border-top: 1px solid #dae4ee; }
+.extended-row > *, .extended-result th { min-width: 0; overflow-wrap: anywhere; }
+.extended-result { margin-top: 18px; }
+.extended-bar { display: block; background: #078576; height: 5px; margin: 4px 0 0 auto; border-radius: 3px; }
+.extended-result tr:first-child .extended-bar { background: #2563b7; }
+.extended-result summary { cursor: pointer; font-weight: 650; }
+@media(max-width: 820px) {
+  .extended-row { grid-template-columns: minmax(0,1fr) 105px; }
+  .extended-result table { font-size: 12px; }
+}

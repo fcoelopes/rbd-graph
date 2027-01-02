@@ -130,3 +130,33 @@ Os exemplos da [ReliaSoft](https://help.reliasoft.com/reference/reliability_grow
 em `tests/test_rga_study.py` verificam o limite inferior de 10,8170 h em 300 h,
 a intervenção em 400 h num ensaio de 660 h e uma lacuna de 500 a 625 h em 1.000 h.
 Consulte também o [modelo de Duane](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/duane_model.html).
+
+## Etapa 4 — Crow Extended
+
+Em Mais análises → RGA → Crow Extended, use os tempos acumulados de um bloco
+ou informe os eventos de uma única fase. Associe cada evento a um modo.
+A classe A fica sem correção, BC indica correção durante o ensaio e BD indica
+correção adiada. Informe a efetividade esperada (FEF) em percentual uma vez
+por modo BD. O estudo é temporário e não altera os parâmetros do diagrama.
+
+POST `/systems/analysis/rga/extended` recebe `events` (TTE em horas), `codes`
+(um código por evento), `modes` (objetos com `code`, `kind`, `action` opcional
+e `fef` entre 0 e 1 apenas para BD) e `end` (tempo final T ou nulo para
+encerramento por falha).
+
+Com BC, a intensidade demonstrada é nβ/T. O padrão `estimator="corrected"`
+usa β = (n − 1)/Σ ln(T/tᵢ) para encerramento por tempo e numerador n − 2
+por falha. A opção `mle` usa n. Sem BC, assume-se intensidade constante n/T.
+
+A intensidade potencial desconta Σ Nᵢ FEFᵢ/T pelos modos BD, contando todas
+as ocorrências. A projetada soma à potencial a média simples dos FEF por modo
+multiplicada pela taxa de descoberta mβᴅ/T. Para βᴅ usam-se apenas as primeiras
+ocorrências dos m modos BD, com correção de viés. Exigem-se dois modos BD
+distintos, ou três quando uma descoberta encerra o ensaio por falha.
+Sem BD, as três estimativas coincidem. Cada MTBF é o inverso da respectiva
+intensidade positiva. A projeção depende das efetividades assumidas.
+
+A regressão em `tests/test_crow_extended.py` reproduz o exemplo
+[Crow Extended da ReliaSoft](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/crow_extended.html)
+com 56 falhas em 400 h. Com β corrigido, o MTBF demonstrado é 7,8471 h
+e o projetado é 11,2942 h. O exemplo interativo do painel é fictício.
