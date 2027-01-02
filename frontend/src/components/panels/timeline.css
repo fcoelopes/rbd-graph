@@ -1,0 +1,12 @@
+.versions .timeline svg{width:100%;display:block;font-size:12px;fill:#455870}
+.versions .timeline form{margin-top:14px;align-items:end}
+.timeline form input{width:98px;margin-left:8px}
+.timeline .tl-results{background:#f1f6fa;padding:12px;border-radius:8px}
+.versions .timeline td:nth-child(3){text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:145px}
+.versions .timeline small{display:block;line-height:1.5;font-size:12px}
+.timeline .tl-change{background:#fff3e7}
+.timeline .tl-alert{color:#a7430e}
+.timeline .tl-action{color:#007668;font-weight:600}
+.versions .timeline footer{margin-top:8px}
+.versions nav{display:flex;gap:6px;margin-bottom:14px}
+.versions nav button[aria-pressed=true]{background:#143353;color:white}

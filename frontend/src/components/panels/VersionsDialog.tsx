@@ -1,3 +1,4 @@
+import {Timeline} from "./Timeline";
 import {useEffect,useRef,useState} from "react";
 import {api,getErrorMessage} from "../../api/client";
 import {comparison,type Version} from "./comparison";
@@ -14,6 +15,7 @@ function format(value:number|null,percent=false,delta=false){
 }
 export function VersionsDialog({system,block,onClose}:{system:string;block:string;onClose:()=>void}){
   const ref=useRef<HTMLDialogElement>(null);
+  const [timeline,toggle]=useState(false);
   const [rows,setRows]=useState<Version[]>([]);
   const [base,reference]=useState("");
   const [target,select]=useState("");
@@ -66,6 +68,13 @@ export function VersionsDialog({system,block,onClose}:{system:string;block:strin
     {busy&&<p>Processando…</p>}
     {!busy&&!error&&!rows.length&&<p>Calcule o sistema para registrar a primeira versão. Os resultados antigos continuam no histórico, sem dados suficientes para reprodução.</p>}
     {a&&b&&<fieldset disabled={busy}>
+      <nav aria-label="Visualização do histórico">
+        <button aria-pressed={!timeline} onClick={()=>{clear();toggle(false)}}>Comparação</button>
+        <button aria-pressed={timeline} onClick={()=>{clear();toggle(true)}}>Linha do tempo e BOCPD</button>
+      </nav>
+      {timeline?<><label>Versão analisada<select value={target} onChange={e=>select(e.target.value)}>
+        {rows.map(r=><option key={r.id} value={r.id}>{title(r)}</option>)}</select></label>
+        <Timeline key={target} url={url+"/"+target}/></>:<>
       <div className="version-pair">
         <label>Referência<select value={base} onChange={e=>{clear();reference(e.target.value)}}>
           {rows.map(r=><option key={r.id} value={r.id}>{title(r)}</option>)}</select></label>
@@ -91,6 +100,7 @@ export function VersionsDialog({system,block,onClose}:{system:string;block:strin
       <p>Versão de comparação · {b.id.slice(0,8)}. A reprodução usa o sistema salvo e o motor instalado.</p>
       <footer><button onClick={()=>action("replay")}>Reproduzir cálculo</button>
         <button onClick={()=>action("download")}>Exportar sistema e resultados (JSON)</button></footer>
+      </> }
     </fieldset>}
   </dialog>;
 }
