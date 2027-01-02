@@ -1,3 +1,4 @@
+import {VersionsDialog} from "./VersionsDialog";
 import { JournalDialog } from "./JournalDialog";
 import { listBlocks } from "../../api/blocks";
 import {epochs,intervals} from "../../utils/crow";
@@ -32,6 +33,7 @@ const modelOptions: Array<{ value: BlockModelType; label: string }> = [
 const repairPolicies = ["perfect_repair", "minimal_repair", "imperfect_kijima_i", "imperfect_kijima_ii"];
 
 export function BlockProperties({ system, block, onSaved, onDelete, onModesChanged, gateNames, currentGateName, onConnectToGate, connectionBusy }: BlockPropertiesProps) {
+  const [history,showHistory]=useState(false);
   const [journal,openJournal]=useState<{mode:string;variables:boolean}|null>(null);
   const dirty=useRef(false);
   function actions(mode=""){
@@ -160,6 +162,8 @@ export function BlockProperties({ system, block, onSaved, onDelete, onModesChang
       {(block.model_type === "non_repairable" || block.model_type === "replaceable") && (
         <button type="button" className="compact-button fit-diagnostic-trigger" disabled={isSaving} onClick={() => setDiagnostic({})}>Diagnóstico de ajuste</button>
       )}
+      <button type="button" className="compact-button" onClick={()=>showHistory(true)}>Histórico e versões</button>
+      {history&&<VersionsDialog key={block.name} block={block.name} system={system} onClose={()=>showHistory(false)}/>}
       {!modelUsesFailureModes(block.model_type)&&actions()}
       {journal&&<JournalDialog system={system} block={block} {...journal} onClose={()=>openJournal(null)} onSaved={refreshJournal}/>}
       {diagnostic && <FitDiagnosticsDialog system={system} block={block.name} mode={diagnostic.mode} onClose={() => setDiagnostic(null)} onSaved={onModesChanged} />}
