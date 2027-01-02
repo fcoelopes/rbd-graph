@@ -38,7 +38,9 @@ export function BlockNode({ data, selected }: NodeProps<RbdFlowNode>) {
             : null}
         </div>
         {crow && (!metric || fit) ? <>
-          <small className="node-model">Crow-AMSAA · {fit?.trend || "NHPP"}</small>
+          <small className="node-model">Crow-AMSAA · {block.crow_scenario==="rga_frozen"
+            ? "RGA · ρ fixa" : block.crow_scenario==="rga_continued"
+            ? "RGA · continuidade" : fit?.trend || "NHPP"}</small>
           <small className="node-model">{block.ttf.length} falhas · {hours(age)} de exposição</small>
           {fit && <small className="node-detail" title={detail}>
             {fit.beta!=null && "β "+fit.beta.toLocaleString("pt-BR",{maximumFractionDigits:4})}

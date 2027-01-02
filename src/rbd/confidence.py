@@ -5,6 +5,7 @@ from scipy.special import expit, logit, log_ndtr
 
 from scipy.stats import chi2, norm
 from rbd.profile import Likelihood, Profile
+from rbd.crow_inference import mtbf_factors
 
 
 def _bounds(value, variance, probability=True, z=1.959963984540054):
@@ -62,6 +63,11 @@ def _leaf(block, cov, t):
     if hasattr(block, "model"):
         age = block.exposure
         b = block.model.beta
+        if block.frozen:
+            rate = block.model.intensity(age)
+            dh = rate*np.ones(2)
+            dr = -t*r*dh
+            return r, float(dr@cov@dr), rate, float(dh@cov@dh)
         z = b*math.log1p(t/age)
         rate = block.model.intensity(age+t)
         dr = -r*len(block.ttf)*np.array([math.expm1(z), z*math.exp(z)])
@@ -117,9 +123,24 @@ def crow_bounds(block, tail):
     beta, mean = bounds(tail)
     # Simultaneous marginal limits via Bonferroni give conservative intensity limits.
     b, m = bounds(tail/2)
-    return dict(growth=diagnostics(block, tail), beta=beta.tolist(), cumulative=mean.tolist(),
+    # Extreme confidence levels may round the upper probability to 1.
+    # Never discard a valid mission calculation for a missing interval.
+    mtbf = intensity = None
+    if 1-tail < 1:
+        try:
+            factors = np.array(mtbf_factors(n, fixed, tail))
+            limits = factors * block.mttf_current
+            if np.all(np.isfinite(limits)) and min(limits) > 0:
+                mtbf = limits.tolist()
+                intensity = (1/limits[::-1]).tolist()
+        except (ArithmeticError, ValueError, RuntimeError):
+            pass
+    fisher = np.exp(np.array([-1., 1.])*norm.isf(tail)*math.sqrt(2/n))/block.mttf_current
+    return dict(scenario=block.crow_scenario, mtbf=mtbf,
+                intensity_fisher=fisher.tolist(), intensity_bonferroni=(b*m/block.exposure).tolist(),
+                growth=diagnostics(block, tail), beta=beta.tolist(), cumulative=mean.tolist(),
                 cumulative_rate=(mean/block.exposure).tolist(),
-                intensity=(b*m/block.exposure).tolist(), exposure=block.exposure,
+                intensity=intensity, exposure=block.exposure,
                 last_failure=sum(block.ttf), termination="time" if fixed else "failure")
 
 

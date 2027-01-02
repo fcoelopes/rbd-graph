@@ -61,6 +61,8 @@ class Likelihood:
         y = u[1]
         if self.kind == "crow":
             b = self.shape*math.exp(y)
+            if self.block.frozen and metric != "A":
+                return math.log(self.n*b/self.age)+x+(math.log(t) if metric=="R" else 0.)
             z = b*math.log1p(t/self.age)
             if metric == "R":
                 return math.log(self.n)+x+(math.log(math.expm1(z)) if z<40 else z)

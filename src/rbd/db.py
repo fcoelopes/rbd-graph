@@ -237,7 +237,7 @@ def create_block(system: str, name: str, ttf: list[float],
                  custo_pmm: float | None = None, codigo_bom: str | None = None,
                  model_type: str | None = None,
                  corrective_cost: float | None = None,
-                 observation_end: float | None = None):
+                 observation_end: float | None = None, crow_scenario: str = "operational"):
     repair_times = repair_times or []
     model_type = infer_block_model_type(
         model_type=model_type,
@@ -262,7 +262,7 @@ def create_block(system: str, name: str, ttf: list[float],
                 suspended:    $suspended,
                 repairable:   $repairable,
                 repair_times: $repair_times,
-                observation_end: $observation_end,
+                observation_end: $observation_end, crow_scenario: $crow_scenario,
                 repair_policy: $repair_policy,
                 repair_effectiveness_q: $repair_effectiveness_q,
                 feasibility:  $feasibility,
@@ -274,7 +274,7 @@ def create_block(system: str, name: str, ttf: list[float],
         """, name=name, system=system, model_type=model_type, ttf=ttf,
              failure_process=failure_process, repair_process=repair_process,
              suspended=suspended or [],
-             repairable=repairable, repair_times=repair_times, observation_end=observation_end,
+             repairable=repairable, repair_times=repair_times, observation_end=observation_end, crow_scenario=crow_scenario,
              repair_policy=repair_policy, repair_effectiveness_q=repair_effectiveness_q,
              feasibility=feasibility, r_max=r_max,
              custo_pmm=custo_pmm, codigo_bom=codigo_bom,
@@ -333,6 +333,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
     # Legacy clients omit this field. Only an explicit null clears an existing end.
     fields["preserve_end"] = "observation_end" not in data and data.get("model_type") == "repairable_crow"
     fields.setdefault("observation_end", None)
+    fields.setdefault("crow_scenario", None)
     with session() as s:
         result = s.run("""
             MATCH (b:Block {name: $name, system: $system})
@@ -346,6 +347,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
                 b.suspended = $suspended,
                 b.repairable = $repairable,
                 b.repair_times = $repair_times,
+                b.crow_scenario = coalesce($crow_scenario, b.crow_scenario, 'operational'),
                 b.observation_end = CASE WHEN $preserve_end THEN b.observation_end ELSE $observation_end END,
                 b.repair_policy = $repair_policy,
                 b.repair_effectiveness_q = $repair_effectiveness_q,
@@ -364,6 +366,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
                    b.observation_end AS observation_end,
+                   coalesce(b.crow_scenario, 'operational') AS crow_scenario,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
@@ -397,6 +400,7 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
                    b.observation_end AS observation_end,
+                   coalesce(b.crow_scenario, 'operational') AS crow_scenario,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
@@ -429,6 +433,7 @@ def append_block_suspended(system: str, name: str, new_suspended: list[float]) -
             RETURN b.name AS name, coalesce(b.ttf, []) AS ttf,
                    b.model_type AS model_type,
                    b.observation_end AS observation_end,
+                   coalesce(b.crow_scenario, 'operational') AS crow_scenario,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    b.suspended AS suspended,
@@ -475,6 +480,7 @@ def list_blocks(system: str) -> list[dict]:
             RETURN b.name AS name, b.ttf AS ttf,
                    b.model_type AS model_type,
                    b.observation_end AS observation_end,
+                   coalesce(b.crow_scenario, 'operational') AS crow_scenario,
                    b.failure_process AS failure_process,
                    b.repair_process AS repair_process,
                    coalesce(b.suspended, []) AS suspended,
@@ -1066,6 +1072,7 @@ def _load_single(s, system_name: str) -> dict:
             CASE WHEN child:Block THEN child.model_type                 ELSE null END AS child_model_type,
             CASE WHEN child:Block THEN child.failure_process            ELSE null END AS child_failure_process,
             CASE WHEN child:Block THEN child.repair_process             ELSE null END AS child_repair_process,
+            coalesce(child.crow_scenario, 'operational') AS child_crow_scenario,
             CASE WHEN child:Block THEN child.observation_end ELSE null END AS child_observation_end,
             CASE WHEN child:Block THEN child.ttf                        ELSE null END AS child_ttf,
             CASE WHEN child:Block THEN coalesce(child.suspended, [])    ELSE null END AS child_suspended,
@@ -1130,6 +1137,7 @@ def _load_single(s, system_name: str) -> dict:
                 "failure_process": block_fields["failure_process"],
                 "repair_process": block_fields["repair_process"],
                 "ttf":           list(row["child_ttf"] or []),
+                "crow_scenario": row.get("child_crow_scenario", "operational"),
                 "observation_end": row.get("child_observation_end"),
                 "suspended":     list(row.get("child_suspended") or []),
                 "repairable":    row.get("child_repairable") or False,

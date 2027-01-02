@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator, model_serializer
 from scipy.stats import norm as _norm
 
+CrowScenario = Literal["operational", "rga_continued", "rga_frozen"]
 BlockModelType = Literal[
     "non_repairable",
     "replaceable",
@@ -224,9 +225,9 @@ class CrowAMSAA:
 
     @property
     def trend(self) -> str:
-        if self.beta < 0.95:
+        if self.beta < 1.0:
             return "melhoria"
-        if self.beta > 1.05:
+        if self.beta > 1.0:
             return "deterioração"
         return "estável"
 
@@ -280,6 +281,7 @@ class BlockCreate(BaseModel):
     model_type:   BlockModelType | None = None
     failure_process: FailureProcess | None = None
     repair_process:  RepairProcess | None = None
+    crow_scenario: CrowScenario = "operational"
     observation_end: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_format: Literal["tbf", "tte"] = Field(default="tbf", exclude=True)
     ttf:          list[float] = []
@@ -354,6 +356,7 @@ class BlockUpdate(BaseModel):
     model_type:   BlockModelType | None = None
     failure_process: FailureProcess | None = None
     repair_process:  RepairProcess | None = None
+    crow_scenario: CrowScenario = "operational"
     observation_end: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_format: Literal["tbf", "tte"] = Field(default="tbf", exclude=True)
     ttf:          list[float] = []
@@ -447,6 +450,8 @@ def _normalize_block_semantics(block: BlockCreate | BlockUpdate, *, update: bool
             raise ValueError("Os tempos acumulados devem ser estritamente crescentes.")
         block.ttf = gaps
         block.time_format = "tbf"
+    if block.crow_scenario != "operational" and block.model_type != "repairable_crow":
+        raise ValueError("Cenário RGA exclusivo do Crow-AMSAA.")
     if block.observation_end is not None:
         if block.model_type != "repairable_crow":
             raise ValueError("Exposição final é exclusiva do Crow-AMSAA.")
@@ -661,6 +666,7 @@ class SystemResponse(BaseModel):
 
 
 class BlockResponse(BaseModel):
+    crow_scenario: CrowScenario = "operational"
     observation_end: float | None = None
     name:         str
     model_type:   BlockModelType
@@ -684,6 +690,7 @@ class BlockResponse(BaseModel):
         data = handler(self)
         if self.model_type != "repairable_crow":
             data.pop("observation_end", None)
+            data.pop("crow_scenario", None)
         return data
 
     @model_validator(mode="after")

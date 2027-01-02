@@ -149,7 +149,7 @@ def test_crow_observation_api_round_trip(monkeypatch):
     def create(system, name, *args, **kwargs):
         stored.update(name=name, system=system, ttf=args[0], suspended=[], repairable=True,
                       repair_times=[], model_type="repairable_crow", feasibility=.5, r_max=1,
-                      observation_end=kwargs["observation_end"])
+                      observation_end=kwargs["observation_end"], crow_scenario=kwargs["crow_scenario"])
 
     def update(system, name, data):
         stored.update(data)
@@ -163,9 +163,103 @@ def test_crow_observation_api_round_trip(monkeypatch):
     api = TestClient(main.app)
     path = "/systems/S/blocks"
     payload = dict(name="A",model_type="repairable_crow",ttf=TBF)
-    assert api.post(path,json=dict(payload,observation_end=700)).json()["observation_end"] == 700
+    assert api.post(path,json=dict(payload,observation_end=700,crow_scenario="rga_frozen")).json()["observation_end"] == 700
     assert api.patch(path+"/A",json=payload).json()["observation_end"] == 700
     assert api.patch(path+"/A",json=dict(payload,observation_end=600)).status_code == 422
     assert api.get(path).json()[0]["observation_end"] == 700
     assert api.patch(path+"/A",json=dict(payload,observation_end=None)).status_code == 200
     assert api.get(path).json()[0]["observation_end"] is None
+    assert api.get(path).json()[0]["crow_scenario"] == "rga_frozen"
+    assert api.patch(path+"/A",json=dict(payload,crow_scenario="operational")).json()["crow_scenario"] == "operational"
+    assert api.patch(path+"/A",json=dict(payload,crow_scenario="unknown")).status_code == 422
+
+
+def test_published_crow_limits_and_corrected_cvm():
+    crow = engine.calc("S", graph(), 24, level=.9).blocks_r[0].confidence["crow"]
+    assert crow["mtbf"] == pytest.approx([30.7445,84.7972], abs=.0001)
+    assert crow["intensity"] == pytest.approx([.01179,.03253], abs=.000005)
+    assert crow["intensity_bonferroni"] == pytest.approx([.00807054,.04464911], abs=1e-8)
+    assert crow["intensity_fisher"] == pytest.approx([1/75.341928,1/27.942609])
+    g = crow["growth"]
+    assert g["handbook_df"] == 42
+    assert g["trend_p"] == pytest.approx(.005875230279)
+    assert g["cvm_crow"] == pytest.approx(.04928067145)
+    assert g["cvm"] == pytest.approx(.06100168094)
+    assert g["cvm_critical"]["0.05"] == pytest.approx(.2171)
+    assert g["cvm_interpolated"]
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_handbook_laplace_and_termination(fixed):
+    from scipy.stats import norm
+    raw = graph()
+    if fixed:
+        raw["gates"]["G"]["children"][0]["observation_end"] = 620
+    g = engine.calc("S",raw,12).blocks_r[0].confidence["crow"]["growth"]
+    times = EVENTS if fixed else EVENTS[:-1]
+    m = len(times)
+    z = (sum(times)/m-310)/(620/math.sqrt(12*m))
+    assert g["laplace_z"] == pytest.approx(z)
+    assert g["laplace_p"] == pytest.approx(2*norm.sf(abs(z)))
+    assert g["handbook_stat"] == pytest.approx(2*sum(math.log(620/x) for x in times))
+    assert g["handbook_df"] == 2*m
+    assert g["beta_corrected"] == pytest.approx((m-1)/sum(math.log(620/x) for x in times))
+
+
+def test_time_terminated_bessel_inversion():
+    from rbd.crow_inference import mtbf_factors
+    from scipy.special import i1
+    for n in (2,22):
+        lo, hi = mtbf_factors(n, True, .05)
+        for factor,k,target in [(lo,n,.05),(hi,n-1,.95)]:
+            x = 2*n/math.sqrt(factor)
+            partial = sum((x/2)**(2*j-1)/(math.factorial(j-1)*math.factorial(j)) for j in range(1,k+1))
+            assert partial/i1(x) == pytest.approx(target, abs=1e-9)
+
+
+@pytest.mark.parametrize("method", ["fisher","lr"])
+def test_demonstrated_mission_in_graph_and_ram(method):
+    raw = graph([4])
+    asset = raw["gates"]["G"]["children"][0]
+    asset["crow_scenario"] = "rga_frozen"
+    result = engine.calc("S",raw,24,method=method)
+    row = result.blocks_r[0]
+    rate = 22*.61421039993173/620
+    assert result.R == pytest.approx(.59269846390792)
+    assert engine.summary("S",raw,24).root.R_t == pytest.approx(result.availability)
+    assert row.R_t == pytest.approx(result.R)
+    no_ttr = graph()
+    no_ttr["gates"]["G"]["children"][0]["crow_scenario"] = "rga_frozen"
+    assert engine.summary("S",no_ttr,24).root.R_t == pytest.approx(result.R)
+    assert all(h == pytest.approx(rate) for _,_,h in row.life_curve)
+    assert row.confidence["R"][0] < result.R < row.confidence["R"][1]
+    assert row.confidence["crow"]["growth"]["forecast"][-1][1] == pytest.approx(310*rate)
+    spec = _build_block_specs(raw)[0]
+    assert spec.crow_beta == 1 and spec.crow_lambda == pytest.approx(rate)
+    asset["crow_scenario"] = "rga_continued"
+    assert engine.calc("S",raw,24).R == pytest.approx(.59497727719449)
+
+
+def test_critical_table_boundaries_and_legacy_default():
+    from rbd.crow_inference import trend_and_fit
+    for m in (2,20,100,101):
+        fit = trend_and_fit(np.arange(1,m+1),m+1,.8)
+        assert not fit["cvm_interpolated"]
+        assert bool(fit["cvm_critical"]) == (m <= 100)
+    raw = graph()
+    raw["gates"]["G"]["children"][0]["ttf"] = [1,2]
+    crow = engine.calc("S",raw,1).blocks_r[0].confidence["crow"]
+    assert crow["growth"]["cvm_crow"] is None
+    assert crow["scenario"] == "operational"
+    with pytest.raises(ValueError):
+        BlockCreate(name="B",model_type="non_repairable",ttf=TBF,crow_scenario="rga_frozen")
+
+
+def test_mixed_scenarios_propagate_independently():
+    raw = graph()
+    children = raw["gates"]["G"]["children"]
+    children.append(dict(children[0], name="B", crow_scenario="rga_frozen"))
+    result = engine.calc("S", raw, 24)
+    assert result.R == pytest.approx(.59497727719449 * .59269846390792)
+    assert engine.CrowAMSAA(1., .99).trend == "melhoria"
+    assert engine.CrowAMSAA(1., 1.01).trend == "deterioração"

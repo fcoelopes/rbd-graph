@@ -15,11 +15,11 @@ Os dados salvos continuam em TBF. A API de criação e edição aceita `time_for
 
 ## Interpretação
 
-O motor usa Λ(t) = λt^β e R(Δ | T) = exp[Λ(T) − Λ(T + Δ)]. O tempo de exposição é operacional. A aproximação de disponibilidade usa a intensidade no fim da observação. Sem duração de reparo, o sistema conserva R e as importâncias por confiabilidade. Simulação RAM requer um valor fixo ou uma série de reparos. Um valor representa MTTR fixo e dois ou mais permitem ajustar uma distribuição.
+O ajuste histórico usa Λ(t) = λt^β. O tempo de exposição é operacional. A aproximação de disponibilidade usa a intensidade no fim da observação. Sem duração de reparo, o sistema conserva R e as importâncias por confiabilidade. Simulação RAM requer um valor fixo ou uma série de reparos. Um valor representa MTTR fixo e dois ou mais permitem ajustar uma distribuição.
 
-O ajuste do bloco usa máxima verossimilhança. A estimativa corrigida de β é (m − 1)β/n, com m = n para tempo fixo e m = n − 1 para falha terminal. O λ exibido ao lado é recalculado para esse β. O teste bilateral de tendência usa o pivô qui-quadrado sob β = 1. O teste de Cramér–von Mises é condicional, com 999 réplicas e reestimação, para 3 a 2.000 eventos interiores. A falha terminal determinística é excluída desses testes.
+O ajuste do bloco usa máxima verossimilhança. A estimativa corrigida de β é (m − 1)β/n, com m = n para tempo fixo e m = n − 1 para falha terminal. O λ exibido ao lado é recalculado para esse β. O teste bilateral de tendência usa o pivô qui-quadrado sob β = 1. O teste de Cramér–von Mises tem duas versões descritas abaixo. A falha terminal determinística é excluída desses testes.
 
-Os gráficos históricos usam bandas pontuais de Fisher em escala log. Os limites Crow no fim da observação usam qui-quadrado, com Bonferroni para a intensidade instantânea. O gráfico de previsão mostra falhas adicionais até metade da exposição observada, mantendo a mesma lei de potência. O painel R(t) mostra a missão desde a idade atual.
+Os gráficos históricos usam bandas pontuais de Fisher em escala log. Os limites de β e Λ(T) no fim da observação usam qui-quadrado. O gráfico de previsão mostra falhas adicionais até metade da exposição observada, seguindo o cenário escolhido. O painel R(t) mostra a missão desde a idade atual.
 
 ## Grupos e frotas
 
@@ -29,3 +29,45 @@ Em **Life Data**, abra **Ajuste independente**. O endpoint `POST /systems/analys
 - `multiple` recebe exposição de cada sistema seguida dos TTEs a partir da idade zero. Uma linha só com exposição representa zero falhas. Exemplo `[[100,14,42],[120,18,88],[95]]`.
 
 A estimação maximiza a verossimilhança perfilada em 0,00001 < β < 100. Resultados na fronteira são recusados.
+
+
+## Cenário da missão
+
+Em Propriedades, escolha o cenário e salve o bloco. Recalcule o diagrama. A API aceita
+`crow_scenario` em blocos Crow. Clientes antigos que omitem o campo ao editar preservam a escolha.
+
+- `operational` é o padrão dos blocos legados. Reparo mínimo e continuidade do NHPP na idade operacional T.
+- `rga_continued` prolonga a fase de ensaio sob a mesma tendência. Assim como em operação, R(Δ | T) = exp[Λ(T) − Λ(T + Δ)].
+- `rga_frozen` fixa a configuração demonstrada. R(Δ | T) = exp[−ρ(T)Δ]. A previsão usa ρ(T)Δ falhas esperadas e a simulação RAM usa um processo homogêneo com essa intensidade.
+
+As curvas históricas e o ajuste permanecem iguais. Em 24 h o motor do exemplo apresenta
+59,4977% com continuidade e 59,2698% com intensidade fixa. O MTBF instantâneo é 1/ρ(T).
+Somente sob intensidade constante esse valor representa também o tempo médio até a próxima falha.
+
+## Inferência para eventos individuais
+
+Em Life Data, abra **Intervalos de confiança**. Para n = 22, T = 620 h, por falha, IC bilateral de 90%,
+o MTBF instantâneo tem limites de 30,7445 a 84,7972 h e ρ(T) de 0,01179 a 0,03253/h.
+O campo `confidence.crow.intensity` agora usa os inversos dos limites Crow de MTBF.
+O intervalo conservador anterior passa para `intensity_bonferroni` e Fisher log para `intensity_fisher`.
+Por falha, a inversão usa a distribuição do produto de duas gamas independentes de formas n−1 e n.
+Por tempo, usa a distribuição condicional de Bessel. Adotamos caudas inclusivas para a contagem discreta
+com k = n para o limite inferior de MTBF e k = n−1 para o superior.
+
+Em **Tendência e aderência**, a significância é independente do nível do IC.
+O sentido estimado depende de β em relação a 1. Military Handbook usa 2Σ ln(T/tᵢ)
+com 2m graus de liberdade e Laplace usa Z = √(12m)(média(tᵢ)/T − 1/2), com aproximação normal.
+Ambos são bilaterais e excluem o evento final apenas por encerramento por falha.
+No exemplo, m = 21 e os p-valores são 0,005875 e 0,005383.
+
+A aderência Crow usa β corrigido e C² = 0,04928067. Os valores críticos vêm da tabela da
+ReliaSoft para 1%, 5%, 10%, 15% e 20%. Interpolamos linearmente entre linhas e não extrapolamos
+fora de 2 a 100 eventos no teste. Para m = 21 e 5%, o crítico interpolado é 0,2171.
+A alternativa Monte Carlo mantém W² = 0,06100168 e p = 0,61, com 999 réplicas e reestimação
+para 3 a 2.000 eventos. Não combinar esse p-valor com a estatística corrigida.
+Os testes pressupõem tempos individuais e observação sem lacunas.
+
+Referências
+- [ReliaSoft, Crow-AMSAA Confidence Bounds](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/crow-amsaa_confidence_bounds.html)
+- [ReliaSoft, Crow-AMSAA NHPP](https://help.reliasoft.com/reference/reliability_growth_and_repairable_system_analysis/rg_rsa/crow-amsaa_nhpp.html)
+- Rausand e Høyland, System Reliability Theory, 2ª ed., seções 7.4.4 e 7.4.5.

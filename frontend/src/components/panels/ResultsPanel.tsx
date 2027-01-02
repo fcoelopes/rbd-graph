@@ -619,6 +619,14 @@ function FitPanel({
   const crow = asRecord(fit.ci.crow);
   const growth = asRecord(crow.growth);
   const hasGrowth = Boolean(growth.curves);
+  const frozen = crow.scenario==="rga_frozen";
+  const [alpha,setAlpha] = useState(.05);
+  const critical = numberValue(asRecord(growth.cvm_critical)[String(alpha)]);
+  const cvm = numberValue(growth.cvm_crow);
+  const trendDecision = (p:unknown) => {
+    const value=numberValue(p);
+    return value==null ? "—" : value<alpha ? "Tendência significativa" : "Sem evidência suficiente";
+  };
   const [chart,setChart] = useState<keyof typeof growthTitles | "reliability" | "hazard">(
     hasGrowth ? "rate" : "reliability"
   );
@@ -693,14 +701,14 @@ function FitPanel({
             </optgroup>}
             {fit.lifeCurve.length>1 && <optgroup label="Missão">
               <option value="reliability">Confiabilidade R(t)</option>
-              <option value="hazard">{fit.repairable?"Intensidade na missão ρ(T + t)":"Taxa de risco h(t)"}</option>
+              <option value="hazard">{frozen?"Intensidade fixa ρ(T)":fit.repairable?"Intensidade na missão ρ(T + t)":"Taxa de risco h(t)"}</option>
             </optgroup>}
           </select>
         </label>
         {current==="reliability" || current==="hazard" ?
           fit.lifeCurve.length>1 ? <div className="fit-curves">
             <LifeCurveChart
-              title={current==="reliability"?"Confiabilidade R(t)":fit.repairable?"Intensidade ρ(T + t)":"Taxa de risco h(t)"}
+              title={current==="reliability"?"Confiabilidade R(t)":frozen?"Intensidade fixa ρ(T)":fit.repairable?"Intensidade ρ(T + t)":"Taxa de risco h(t)"}
               subtitle={current==="hazard"?"Falhas por hora":fit.repairable?"Sem falhas nos próximos t h":"Probabilidade de sobrevivência"}
               points={fit.lifeCurve} settings={fit.ci} visible={visible}
               bands={asArray(fit.ci.bands).map(pair=>numberArray(asArray(pair)[current==="reliability"?0:1]))}
@@ -713,13 +721,16 @@ function FitPanel({
         <summary>Intervalos de confiança · {intervalName(fit.ci)}</summary>
         <div className="fit-table">
           <div className="fit-table-title">Missão de {formatHours(missionTime)} · {methodName(fit.ci)}</div>
-          {rows([["R(t)",bound(fit.ci.R,false)],[fit.repairable?"ρ(T + t) /h":"h(t) /h",bound(fit.ci.hazard)]])}
+          {rows([["R(t)",bound(fit.ci.R,false)],[frozen?"ρ(T) /h":fit.repairable?"ρ(T + t) /h":"h(t) /h",bound(fit.ci.hazard)]])}
           {fit.ci.availability!=null && rows([["A · MTTR fixo",bound(fit.ci.availability,false)]])}
           {fit.ci.crow!=null && <>
             <div className="fit-table-title">Crow · exposição de {formatHours(numberValue(crow.exposure))}</div>
             {rows([["β",bound(crow.beta)],["Falhas Λ(T)",bound(crow.cumulative)],
-              ["Intensidade acum. /h",bound(crow.cumulative_rate)],["ρ(T) /h",bound(crow.intensity)]])}
-            <small>Qui-quadrado para β e Λ(T). Limites conservadores de Bonferroni para ρ(T).</small>
+              ["Intensidade acum. /h",bound(crow.cumulative_rate)],["MTBF instantâneo (h)",bound(crow.mtbf)],
+              ["ρ(T) · Crow /h",bound(crow.scenario==null ? null : crow.intensity)],
+              ["ρ(T) · Fisher /h",bound(crow.intensity_fisher)],
+              ["ρ(T) · Bonferroni /h",bound(crow.intensity_bonferroni ?? crow.intensity)]])}
+            <small>β e Λ(T) por qui-quadrado. MTBF por Crow. Bonferroni é conservador.</small>
           </>}
           {Number(fit.ci.events)<10 && <small>Poucas falhas. Interprete os limites com cautela.</small>}
           {typeof fit.ci.reason==="string" && <p>{fit.ci.reason}</p>}
@@ -728,9 +739,24 @@ function FitPanel({
       {hasGrowth && <details className="fit-section fit-fold">
         <summary>Tendência e aderência</summary>
         <div className="fit-table">
-          {rows([["Duane (1 − β)",stat(growth.duane)],["Tendência · p (β = 1)",stat(growth.trend_p)],
-             ["Cramér–von Mises · W²",stat(growth.cvm)],["Aderência · p",stat(growth.cvm_p)]])}
-          <small>{growth.cvm_p==null?"Teste disponível de 3 a 2.000 eventos interiores.":"Teste condicional com 999 réplicas e reestimação de β."}</small>
+          <label className="fit-select"><span>Significância dos testes</span>
+            <select value={alpha} onChange={e=>setAlpha(Number(e.target.value))}>
+              {[.01,.05,.10,.15,.20].map(v=><option key={v} value={v}>{Math.round(100*v)}%</option>)}
+            </select>
+          </label>
+          <div className="fit-table-title">Tendência · intensidade constante sob H₀</div>
+          {rows([["Duane (1 − β)",stat(growth.duane)],["Eventos no teste",stat(growth.interior)],
+            ["Military Handbook · χ²",stat(growth.handbook_stat)],["Graus de liberdade",stat(growth.handbook_df)],
+            ["Military Handbook · p",stat(growth.trend_p)],["Decisão · Handbook",trendDecision(growth.trend_p)],
+            ["Laplace · Z",stat(growth.laplace_z)],["Laplace · p aprox.",stat(growth.laplace_p)],
+            ["Decisão · Laplace",trendDecision(growth.laplace_p)]])}
+          <small>Testes bilaterais. Laplace usa aproximação normal, menos precisa em amostras pequenas.</small>
+          <div className="fit-table-title">Aderência ao NHPP · Cramér–von Mises</div>
+          {rows([["Crow · β corrigido · C²",stat(cvm)],
+            [growth.cvm_interpolated?"Crítico interpolado":"Valor crítico",stat(critical)],
+            ["Decisão · Crow",critical==null || cvm==null ? "Indisponível" : cvm<critical ? "Não rejeita o ajuste":"Rejeita o ajuste"],
+            ["Monte Carlo · W²",stat(growth.cvm)],["Monte Carlo · p",stat(growth.cvm_p)]])}
+          <small>Valores críticos para 2 a 100 eventos no teste. Monte Carlo usa 999 réplicas com reestimação de β para 3 a 2.000 eventos. Exige histórico sem lacunas.</small>
           <div className="fit-table-title">Correção de viés</div>
           {rows([["β corrigido",stat(growth.beta_corrected)],["λ recalculado",stat(growth.lambda_corrected)]])}
           <small>Valores para comparação. O diagrama usa máxima verossimilhança.</small>
@@ -1027,7 +1053,9 @@ function repairableFit(block: Record<string, unknown>, sourceBlock?: Block): Fit
       metrics.mttr==null?"Sem TTR":block.repair_process==="fixed_mttr"?"MTTR fixo":"Reparo ajustado",
     ],
     summary: [
-      { label: "Tendência", value: stringValue(metrics.trend, "-") },
+      { label: "Cenário da missão", value: crow.scenario==="rga_frozen" ? "RGA · ρ(T) fixa" :
+        crow.scenario==="rga_continued" ? "RGA · continuidade" : "Operação · NHPP" },
+      { label: "Tendência estimada", value: stringValue(metrics.trend, "-") },
       { label: "Última falha", value: formatHours(numberValue(crow.last_failure)) },
       { label: "MTBF instantâneo", value: formatHours(numberValue(metrics.mttf_at_t)) },
       { label: "MTBF acumulado", value: formatHours(numberValue(growth.cumulative_mtbf)) },
