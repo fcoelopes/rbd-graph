@@ -78,7 +78,7 @@ export function VersionsDialog({system,block,onClose}:{system:string;block:strin
       </nav>
       {view!=="comparison"?<><label>Versão analisada<select value={target} onChange={e=>select(e.target.value)}>
         {rows.map(r=><option key={r.id} value={r.id}>{title(r)}</option>)}</select></label>
-        {view==="recurrent"?<Recurrent key={target} url={url+"/"+target}/>:view==="timeline"?<Timeline key={target} url={url+"/"+target}/>:<Survival key={target} url={url+"/"+target}/>}</>:<>
+        {view==="recurrent"?<Recurrent onClose={onClose} key={target} url={url+"/"+target}/>:view==="timeline"?<Timeline key={target} url={url+"/"+target}/>:<Survival onClose={onClose} key={target} url={url+"/"+target}/>}</>:<>
       <div className="version-pair">
         <label>Referência<select value={base} onChange={e=>{clear();reference(e.target.value)}}>
           {rows.map(r=><option key={r.id} value={r.id}>{title(r)}</option>)}</select></label>

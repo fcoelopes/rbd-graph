@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from rbd import db, engine, occurrences, versions, timeline, survival, recurrent
+from rbd import db, engine, occurrences, versions, timeline, survival, recurrent, conditional
 from rbd.crow_extended import ExtendedStudy, analyze_extended
 from rbd.rga import Study, analyze as analyze_rga
 from rbd.growth import GrowthSample, pooled_fit
@@ -1472,6 +1472,15 @@ def _snapshot_importance(metrics: BlockMetrics | RGAMetrics, basis: str) -> dict
             "criticality_importance": metrics.criticality_importance,
         }
     return {"birnbaum_importance": None, "criticality_importance": None}
+
+
+@app.post("/systems/{system}/conditional-rbd")
+def conditional_rbd(system: str, body: conditional.Scenario):
+    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
+    try:
+        return conditional.calculate(raw, body)
+    except (ValueError, RuntimeError, ArithmeticError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/systems/{system}/calc", response_model=CalcResponse)

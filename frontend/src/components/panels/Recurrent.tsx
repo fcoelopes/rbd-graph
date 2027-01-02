@@ -1,3 +1,4 @@
+import {ApplyProfile,type StudyInput} from "./OperatingScenario";
 import {useState,useEffect,type FormEvent} from "react";
 import {api,getErrorMessage} from "../../api/client";
 import {fleetExample,recurrentCSV} from "./recurrentData";
@@ -35,7 +36,7 @@ function Summary({r,age,mission}:{r:Fit;age:string;mission:string}){
   </section>;
 }
 
-export function Recurrent({url}:{url:string}){
+export function Recurrent({url,onClose}:{url:string;onClose:()=>void}){
   const [data,set]=useState<Data>();
   const [source,origin]=useState("Bloco");
   const [units,include]=useState<string[]>([]);
@@ -48,6 +49,7 @@ export function Recurrent({url}:{url:string}){
   const [profiles,compare]=useState([0,0]);
   const [busy,wait]=useState(false);
   const [error,fail]=useState("");
+  const [study,record]=useState<StudyInput>();
   const [result,show]=useState<Fit>();
   const rows=data?.rows.filter(r=>units.includes(r.subject!))??[];
   function clear(){show(undefined);fail("")}
@@ -80,10 +82,12 @@ export function Recurrent({url}:{url:string}){
         if(selected.some(i=>!r.values[i]))throw Error("Falta leitura em "+r.subject+" entre "+r.start+" e "+r.stop+" h.");
         return {subject:r.subject,start:r.start,stop:r.stop,event:r.event,values:selected.map(i=>r.values[i])};
       });
-      const {data:fit}=await api.post<Fit>("/systems/analysis/recurrent",{
+      const input={
         model,rows:series,features:selected.map(i=>data.features[i]),profiles,
         mission:model==="nhpp"?Number(mission):1,age:model==="nhpp"?Number(age):0,
-      });
+      };
+      const {data:fit}=await api.post<Fit>("/systems/analysis/recurrent",input);
+      record(input);
       show(fit);
     }catch(e){fail(getErrorMessage(e))}finally{wait(false)}
   }
@@ -103,7 +107,7 @@ export function Recurrent({url}:{url:string}){
       {pending&&<p>Clique em Usar intervalos para atualizar o estudo.</p>}
       {data?.reason&&<p>{data.reason}</p>}
       {data&&data.rows.length>0&&<>
-        <p>{source} · {units.length} unidades · {rows.length} intervalos · {rows.reduce((n,r)=>n+r.event,0)} falhas. Estudo temporário sem alterar o diagrama.</p>
+        <p>{source} · {units.length} unidades · {rows.length} intervalos · {rows.reduce((n,r)=>n+r.event,0)} falhas. Aplique o perfil após o ajuste para recalcular a missão.</p>
         {source==="Frota da versão"&&<details open><summary>Selecione apenas unidades comparáveis</summary>
           {data.units.map(u=><label key={u}><input type="checkbox" checked={units.includes(u)} onChange={e=>{
             include(e.target.checked?[...units,u]:units.filter(v=>v!==u));compare([0,0])
@@ -139,5 +143,6 @@ export function Recurrent({url}:{url:string}){
     </fieldset>
     {error&&<p role="alert">{error}</p>}
     {result&&<Summary r={result} age={age} mission={mission}/>}
+    {result&&study&&<ApplyProfile study={study} onClose={onClose}/>}
   </form>;
 }

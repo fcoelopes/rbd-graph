@@ -1,3 +1,4 @@
+import {ScenarioContext,ScenarioPanel,type Binding,type ConditionalResult} from "../components/panels/OperatingScenario";
 import { RgaDialog } from "../components/panels/RgaDialog";
 import { BcoDialog } from "../components/panels/BcoDialog";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
@@ -19,7 +20,7 @@ import {
 } from "@xyflow/react";
 import { appendBlockSuspended, appendBlockTTF, connectBlockToGate, createBlock, deleteBlock, listBlocks, updateBlock } from "../api/blocks";
 import { getCanvas, saveCanvas } from "../api/canvas";
-import { getErrorMessage } from "../api/client";
+import { api, getErrorMessage } from "../api/client";
 import { connectGateToGate, connectGateToSystem, createGate, createParallelBranch, deleteGate, insertGateAfter, listGates, parallelWithExistingGate } from "../api/gates";
 import { appendFailureModeTTF, createFailureMode, listFailureModes } from "../api/failureModes";
 import { downloadReport, getSummary, runArincIC, runCalc, runSimulation, runMaintenanceCost, type ArincICParams, type SimulationParams, type MaintenanceCostParams } from "../api/analysis";
@@ -88,7 +89,7 @@ function EditorContent() {
   const system = decodeURIComponent(id);
   const reactFlow = useReactFlow<RbdFlowNode, Edge>();
   const flowShellRef = useRef<HTMLDivElement | null>(null);
-  const { setResult, clear: clearResults, lastResult, lastSystem } = useResultsStore();
+  const { setResult, clear: clearResults, lastResult, lastSystem, lastType } = useResultsStore();
   const analysisGenerationRef = useRef(0);
   const loadGenerationRef = useRef(0);
   const [nodes, setNodes, onNodesChange] = useNodesState<RbdFlowNode>([]);
@@ -99,6 +100,7 @@ function EditorContent() {
   const [topologyWarning, setTopologyWarning] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [bcoHours,setBcoHours] = useState<number | null>(null);
+  const [profiles,setProfiles]=useState<Binding[]>([]);
   const [analysisTime, setAnalysisTime] = useState("8760");
   const [canvasInterpretation, setCanvasInterpretation] = useState<"canvas" | "graph">("canvas");
   const [isPaletteOpen, setIsPaletteOpen] = useState(true);
@@ -147,6 +149,7 @@ function EditorContent() {
     .map((node) => node.data.raw as Block);
   const report = lastSystem === system && lastResult && typeof lastResult === "object"
     ? lastResult as Record<string, unknown> : null;
+  const scenarioResult=lastType==="conditional"&&report?report as unknown as ConditionalResult:null;
   const missionMetric = readMissionMetric(report);
   const availability = typeof report?.availability === "number" ? report.availability : null;
   const ramFinal = typeof report?.availability_final === "number" ? report.availability_final : null;
@@ -352,6 +355,7 @@ function EditorContent() {
 
   useEffect(() => {
     analysisGenerationRef.current += 1;
+    setProfiles([]);
     clearResults();
     setSelectedNode(null);
     setAnalysisTime("8760");
@@ -789,6 +793,7 @@ function EditorContent() {
 
   async function handleDeleteBlock(block: Block) {
     if (!window.confirm(`Excluir o bloco ${block.name}?`)) return;
+    setProfiles(prev=>prev.filter(b=>b.block!==block.name));
     await deleteEntity(() => deleteBlock(system, block.name), `Bloco ${block.name} excluido.`);
   }
 
@@ -843,9 +848,39 @@ function EditorContent() {
     event.dataTransfer.dropEffect = "copy";
   }
 
+  async function runScenario(next:Binding[],t:number){
+    const generation=analysisGenerationRef.current;
+    setError("");setIsBusy(true);
+    try{
+      await saveCurrentCanvas();
+      const {data}=await api.post<ConditionalResult>("/systems/"+encodeURIComponent(system)+"/conditional-rbd",{mission:t,profiles:next});
+      if(generation!==analysisGenerationRef.current)return;
+      setProfiles(next);setAnalysisTime(String(t));setResult("conditional",system,data);
+      useResultsStore.getState().setBasis("reliability");
+      setSelectedNode(null);setStatus("Cenário operacional calculado.");
+    }finally{if(generation===analysisGenerationRef.current)setIsBusy(false)}
+  }
+
+  function applyProfile(b:Binding,t:number){
+    return runScenario([...profiles.filter(x=>x.block!==b.block),b],t);
+  }
+
+  async function removeProfile(name?:string){
+    const next=profiles.filter(b=>name&&b.block!==name);
+    setProfiles(next);clearResults();
+    const t=getAnalysisTime();
+    if(t===null)return;
+    if(!next.length){await runAnalysis("calc",t,()=>runCalc(system,t,10));return}
+    try{await runScenario(next,t)}catch(e){setError(getErrorMessage(e))}
+  }
+
   async function handleCalc() {
     const t = getAnalysisTime();
     if (t === null) return;
+    if(profiles.length){
+      try{await runScenario(profiles,t)}catch(e){setError(getErrorMessage(e))}
+      return;
+    }
     await runAnalysis("calc", t, () => runCalc(system, t, 10));
   }
 
@@ -1179,6 +1214,7 @@ function EditorContent() {
   }
 
   function handleBlockSaved(updatedBlock: Block) {
+    setProfiles(prev=>prev.filter(b=>b.block!==updatedBlock.name && b.block!==selectedBlock?.name));
     clearResults();
     setLastMaintenanceParams(null);
     if (selectedBlock && updatedBlock.name !== selectedBlock.name) {
@@ -1336,9 +1372,9 @@ function EditorContent() {
               <button type="button" onClick={() => void handlePaletteCreate("koon")} disabled={isBusy}><Settings2 size={18} /> Votação</button>
             </div>
             <label className="studio-mission-control">Missão (h)
-              <input type="number" min="0.001" step="any" value={analysisTime} onChange={(event) => setAnalysisTime(event.target.value)} disabled={isBusy} placeholder="8760" />
+              <input type="number" min="0.001" step="any" value={analysisTime} onChange={(event) => {setAnalysisTime(event.target.value);if(scenarioResult)clearResults()}} disabled={isBusy} placeholder="8760" />
             </label>
-            <button className="studio-calculate" type="button" onClick={handleCalc} disabled={isBusy}><Activity size={18} /> Calcular</button>
+            <button className="studio-calculate" type="button" onClick={handleCalc} disabled={isBusy}><Activity size={18} /> {profiles.length?"Calcular cenário":"Calcular"}</button>
             <details className="studio-more">
               <summary>Mais análises</summary>
               <CanvasToolbar
@@ -1471,7 +1507,9 @@ function EditorContent() {
       />}
       {isRightPanelVisible && <aside className={direct ? "right-panel direct-mode" : "right-panel"} id="studio-properties-panel">
         <div className="studio-properties-heading"><Settings2 size={20} /><h2>Propriedades</h2></div>
+        {!!profiles.length&&<ScenarioPanel bindings={profiles} busy={isBusy} report={scenarioResult} remove={removeProfile}/>}
         {selectedBlock ? (
+          <ScenarioContext.Provider value={{block:selectedBlock.name,crow:selectedBlock.model_type==="repairable_crow",mission:positiveNumber(analysisTime)||1,apply:applyProfile}}>
           <BlockProperties
             system={system}
             block={selectedBlock}
@@ -1483,6 +1521,7 @@ function EditorContent() {
             onConnectToGate={(gateName) => void handleConnectBlockToGate(gateName)}
             connectionBusy={isBusy}
           />
+          </ScenarioContext.Provider>
         ) : null}
         {selectedGate ? (
           <GateProperties
@@ -1517,7 +1556,7 @@ function EditorContent() {
               <p>Conecte as saídas de a e f ao ponto esquerdo. Do ponto direito, ligue b, c e d. A junção não representa um ativo adicional.</p>
               <button type="button" disabled={isBusy} onClick={() => void handleDeleteSelected()}>Excluir junção</button>
             </div> : <p>Selecione um ativo, gate ou junção no diagrama para editar suas propriedades.</p>}
-            <ResultsPanel blocks={canvasBlocks} system={system} />
+            {!scenarioResult&&<ResultsPanel blocks={canvasBlocks} system={system} />}
           </div>
         ) : null}
       </aside>}
