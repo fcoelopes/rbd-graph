@@ -1,0 +1,12 @@
+.versions form.survival{display:block}
+.survival summary{cursor:pointer;color:#115883;font-weight:600}
+.survival textarea{width:100%;box-sizing:border-box;border-radius:5px;border:1px solid #cbd8e6}
+.versions .survival button{margin:8px 6px 8px 0}
+.survival input[type=checkbox]{min-width:0;margin:0 6px 0 0}
+.survival .sr-field{display:grid;grid-template-columns:minmax(0,1fr) 130px;gap:10px;align-items:center;margin-bottom:8px;overflow-wrap:anywhere}
+.survival .version-pair input{display:block;width:100%;box-sizing:border-box;margin-top:5px;min-width:0}
+.survival .sr-result{border-top:1px solid #cbd8e6;overflow-wrap:anywhere}
+.survival .sr-bar{height:7px;background:#e3edf5;border-radius:5px;overflow:hidden;margin-top:6px}
+.survival .sr-bar div{height:100%;background:#1764ab}
+.survival .version-pair>div+div .sr-bar div{background:#087b74}
+.versions nav{flex-wrap:wrap}
