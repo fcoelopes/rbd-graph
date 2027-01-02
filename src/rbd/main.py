@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from rbd import db, engine, occurrences, versions, timeline
+from rbd import db, engine, occurrences, versions, timeline, survival
 from rbd.crow_extended import ExtendedStudy, analyze_extended
 from rbd.rga import Study, analyze as analyze_rga
 from rbd.growth import GrowthSample, pooled_fit
@@ -963,6 +963,22 @@ def version_timeline(system: str, block: str, version: str):
     try:
         return timeline.build(run, block_versions(system, block), version)
     except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get(_VERSION_PATH + "/{version}/survival")
+def survival_dataset(system: str, block: str, version: str):
+    try:
+        return survival.dataset(frozen_version(system, block, version))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/systems/analysis/survival")
+def survival_analysis(body: survival.Study):
+    try:
+        return survival.analyze(body)
+    except (ValueError, FloatingPointError, ArithmeticError) as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
