@@ -281,6 +281,25 @@ def create_block(system: str, name: str, ttf: list[float],
              corrective_cost=corrective_cost)
 
 
+def set_lifetime_distribution(system: str, block: str, distribution: str | None,
+                              mode: str | None = None) -> bool:
+    """Store a family override; None restores legacy automatic selection."""
+    with session() as s:
+        if mode is None:
+            result = s.run("""
+                MATCH (b:Block {system: $system, name: $block})
+                SET b.selected_distribution = $distribution
+                RETURN count(b) AS n
+            """, system=system, block=block, distribution=distribution)
+        else:
+            result = s.run("""
+                MATCH (fm:FailureMode {system: $system, block: $block, name: $mode})
+                SET fm.selected_distribution = $distribution
+                RETURN count(fm) AS n
+            """, system=system, block=block, mode=mode, distribution=distribution)
+        return bool(result.single()["n"])
+
+
 def update_block_corrective_cost(system: str, name: str, corrective_cost: float) -> None:
     with session() as s:
         s.run("""
@@ -357,6 +376,7 @@ def update_block(system: str, name: str, data: dict) -> dict:
                    b.custo_pmm AS custo_pmm,
                    b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
+                   b.selected_distribution AS selected_distribution,
                    b.system AS system
         """, name=name, new_name=new_name, system=system, **fields)
         record = result.single()
@@ -389,6 +409,7 @@ def append_block_ttf(system: str, name: str, new_ttf: list[float]) -> dict:
                    b.custo_pmm AS custo_pmm,
                    b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
+                   b.selected_distribution AS selected_distribution,
                    b.system AS system
         """, name=name, system=system, new_ttf=new_ttf)
         record = result.single()
@@ -420,6 +441,7 @@ def append_block_suspended(system: str, name: str, new_suspended: list[float]) -
                    b.custo_pmm AS custo_pmm,
                    b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
+                   b.selected_distribution AS selected_distribution,
                    b.system AS system
         """, name=name, system=system, new_suspended=new_suspended)
         record = result.single()
@@ -464,6 +486,7 @@ def list_blocks(system: str) -> list[dict]:
                    b.custo_pmm AS custo_pmm,
                    b.corrective_cost AS corrective_cost,
                    b.codigo_bom AS codigo_bom,
+                   b.selected_distribution AS selected_distribution,
                    b.system AS system,
                    b.improvement_catalog AS catalog_json,
                    count(fm) AS failure_mode_count
@@ -559,7 +582,8 @@ def list_failure_modes(system: str, block: str) -> list[dict]:
                    fm.ttf       AS ttf,
                    coalesce(fm.suspended, []) AS suspended,
                    fm.block     AS block,
-                   fm.system    AS system
+                   fm.system    AS system,
+                   fm.selected_distribution AS selected_distribution
             ORDER BY fm.name
         """, system=system, block=block)
         return [dict(r) for r in result]
@@ -586,7 +610,8 @@ def update_failure_mode(system: str, block: str, name: str, new_name: str,
                 fm.prior_dist = null,
                 fm.prior_n = null
             RETURN fm.name AS name, fm.ttf AS ttf,
-                   fm.suspended AS suspended, fm.block AS block, fm.system AS system
+                   fm.suspended AS suspended, fm.block AS block, fm.system AS system,
+                   fm.selected_distribution AS selected_distribution
         """, system=system, block=block, name=name, new_name=new_name,
              ttf=ttf, suspended=suspended)
         record = result.single()
@@ -987,13 +1012,15 @@ def _load_single(s, system_name: str) -> dict:
         for row in s.run("""
             MATCH (fm:FailureMode {system: $system})
             RETURN fm.block AS block, fm.name AS name, fm.ttf AS ttf,
-                   fm.suspended AS suspended, fm.prior_params AS prior
+                   fm.suspended AS suspended, fm.prior_params AS prior,
+                   fm.selected_distribution AS selected_distribution
             ORDER BY fm.name
         """, system=system_name):
             modes.setdefault(row["block"], []).append({
                 "name": row["name"], "ttf": row["ttf"] or [],
                 "suspended": row["suspended"] or [],
                 "prior_params": json.loads(row["prior"]) if row["prior"] else None,
+                "selected_distribution": row.get("selected_distribution"),
             })
         for block in blocks:
             block["failure_modes"] = modes.get(block["name"], [])
@@ -1050,7 +1077,8 @@ def _load_single(s, system_name: str) -> dict:
             CASE WHEN child:Block THEN coalesce(child.r_max, 1.0)       ELSE null END AS child_r_max,
             CASE WHEN child:Block THEN child.custo_pmm                  ELSE null END AS child_custo_pmm,
             CASE WHEN child:Block THEN child.corrective_cost            ELSE null END AS child_corrective_cost,
-            CASE WHEN child:Block THEN child.codigo_bom                 ELSE null END AS child_codigo_bom
+            CASE WHEN child:Block THEN child.codigo_bom                 ELSE null END AS child_codigo_bom,
+            CASE WHEN child:Block THEN child.selected_distribution ELSE null END AS child_selected_distribution
         ORDER BY gate_name, coalesce(input.position, 1000000), child_name
     """, system=system_name)
 
@@ -1072,7 +1100,8 @@ def _load_single(s, system_name: str) -> dict:
                 RETURN fm.name      AS name,
                        fm.ttf       AS ttf,
                        coalesce(fm.suspended, []) AS suspended,
-                       fm.prior_params AS prior_params_json
+                       fm.prior_params AS prior_params_json,
+                       fm.selected_distribution AS selected_distribution
                 ORDER BY fm.name
             """, block=row["child_name"], system=system_name)
             failure_modes = [
@@ -1082,6 +1111,7 @@ def _load_single(s, system_name: str) -> dict:
                     "suspended":    list(r["suspended"] or []),
                     "prior_params": json.loads(r["prior_params_json"])
                                     if r.get("prior_params_json") else None,
+                    "selected_distribution": r.get("selected_distribution"),
                 }
                 for r in fm_result
             ]
@@ -1111,6 +1141,7 @@ def _load_single(s, system_name: str) -> dict:
                 "custo_pmm":     row.get("child_custo_pmm"),
                 "corrective_cost": row.get("child_corrective_cost"),
                 "codigo_bom":    row.get("child_codigo_bom"),
+                "selected_distribution": row.get("child_selected_distribution"),
                 "failure_modes": failure_modes,
             })
         elif row["child_kind"] == "gate":

@@ -741,6 +741,8 @@ class FailureModeCalcResult(BaseModel):
 
 class AICcEntry(BaseModel):
     dist_type: str
+    params: dict[str, float] = Field(default_factory=dict)
+    fit_method: str = "MLE"
     aicc:      float
     ad:        float         # estatística Anderson-Darling
     ad_warn:   bool

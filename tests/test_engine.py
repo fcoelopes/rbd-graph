@@ -52,9 +52,84 @@ def test_optimize_high_target_returns_only_constraint_satisfying_solution(monkey
     result = engine.optimize_allocation("S", {}, t=150.0, R_target=0.98)
 
     assert result.feasible
-    assert result.R_achieved >= 0.98 - 1e-6
+    assert result.R_achieved >= 0.98
+    assert result.R_achieved == pytest.approx(math.prod(b.R_target for b in result.blocks), abs=1e-12)
     assert math.isfinite(result.total_cost)
     assert result.total_cost == pytest.approx(sum(block.cost for block in result.blocks))
+    # Independent first-order optimality for a series system with interior
+    # components: C_i'(R_i) * R_i must be equal across all components.
+    multipliers = [b.cost * 0.5 * (1 - b.R_current) * b.R_target / (1 - b.R_target) ** 2
+                   for b in result.blocks]
+    assert max(multipliers) == pytest.approx(min(multipliers), rel=1e-4)
+
+
+@pytest.mark.parametrize("gate_type,baseline,target,expected,k", [
+    ("series", 0.8, 0.95, 0.95 ** (1/3), 1),
+    ("parallel", 0.55, 0.98, 1 - math.sqrt(0.02), 1),
+    ("koon", 0.7, 0.95, 0.8646496378284162, 2),
+])
+def test_optimize_symmetric_topologies(monkeypatch, gate_type, baseline, target, expected, k):
+    from rbd import engine
+
+    n = 2 if gate_type == "parallel" else 3
+    blocks = [make_exp_block(f"B{i}", -math.log(baseline), feasibility=0.5) for i in range(n)]
+    root = make_gate(gate_type, blocks, k=k)
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: root)
+    result = engine.optimize_allocation("S", {}, t=1.0, R_target=target)
+
+    assert result.feasible and result.R_achieved >= target
+    assert [b.R_target for b in result.blocks] == pytest.approx([expected] * n, abs=1e-7)
+    rs = [b.R_target for b in result.blocks]
+    actual = (math.prod(rs) if gate_type == "series" else
+              1 - math.prod(1 - r for r in rs) if gate_type == "parallel" else
+              rs[0]*rs[1] + rs[0]*rs[2] + rs[1]*rs[2] - 2*math.prod(rs))
+    assert result.R_achieved == pytest.approx(actual, abs=1e-12)
+
+
+def test_optimize_already_met_keeps_current_reliabilities_without_cost(monkeypatch):
+    from rbd import engine
+
+    blocks = [make_exp_block(f"B{i}", -math.log(r)) for i, r in enumerate([0.9, 0.95])]
+    root = make_gate("series", blocks)
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: root)
+    monkeypatch.setattr(engine, "minimize", lambda *args, **kwargs: pytest.fail("Meta já atendida"))
+    result = engine.optimize_allocation("S", {}, t=1.0, R_target=0.8)
+    assert result.feasible and result.total_cost == 0
+    assert result.R_achieved == pytest.approx(0.855)
+    assert all(b.delta_R == b.cost == 0 for b in result.blocks)
+
+
+def test_optimize_rejects_target_above_configured_max_even_within_old_tolerance(monkeypatch):
+    from rbd import engine
+
+    root = make_gate("series", [make_exp_block("B", -math.log(0.8), r_max=0.9)])
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: root)
+    with pytest.raises(ValueError, match="não atingível"):
+        engine.optimize_allocation("S", {}, t=1.0, R_target=0.8999995)
+
+
+def test_optimize_no_margin_never_marks_unmet_target_feasible(monkeypatch):
+    from rbd import engine
+
+    root = make_gate("series", [make_exp_block("B", -math.log(0.8), r_max=0.8)])
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: root)
+    result = engine.optimize_allocation("S", {}, t=1.0, R_target=0.80001)
+    assert not result.feasible
+    assert result.R_achieved == pytest.approx(0.8)
+
+
+def test_optimize_rejects_infeasible_solver_results(monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+    from rbd import engine
+
+    root = make_gate("series", [make_exp_block("B", -math.log(0.8))])
+    monkeypatch.setattr(engine, "build_tree_analytic", lambda raw: root)
+    monkeypatch.setattr(engine, "minimize", lambda *args, **kwargs: SimpleNamespace(
+        success=True, x=np.array([0.949]), message="simulated infeasible result"))
+    with pytest.raises(RuntimeError, match="não convergiu"):
+        engine.optimize_allocation("S", {}, t=1.0, R_target=0.95)
+
 
 
 # ─────────────────────────────────────────────────────────────────────────────
