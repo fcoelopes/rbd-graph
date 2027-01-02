@@ -78,3 +78,57 @@ test("ponto antigo de 32 px mantém o centro ao abrir com 12 px",()=>{
   assert.deepEqual(point.position,{x:110,y:210});
   assert.deepEqual(point.style,{width:12,height:12});
 });
+
+const {templateFlow} = await load("direct-flow");
+const {equipmentTemplates} = await load("../data/equipment-templates");
+function serialize(flow) {
+  const saved = JSON.parse(JSON.stringify({...flowToCanvas(flow.nodes,flow.edges,{x:0,y:0,zoom:1}),viewport:null}));
+  // The API lists assets by name. Identity and coordinates must survive any row order.
+  saved.nodes.sort((a,b)=>a.id.localeCompare(b.id));
+  return saved;
+}
+
+test("sistema vazio nasce com dois terminais, sem ligação fictícia",()=>{
+  const saved=serialize(restoreDirect([],[],{nodes:[],edges:[]}));
+  assert.equal(saved.version,4);
+  assert.deepEqual(saved.nodes.map(n=>n.id),[end,start]);
+  assert.deepEqual(saved.edges,[]);
+});
+
+for(const template of equipmentTemplates) {
+  test("canvas v4 reabre sem perder conexões ou dados: "+template.id,()=>{
+    const blocks=template.blocks.map(({gate,position,modes,...b})=>({...b,system:"demo"}));
+    const saved=serialize(templateFlow(template,blocks,[]));
+    assert.equal(saved.version,4);
+    assert.equal(saved.interpretation,"canvas");
+    assert.ok(saved.nodes.every(n=>["terminal","junction","block"].includes(n.type)));
+    const loaded=restoreDirect(blocks,[],saved);
+    assert.deepEqual(serialize(loaded),saved);
+    assert.deepEqual(loaded.nodes.filter(n=>n.type==="block").map(n=>n.data.raw),blocks);
+    const links=saved.edges.map(e=>[e.source,e.target]);
+    if(template.id==="mixed-figure-2-2"){
+      const upper="junction:PAR_CD_E",lower="junction:PAR_GH",merge="junction:PAR_RAMOS";
+      assert.deepEqual(links,[[start,"block:a"],["block:a","block:b"],["block:b","block:c"],
+        ["block:c","block:d"],["block:b","block:e"],["block:d",upper],["block:e",upper],
+        ["block:a","block:g"],["block:a","block:h"],["block:g",lower],["block:h",lower],
+        [lower,"block:f"],[upper,merge],["block:f",merge],[merge,"block:k"],["block:k",end]]);
+    } else {
+      const ids=[start,...blocks.map(b=>"block:"+b.name),end];
+      assert.deepEqual(links,ids.slice(1).map((id,i)=>[ids[i],id]));
+    }
+  });
+}
+
+test("votações preservam k e rejeitam valores inválidos",()=>{
+  for(const k of [0,1,2,3,4]){
+    const gate={name:"V",type:"koon",k,system:"S"};
+    const template={rootGate:gate,gates:[],gateLinks:[],blocks:blocks.map(b=>({...b,gate:"V"}))};
+    const build=()=>templateFlow(template,blocks,[gate]);
+    if(k<1||k>3){assert.throws(build,/Votação/);continue;}
+    const saved=serialize(build());
+    const reopened=restoreDirect(blocks,[gate],saved);
+    assert.equal(reopened.nodes.find(n=>n.type==="join").data.raw.k,k);
+    assert.equal(reopened.edges.filter(e=>e.target==="gate:V").length,3);
+    assert.deepEqual(serialize(reopened),saved);
+  }
+});

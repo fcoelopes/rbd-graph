@@ -121,7 +121,7 @@ export const equipmentTemplates: EquipmentTemplate[] = [
   {
     id: "mixed-figure-2-2",
     label: "Sistema misto (Fig. 2.2)",
-    description: "Cria os nove blocos e os sete gates da figura. Informe TTFs reais para calcular R(t).",
+    description: "Cria nove blocos com ligações em série e em paralelo no editor livre. Informe TTFs reais para calcular R(t).",
     systemPrefix: "TPL_SISTEMA_MISTO",
     // a · { [b · ((c · d) || e)] || [(g || h) · f] } · k
     rootGate: { name: "SERIE_SISTEMA", type: "series" },
