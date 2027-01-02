@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from rbd import db, engine, occurrences
+from rbd import db, engine, occurrences, versions
 from rbd.crow_extended import ExtendedStudy, analyze_extended
 from rbd.rga import Study, analyze as analyze_rga
 from rbd.growth import GrowthSample, pooled_fit
@@ -924,6 +924,48 @@ def maintenance_cost(
         raise HTTPException(400, str(exc)) from exc
 
 
+_VERSION_PATH = "/systems/{system}/blocks/{block}/versions"
+
+
+@app.get(_VERSION_PATH)
+def block_versions(system: str, block: str):
+    _require_system(system)
+    with db.session() as session:
+        return versions.history(session, system, block)
+
+
+@app.post(_VERSION_PATH + "/{version}/baseline")
+def create_baseline(system: str, block: str, version: str, body: versions.Baseline):
+    _require_system(system)
+    with db.session() as session:
+        label = versions.mark(session, system, block, version, body.name)
+    if not label:
+        raise HTTPException(409, "Confira a versão e use um nome de baseline ainda disponível.")
+    return {"baseline": label}
+
+
+@app.get(_VERSION_PATH + "/{version}")
+def frozen_version(system: str, block: str, version: str):
+    _require_system(system)
+    try:
+        with db.session() as session:
+            run = versions.load(session, system, block, version)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not run:
+        raise HTTPException(404, "Versão indisponível para este bloco.")
+    return run
+
+
+@app.post(_VERSION_PATH + "/{version}/replay")
+def replay_version(system: str, block: str, version: str):
+    run = frozen_version(system, block, version)
+    try:
+        return versions.replay(run)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.get("/systems/{system}/blocks/{block}/history")
 def block_history(system: str, block: str, limit: int = Query(100, ge=1, le=1000)):
     """
@@ -1392,7 +1434,8 @@ def calc(
     curve: str | None  = Query(None,                      description="Instantes adicionais ex: 500,1000,3000"),
 ):
     t = _resolve_analysis_time(t, tempo)
-    raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
+    with versions.capture() as context:
+        raw = _canvas_analysis_raw(system, _load_graph_or_400(system))
 
     curve_ts = None
     if curve:
@@ -1454,8 +1497,10 @@ def calc(
         ]
 
         if snapshot_data:
-            db.save_snapshots(system, snapshot_data)
-            db_tsdb.save_snapshots(system, snapshot_data)
+            run = versions.freeze(system, raw, t, bx, curve_ts, context, result)
+            snapshot_data[0]["_run"] = run
+            if db.save_snapshots(system, snapshot_data) is not False:
+                db_tsdb.save_snapshots(system, snapshot_data)
 
     # Salva priors Bayesianos calculados no mesmo fitting, sem reconstruir a árvore.
     for update in result._prior_updates:

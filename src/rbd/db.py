@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from neo4j import GraphDatabase, Driver
 
 from rbd.models import infer_block_model_type, infer_failure_process, infer_repair_process
+from rbd import versions
 from rbd.snapshots import normalize_snapshot, require_snapshot
 
 
@@ -663,41 +664,40 @@ def append_failure_mode_ttf(system: str, block: str, name: str, new_ttf: list[fl
 # SNAPSHOTS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def save_snapshots(system: str, block_results: list[dict]):
-    with session() as s:
+def save_snapshots(system: str, block_results: list[dict]) -> bool:
+    if not block_results:
+        return False
+    run = block_results[0].get("_run")
+    with session() as s, s.begin_transaction() as tx:
+        version = versions.store(tx, system, run) if run else None
+        if run and not version:
+            return False
+        rows = []
         for raw in block_results:
             b = require_snapshot(raw)
-
-            s.run("""
-                MATCH (blk:Block {name: $block, system: $system})
-                CREATE (blk)-[:HAS_SNAPSHOT]->(:Snapshot {
-                    timestamp:              datetime(),
-                    t:                      $t,
-                    bx:                     $bx,
-                    R_t:                    $R_t,
-                    F_t:                    $F_t,
-                    mttf:                   $mttf,
-                    bx_life:                $bx_life,
-                    hazard_t:               $hazard_t,
-                    birnbaum_importance:    $birnbaum_importance,
-                    criticality_importance: $criticality_importance,
-                    R_equipamento:          $R_equipamento,
-                    R_sistema:              $R_sistema,
-                    dist:                   $dist,
-                    ad_warn:                $ad_warn
-                })
-            """,
-            system=system, block=b["block"],
-            t=b["t_analise"], bx=b.get("bx"),
-            R_t=b["R_componente"], F_t=b["F_t"],
-            mttf=b.get("mttf"), bx_life=b.get("bx_life"),
-            hazard_t=b.get("hazard_t") or 0.0,
-            birnbaum_importance=b.get("birnbaum_importance"),
-            criticality_importance=b.get("criticality_importance"),
-            R_equipamento=b.get("R_equipamento"),
-            R_sistema=b.get("R_sistema"),
-            dist=b.get("dist"), ad_warn=b.get("ad_warn", False),
+            props = dict(
+                t=b["t_analise"], bx=b["bx"], R_t=b["R_componente"], F_t=b["F_t"],
+                mttf=b["mttf"], bx_life=b["bx_life"], hazard_t=b["hazard_t"],
+                birnbaum_importance=b["birnbaum_importance"],
+                criticality_importance=b["criticality_importance"],
+                R_equipamento=b["R_equipamento"], R_sistema=b["R_sistema"],
+                dist=b["dist"], ad_warn=b["ad_warn"], beta_crow=b["beta_crow"],
+                bayesian=b["bayesian"], original_name=b["block"],
             )
+            if run:
+                props["summary"] = json.dumps(versions.summary(run, raw), allow_nan=False)
+            rows.append(dict(block=b["block"], props=props))
+        tx.run("""
+            UNWIND $rows AS row
+            MATCH (blk:Block {name:row.block, system:$system})
+            CREATE (blk)-[:HAS_SNAPSHOT]->(sn:Snapshot)
+            SET sn = row.props, sn.timestamp = datetime()
+            WITH sn
+            MATCH (:System {name:$system})-[:HAS_RUN]->(v:AnalysisVersion {id:$version})
+            CREATE (sn)-[:FROM_RUN]->(v)
+        """, system=system, version=version, rows=rows).consume()
+        tx.commit()
+        return True
 
 
 def list_snapshots(system: str, block: str) -> list[dict]:
@@ -719,6 +719,8 @@ def list_snapshots(system: str, block: str) -> list[dict]:
                 sn.hazard_t                 AS hazard_t,
                 sn.birnbaum_importance      AS birnbaum_importance,
                 sn.criticality_importance   AS criticality_importance,
+                sn.beta_crow                AS beta_crow,
+                sn.bayesian                 AS bayesian,
                 sn.dist                     AS dist,
                 sn.ad_warn                  AS ad_warn
             ORDER BY sn.timestamp ASC
@@ -1027,6 +1029,7 @@ def _prefixed_name(prefix: str, name: str) -> str:
 
 
 def _load_single(s, system_name: str) -> dict:
+    versions.capture_system(s, system_name)
     # Layout v4 owns its wiring. Read the component data from this system only.
     canvas = get_canvas(system_name)
     if canvas.get("version") == 4:
