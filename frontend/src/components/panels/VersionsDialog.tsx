@@ -1,3 +1,4 @@
+import {Recurrent} from "./Recurrent";
 import {Survival} from "./Survival";
 import {Timeline} from "./Timeline";
 import {useEffect,useRef,useState} from "react";
@@ -73,10 +74,11 @@ export function VersionsDialog({system,block,onClose}:{system:string;block:strin
         <button aria-pressed={view==="comparison"} onClick={()=>{clear();toggle("comparison")}}>Comparação</button>
         <button aria-pressed={view==="timeline"} onClick={()=>{clear();toggle("timeline")}}>Linha do tempo e BOCPD</button>
         <button aria-pressed={view==="survival"} onClick={()=>{clear();toggle("survival")}}>Regressão de sobrevivência</button>
+        <button aria-pressed={view==="recurrent"} onClick={()=>{clear();toggle("recurrent")}}>Eventos recorrentes</button>
       </nav>
       {view!=="comparison"?<><label>Versão analisada<select value={target} onChange={e=>select(e.target.value)}>
         {rows.map(r=><option key={r.id} value={r.id}>{title(r)}</option>)}</select></label>
-        {view==="timeline"?<Timeline key={target} url={url+"/"+target}/>:<Survival key={target} url={url+"/"+target}/>}</>:<>
+        {view==="recurrent"?<Recurrent key={target} url={url+"/"+target}/>:view==="timeline"?<Timeline key={target} url={url+"/"+target}/>:<Survival key={target} url={url+"/"+target}/>}</>:<>
       <div className="version-pair">
         <label>Referência<select value={base} onChange={e=>{clear();reference(e.target.value)}}>
           {rows.map(r=><option key={r.id} value={r.id}>{title(r)}</option>)}</select></label>
