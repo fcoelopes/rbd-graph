@@ -1660,10 +1660,9 @@ def bocpd(
         beta0:          rate do prior InvGamma para σ² (padrão: var(série))
 
     Retorna dict com:
-        run_length_probs:  matriz T×T — P(r_t | x_1:t) para cada t
         changepoint_probs: vetor T — P(changepoint em t | x_1:t)
         map_run_lengths:   vetor T — run length MAP em cada instante
-        detected:          lista de instantes com P(changepoint) > 0.5
+        detected:          índices de queda abrupta do comprimento MAP
         regimes:           lista de segmentos detectados com estatísticas
     """
     T = len(series)
@@ -1687,55 +1686,20 @@ def bocpd(
     # Hazard function constante (exponencial discreta)
     H = 1.0 / hazard_lambda
 
-    # R[t, r] = P(r_t = r, x_1:t) — em escala logarítmica para estabilidade
-    log_R = np.full((T + 1, T + 1), -np.inf)
-    log_R[0, 0] = 0.0  # P(r_0 = 0) = 1
-
-    # Posteriors por run length
-    posteriors: list[list[_NormalGamma]] = [[prior0]]
-
-    # Mensagens
-    log_evidence = np.zeros(T)
-
-    for t in range(1, T + 1):
-        xt = x[t - 1]
-        # Run lengths válidos no passo anterior: 0..t-1
-        n_prev = t  # t run lengths possíveis no passo t-1 (0,1,...,t-1)
-
-        # Log-predictive sob cada posterior acumulado
-        log_preds = np.array([
-            posteriors[t - 1][r].log_predictive(xt)
-            for r in range(n_prev)
-        ])
-
-        # Distribuição sobre run lengths no passo anterior
-        prev = log_R[t - 1, :n_prev]
-
-        # Mensagem de changepoint: qualquer run length anterior → r_t = 0
-        log_cp = np.logaddexp.reduce(prev + log_preds) + np.log(H)
-
-        # Mensagem de crescimento: run length r_{t-1} → r_t = r_{t-1} + 1
-        log_growth = prev + log_preds + np.log(1.0 - H)
-
-        # Preenche log_R[t]: posição 0 = changepoint, posições 1..t = crescimento
-        log_R[t, 0]       = log_cp
-        log_R[t, 1:t + 1] = log_growth  # run lengths 1..t
-
-        # Normaliza
-        log_norm = np.logaddexp.reduce(log_R[t, :t + 1])
-        log_R[t, :t + 1] -= log_norm
-        log_evidence[t - 1] = log_norm
-
-        # Atualiza posteriors: índice 0 = prior fresco (novo regime), 1..t = updates
-        new_posts = [prior0]
-        for r in range(n_prev):
-            new_posts.append(posteriors[t - 1][r].update(xt))
-        posteriors.append(new_posts)
-
-    # Extrai resultados
-    run_length_probs = np.exp(log_R[1:, :T])
-    changepoint_probs = run_length_probs[:, 0].tolist()
-    map_run_lengths   = [int(np.argmax(run_length_probs[t, :t + 1])) for t in range(T)]
+    # Só a última distribuição é necessária. Inclua sempre o caso r=t
+    # (nenhuma mudança desde a primeira amostra) na busca pelo MAP.
+    previous = np.array([0.0])
+    posteriors = [prior0]
+    changepoint_probs, map_run_lengths = [], []
+    for xt in x:
+        predictive = np.array([posterior.log_predictive(xt) for posterior in posteriors])
+        joint = previous + predictive
+        log_cp = np.logaddexp.reduce(joint) + np.log(H)
+        current = np.concatenate(([log_cp], joint + np.log1p(-H)))
+        previous = current - np.logaddexp.reduce(current)
+        changepoint_probs.append(float(np.exp(previous[0])))
+        map_run_lengths.append(int(np.argmax(previous)))
+        posteriors = [prior0] + [posterior.update(xt) for posterior in posteriors]
 
     # Detecta changepoints via queda abrupta no MAP run length
     # Um changepoint ocorre quando MAP cai de valor alto para ≤ 2
@@ -1766,8 +1730,8 @@ def bocpd(
                 "n":      len(seg),
                 "mean":   float(np.mean(seg)),
                 "std":    float(np.std(seg)),
-                "trend":  "subindo"    if len(seg) > 1 and np.polyfit(range(len(seg)), seg, 1)[0] > 0
-                          else "caindo" if len(seg) > 1 and np.polyfit(range(len(seg)), seg, 1)[0] < 0
+                "trend":  "subindo"    if np.ptp(seg) > 0 and np.polyfit(range(len(seg)), seg, 1)[0] > 0
+                          else "caindo" if np.ptp(seg) > 0 and np.polyfit(range(len(seg)), seg, 1)[0] < 0
                           else "estável",
             })
 
