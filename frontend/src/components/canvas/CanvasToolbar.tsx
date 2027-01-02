@@ -1,8 +1,9 @@
-import { Activity, BarChart3, Clock3, FileDown, Wrench } from "lucide-react";
+import { Activity, BarChart3, Clock3, FileDown, TrendingUp, Wrench } from "lucide-react";
 
 type CanvasToolbarProps = {
   onBco: () => void;
   onSummary: () => void;
+  onRga: () => void;
   onSimulate: () => void;
   onArincIC: () => void;
   onMaintenanceCost: () => void;
@@ -17,6 +18,7 @@ type CanvasToolbarProps = {
 export function CanvasToolbar({
   onBco,
   onSummary,
+  onRga,
   onSimulate,
   onArincIC,
   onMaintenanceCost,
@@ -44,6 +46,7 @@ export function CanvasToolbar({
       <div className="toolbar-actions" aria-label="Ações do sistema">
         <div className="toolbar-action-group" role="group" aria-label="Análise">
           <button type="button" onClick={onSummary} disabled={isBusy} title="Ver resumo"><BarChart3 size={16} /> Resumo</button>
+          <button type="button" onClick={onRga} disabled={isBusy} title="Crescimento da confiabilidade"><TrendingUp size={16} /> RGA</button>
           <button type="button" onClick={onSimulate} disabled={isBusy} title="Simular disponibilidade RAM"><Activity size={16} /> Simular RAM</button>
           <button type="button" onClick={onBco} disabled={isBusy}>Otimizar BCO</button>
           <button type="button" onClick={onArincIC} disabled={isBusy} title="Alocar metas ARINC-IC">ARINC-IC</button>

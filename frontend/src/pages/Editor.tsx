@@ -1,3 +1,4 @@
+import { RgaDialog } from "../components/panels/RgaDialog";
 import { BcoDialog } from "../components/panels/BcoDialog";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -103,6 +104,7 @@ function EditorContent() {
   const [isPaletteOpen, setIsPaletteOpen] = useState(true);
   const [isPaletteVisible, setIsPaletteVisible] = useState(false);
   const [isRightPanelVisible, setIsRightPanelVisible] = useState(true);
+  const [rgaOpen, setRgaOpen] = useState(false);
   const [isRamDialogOpen, setIsRamDialogOpen] = useState(false);
   const [isArincDialogOpen, setIsArincDialogOpen] = useState(false);
   const [isMaintenanceDialogOpen, setIsMaintenanceDialogOpen] = useState(false);
@@ -1350,6 +1352,7 @@ function EditorContent() {
                   setBcoHours(hours);
                 }}
                 onSummary={handleSummary}
+                onRga={() => setRgaOpen(true)}
                 onSimulate={() => setIsRamDialogOpen(true)}
                 onArincIC={() => setIsArincDialogOpen(true)}
                 onMaintenanceCost={() => setIsMaintenanceDialogOpen(true)}
@@ -1533,6 +1536,8 @@ function EditorContent() {
       </div>}
       {bcoHours!==null && <BcoDialog key={system} system={system} hours={bcoHours}
         names={canvasBlocks.map(b=>b.name)} save={saveCurrentCanvas} close={()=>setBcoHours(null)}/>}
+      {rgaOpen && <RgaDialog key={system} blocks={canvasBlocks} selected={selectedBlock?.name}
+        onClose={() => setRgaOpen(false)} />}
       <MaintenanceCostDialog
         open={isMaintenanceDialogOpen}
         blocks={canvasBlocks}

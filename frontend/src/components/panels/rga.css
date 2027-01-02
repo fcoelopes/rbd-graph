@@ -1,0 +1,57 @@
+dialog.rga-dialog {
+  width: min(940px, 95vw);
+  max-width: 95vw;
+  max-height: 92dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  color: #192f4a;
+  background: white;
+  box-shadow: 0 24px 70px #10233b40;
+  font-size: 14px;
+  overflow: auto;
+  margin: auto;
+}
+.rga-dialog::backdrop { background: #0d213c8f; }
+.rga-dialog header, .rga-dialog nav, .rga-legend {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.rga-dialog header { justify-content: space-between; padding: 18px 24px; color: white; background: #132945; }
+.rga-dialog header small { color: #71e2d4; letter-spacing: .1em; }
+.rga-dialog h2, .rga-dialog h3 { font-size: 19px; margin: 4px 0 0; color: inherit; }
+.rga-dialog h3 { margin-bottom: 14px; }
+.rga-dialog nav { padding: 10px 20px; border-bottom: 1px solid #dce5ef; }
+.rga-dialog button { background: transparent; border: 0; border-radius: 7px; padding: 9px 12px; color: #385270; font: inherit; font-weight: 600; cursor: pointer; }
+.rga-dialog header button { font-size: 24px; color: white; }
+.rga-dialog nav button:hover, .rga-dialog button[aria-pressed=true] { background: #ddf4ef; color: #00655b; }
+.rga-body { display: grid; grid-template-columns: 285px minmax(0,1fr); }
+.rga-dialog form { padding: 20px; background: #f4f8fc; }
+.rga-dialog fieldset { padding: 0; margin: 0; border: 0; display: grid; gap: 12px; min-width: 0; }
+.rga-dialog label { display: grid; gap: 5px; font-size: 12px; font-weight: 650; }
+.rga-dialog :is(select,input,textarea) { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; border: 1px solid #cbd9e8; border-radius: 6px; background: white; color: #173353; font-size: 13px; }
+.rga-dialog textarea { resize: vertical; }
+.rga-dialog textarea:read-only { color: #4b6280; background: #f9fbff; }
+.rga-dialog button[type=submit] { background: #007b70; color: white; padding: 12px; }
+.rga-dialog p, .rga-dialog label small, .rga-context { font-size: 13px; line-height: 1.55; color: #516581; }
+.rga-dialog p[role=alert] { color: #a02d19; background: #fff0ed; padding: 12px; }
+.rga-report { min-width: 0; }
+.rga-output { padding: 22px; min-width: 0; overflow: auto; }
+.rga-dialog dl { margin: 10px 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.rga-dialog dl div { padding: 10px 14px; border-radius: 8px; background: #f0f6fb; }
+.rga-dialog dt { color: #48617c; font-size: 12px; }
+.rga-dialog dd { margin: 3px 0 0; font-weight: 700; font-size: 17px; }
+.rga-dialog table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rga-dialog th, .rga-dialog td { padding: 9px 6px; border-bottom: 1px solid #dae4ee; text-align: right; }
+.rga-dialog th:first-child, .rga-dialog td:first-child { text-align: left; }
+.rga-dialog figure { margin: 18px 0 0; }
+.rga-dialog figcaption { font-weight: 650; }
+.rga-dialog svg { display: block; width: 100%; font-size: 11px; fill: #516581; }
+.rga-legend { justify-content: center; font-size: 12px; gap: 14px; }
+@media (max-width: 720px) {
+  .rga-body { grid-template-columns: minmax(0,1fr); }
+  .rga-dialog header { padding: 12px; }
+  .rga-dialog h2 { font-size: 15px; }
+  .rga-dialog nav { padding: 8px; gap: 3px; }
+  .rga-dialog nav button { font-size: 12px; padding: 8px; }
+  .rga-output { padding: 14px; }
+}
